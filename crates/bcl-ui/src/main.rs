@@ -6,17 +6,13 @@ use bcl_core::paths::PATHS;
 use eframe::egui;
 
 fn main() -> eframe::Result {
-    // 日志
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,bcl_core=debug,bcl_ui=debug"),
-    )
-    .format_timestamp_secs()
-    .init();
-
-    // 目录
+    // 目录（日志目录要先建出来）
     if let Err(e) = PATHS.ensure() {
         eprintln!("创建目录失败：{e}");
     }
+
+    // 日志：stderr + <appdata>/logs/bcl-YYYY-MM-DD.log
+    bcl_core::logger::init(&PATHS.logs);
 
     log::info!("BCL {} 启动", bcl_core::VERSION);
     log::info!("程序目录：{}", PATHS.base.display());

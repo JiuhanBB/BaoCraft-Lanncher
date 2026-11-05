@@ -88,6 +88,21 @@ impl CrashReport {
         self.findings.first()
     }
 
+    /// 把分析结果写成报告文件（对标 PCL 的 `CrashAnalyzer.Output`）。
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut text = String::new();
+        text.push_str("==== BCL 崩溃分析报告 ====\n");
+        text.push_str(&format!(
+            "生成时间：{}\n\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        ));
+        text.push_str(&self.to_text());
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, text)
+    }
+
     /// 生成一段可读的报告。
     pub fn to_text(&self) -> String {
         if !self.is_crash {

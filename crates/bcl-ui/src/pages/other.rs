@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::theme::Palette;
 use crate::widgets;
 use bcl_core::util;
-use egui::{Align, Layout, RichText};
+use egui::RichText;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.label(RichText::new("其他").size(24.0).strong().color(p.text));
@@ -151,7 +151,3 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             ui.add_space(20.0);
         });
 }
-
-// 保持导入使用
-#[allow(dead_code)]
-fn _unused(_: Align, _: Layout) {}

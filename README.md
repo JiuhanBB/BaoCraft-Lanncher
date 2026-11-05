@@ -20,7 +20,7 @@ BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套�
 |---|---|---|
 | 下载引擎 | ✅ | 多文件并发 + 单文件分片 + 断点续传 + 多源竞速 + 已存在文件复用 + SHA1 校验 |
 | 原版安装 | ✅ | jar / 依赖库 / natives / 资源索引 / 资源对象，全部 SHA1 校验 |
-| 启动 | ✅ | `arguments` 与 `minecraftArguments` 双支持、变量替换、实时日志、进程监视 |
+| 启动 | ✅ | `arguments` 与 `minecraftArguments` 双支持、变量替换、实时日志、进程监视（参数拼装已验证，真机进游戏待你本地试） |
 | 实例管理 | ✅ | 扫描、状态判定、`inheritsFrom` 继承、独立设置（内存 / Java） |
 | Java 探测 | ✅ | 环境变量 + PATH + 各平台常见目录递归扫描，解析 `java -version` |
 | 账号 | ✅ | 离线（`OfflinePlayer:` MD5）、微软设备码链路（XBL→XSTS→MC） |
@@ -29,6 +29,39 @@ BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套�
 | 整合包 | 🟡 | CurseForge / Modrinth / MultiMC 解析已实现，UI 入口待接 |
 | Fabric / Forge 安装器 | 📋 | 计划中 |
 | macOS / Android / iOS | 📋 | 见 [docs/ROADMAP.md](docs/ROADMAP.md) |
+
+## 验证记录
+
+不是"能编译"，是跑过真实网络的：
+
+```
+$ cargo run -p bcl-core --example smoke
+[1] 多源竞速 → 1.32s 拿到版本清单，922 个版本
+[2] 分片下载 → 278 KB / 407ms / 667 KB/s
+[3] SHA1 校验 → 命中已存在文件，跳过 1 个
+[4] 错误 SHA1 → 如预期被拒绝
+[5] 取消 → 正确返回「已取消」
+
+$ cargo run -p bcl-core --example plan
+1.21.4   文件 4111 个，共 495.2 MB，带校验 4111 个
+1.20.1   文件 3652 个，共 699.5 MB，带校验 3652 个
+1.16.5   文件 2666 个，共 383.6 MB，带校验 2666 个
+1.12.2   文件 1344 个，共 172.8 MB，带校验 1343 个
+
+$ cargo run -p bcl-core --example install -- 1.12.2
+=== 安装成功 ===
+耗时：25.7s（首次）/ 1.5s（全部命中缓存）
+客户端 jar：true (9.7 MB)   natives：7 个 .so  依赖库：35 个  资源：123.4 MB
+=== 启动参数预览 ===
+状态：Ready，加载器：原版
+主类：net.minecraft.client.main.Main
+classpath：34 项
+```
+
+关键点：natives 解出来的是 `liblwjgl.so` / `libopenal.so` / `libjinput-linux.so`——
+说明 `rules` 求值在 Linux 上正确选中了 `natives-linux` 分类器。
+
+`cargo test` 共 57 个单元测试。
 
 ## 界面
 

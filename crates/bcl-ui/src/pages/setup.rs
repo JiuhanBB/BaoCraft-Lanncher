@@ -4,7 +4,7 @@ use crate::app::{App, SetupTab};
 use crate::theme::Palette;
 use crate::widgets;
 use bcl_core::util;
-use egui::{Align, Layout, RichText, Vec2};
+use egui::{RichText, Vec2};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.label(RichText::new("设置").size(24.0).strong().color(p.text));
@@ -368,13 +368,3 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     });
 }
 
-impl App {
-    /// 供设置页调用的占位，保持与 PCL 的"设置即时生效"语义。
-    pub fn settings_changed(&self) {
-        let _ = self.settings.save();
-    }
-}
-
-// 让未使用的导入不至于报警
-#[allow(dead_code)]
-fn _unused(_: Align, _: Layout) {}

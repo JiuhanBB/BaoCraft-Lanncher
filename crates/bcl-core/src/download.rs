@@ -391,11 +391,13 @@ async fn download_one(
     if threads <= 1 {
         fetcher
             .download_single(file, size, retry, cancel, counter)
-            .await?;
+            .await
+            .with_context(|| format!("下载失败：{}", file.local.display()))?;
     } else {
         fetcher
             .download_chunked(file, size, threads, retry, cancel, counter)
-            .await?;
+            .await
+            .with_context(|| format!("下载失败：{}", file.local.display()))?;
     }
 
     // 5. 校验
