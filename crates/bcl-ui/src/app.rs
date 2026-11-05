@@ -21,6 +21,7 @@ use bcl_core::meta::VersionManifest;
 use bcl_core::modrinth;
 use bcl_core::mods::ModInfo;
 use bcl_core::paths::PATHS;
+use bcl_core::server::{ServerEntry, ServerStatus};
 use egui::{Color32, RichText, Sense, Vec2};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -31,6 +32,7 @@ pub enum Page {
     Launch,
     Instance,
     Download,
+    Link,
     Setup,
     Other,
 }
@@ -41,6 +43,7 @@ impl Page {
             Page::Launch => "启动",
             Page::Instance => "版本",
             Page::Download => "下载",
+            Page::Link => "联机",
             Page::Setup => "设置",
             Page::Other => "其他",
         }
@@ -51,15 +54,17 @@ impl Page {
             Page::Launch => theme::Icon::Play,
             Page::Instance => theme::Icon::Layers,
             Page::Download => theme::Icon::Download,
+            Page::Link => theme::Icon::Link,
             Page::Setup => theme::Icon::Sliders,
             Page::Other => theme::Icon::Info,
         }
     }
 
-    pub const ALL: [Page; 5] = [
+    pub const ALL: [Page; 6] = [
         Page::Launch,
         Page::Instance,
         Page::Download,
+        Page::Link,
         Page::Setup,
         Page::Other,
     ];
@@ -110,6 +115,8 @@ pub enum Msg {
     Skin(Vec<u8>),
     /// Mod 更新检查结果
     ModUpdates(Vec<modrinth::ModUpdate>),
+    /// 一台服务器的状态
+    ServerState(String, Option<Box<ServerStatus>>),
     /// 某个操作完成（成功/失败）
     Done {
         title: String,
@@ -207,6 +214,15 @@ pub struct App {
     pub show_snapshots: bool,
     pub search: String,
 
+    // 联机
+    pub servers: Vec<ServerEntry>,
+    pub server_selected: usize,
+    /// key = "host:port"
+    pub server_states: std::collections::HashMap<String, Option<ServerStatus>>,
+    pub server_pinging: bool,
+    pub server_input: String,
+    pub server_name_input: String,
+
     // 加载器安装
     pub loader_kind: LoaderKind,
     /// 作为父版本的游戏版本（实例 id）
@@ -240,6 +256,7 @@ pub struct App {
 
     // 截图模式（BCL_SCREENSHOT=/path/x.png），仅用于开发验证与文档
     screenshot_path: Option<String>,
+    screenshot_delay: u32,
     frame_count: u32,
 }
 
@@ -304,6 +321,12 @@ impl App {
             manifest_loading: false,
             show_snapshots: false,
             search: String::new(),
+            servers: Vec::new(),
+            server_selected: 0,
+            server_states: std::collections::HashMap::new(),
+            server_pinging: false,
+            server_input: String::new(),
+            server_name_input: String::new(),
             loader_kind: LoaderKind::Fabric,
             loader_mc: String::new(),
             loader_versions: Vec::new(),
@@ -324,6 +347,10 @@ impl App {
             launch_ram: ram,
             launch_server: String::new(),
             screenshot_path: std::env::var("BCL_SCREENSHOT").ok(),
+            screenshot_delay: std::env::var("BCL_SHOT_DELAY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(90),
             frame_count: 0,
         };
 
@@ -338,11 +365,23 @@ impl App {
             })
             .unwrap_or_default();
 
+        app.servers = app
+            .settings
+            .get("ServerList")
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| serde_json::from_value::<ServerEntry>(v.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+
         // 初始页面（截图 / 自动化时用）
         if let Ok(page) = std::env::var("BCL_PAGE") {
             app.page = match page.to_lowercase().as_str() {
                 "instance" | "version" => Page::Instance,
                 "download" => Page::Download,
+                "link" | "server" => Page::Link,
                 "setup" | "settings" => Page::Setup,
                 "other" | "about" => Page::Other,
                 _ => Page::Launch,
@@ -362,6 +401,9 @@ impl App {
         app.refresh_instances();
         app.refresh_java();
         app.refresh_skin();
+        if app.page == Page::Link {
+            app.ping_servers();
+        }
         app
     }
 
@@ -844,6 +886,96 @@ impl App {
             });
             Ok(())
         });
+    }
+
+    /// 把服务器列表写回设置。
+    fn save_servers(&mut self) {
+        self.settings
+            .set("ServerList", serde_json::json!(self.servers));
+        let _ = self.settings.save();
+    }
+
+    /// 添加一个服务器（从输入框）。
+    pub fn add_server(&mut self) {
+        let input = self.server_input.trim().to_string();
+        if input.is_empty() {
+            self.hint_error("请填写服务器地址");
+            return;
+        }
+        let name = self.server_name_input.trim();
+        let name = if name.is_empty() {
+            None
+        } else {
+            Some(name.to_string())
+        };
+
+        match ServerEntry::parse(&input, name) {
+            Ok(entry) => {
+                let key = entry.display_address();
+                if self.servers.iter().any(|s| s.display_address() == key) {
+                    self.hint_error("该服务器已在列表里");
+                    return;
+                }
+                self.hint_success(format!("已添加 {}", key));
+                self.servers.push(entry);
+                self.server_input.clear();
+                self.server_name_input.clear();
+                self.save_servers();
+                self.ping_servers();
+            }
+            Err(e) => self.hint_error(bcl_core::error::display_error(&e)),
+        }
+    }
+
+    /// 删除第 idx 个服务器。
+    pub fn remove_server(&mut self, idx: usize) {
+        if idx >= self.servers.len() {
+            return;
+        }
+        let removed = self.servers.remove(idx);
+        self.server_states.remove(&removed.display_address());
+        if self.server_selected >= self.servers.len() {
+            self.server_selected = self.servers.len().saturating_sub(1);
+        }
+        self.save_servers();
+    }
+
+    /// 查询所有服务器的状态。
+    pub fn ping_servers(&mut self) {
+        if self.server_pinging || self.servers.is_empty() {
+            return;
+        }
+        self.server_pinging = true;
+        let tx = self.sender();
+        let list = self.servers.clone();
+        self.rt.spawn(async move {
+            let mut set = tokio::task::JoinSet::new();
+            for entry in list {
+                let tx = tx.clone();
+                set.spawn(async move {
+                    let key = entry.display_address();
+                    let status = bcl_core::server::ping(
+                        &entry.address,
+                        entry.port,
+                        std::time::Duration::from_secs(6),
+                    )
+                    .await;
+                    let _ = tx.send(Msg::ServerState(key, status.ok().map(Box::new)));
+                });
+            }
+            while set.join_next().await.is_some() {}
+        });
+    }
+
+    /// 启动游戏并直接进入某个服务器。
+    pub fn join_server(&mut self, idx: usize) {
+        let Some(entry) = self.servers.get(idx).cloned() else {
+            return;
+        };
+        self.launch_server = entry.display_address();
+        self.page = Page::Launch;
+        self.hint(format!("将进入 {}", self.launch_server));
+        self.launch_game();
     }
 
     /// 切换/添加一个离线账号。
@@ -1378,6 +1510,9 @@ impl App {
                 self.refresh_skin();
                 self.hint_success(format!("微软登录成功：{name}"));
             }
+            Msg::ServerState(key, status) => {
+                self.server_states.insert(key, status.map(|s| *s));
+            }
             Msg::ModUpdates(list) => {
                 self.mod_updating = false;
                 let n = list.len();
@@ -1554,6 +1689,9 @@ impl App {
                         }
                         if page == Page::Download && self.manifest.is_none() {
                             self.load_manifest();
+                        }
+                        if page == Page::Link {
+                            self.ping_servers();
                         }
                     }
                     ui.add_space(2.0);
@@ -1875,6 +2013,7 @@ impl eframe::App for App {
                 Page::Launch => pages::launch::show(self, ui, p),
                 Page::Instance => pages::instance::show(self, ui, p),
                 Page::Download => pages::download::show(self, ui, p),
+                Page::Link => pages::link::show(self, ui, p),
                 Page::Setup => pages::setup::show(self, ui, p),
                 Page::Other => pages::other::show(self, ui, p),
             });
@@ -1892,7 +2031,7 @@ impl eframe::App for App {
         // 截图模式
         if let Some(path) = self.screenshot_path.clone() {
             self.frame_count += 1;
-            if self.frame_count == 90 {
+            if self.frame_count == self.screenshot_delay {
                 let target = path.clone();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
                     egui::ScreenshotCallback::new(move |image| {
@@ -1900,7 +2039,7 @@ impl eframe::App for App {
                     }),
                 ));
                 ctx.request_repaint();
-            } else if self.frame_count == 104 {
+            } else if self.frame_count == self.screenshot_delay + 14 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));

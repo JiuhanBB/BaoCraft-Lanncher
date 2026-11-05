@@ -35,7 +35,7 @@
 | `Pages/PageDownload*` | `bcl-ui/src/pages/download.rs` |
 | `Pages/PageSetup*` | `bcl-ui/src/pages/setup.rs` |
 | `Pages/PageOther*` | `bcl-ui/src/pages/other.rs` |
-| `Pages/PageLink*` | 待实现（联机） |
+| `Pages/PageLink*` | `bcl-ui/src/pages/link.rs` + `bcl-core/src/server.rs` |
 
 ## 刻意没照搬的部分
 

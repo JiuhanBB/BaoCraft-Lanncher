@@ -278,6 +278,7 @@ pub enum Icon {
     Download,
     Sliders,
     Info,
+    Link,
 }
 
 /// 用 painter 画一个矢量小图标（不依赖字体里的符号，跨平台稳定）。
@@ -347,6 +348,18 @@ pub fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: C
                 let knob_x = c.x + s * if i % 2 == 0 { -0.12 } else { 0.12 };
                 painter.circle_filled(egui::pos2(knob_x, y), s * 0.075, color);
             }
+        }
+        Icon::Link => {
+            // 两个圆点 + 一条连线
+            painter.circle_filled(egui::pos2(c.x - s * 0.22, c.y), s * 0.12, color);
+            painter.circle_filled(egui::pos2(c.x + s * 0.22, c.y), s * 0.12, color);
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - s * 0.10, c.y),
+                    egui::pos2(c.x + s * 0.10, c.y),
+                ],
+                Stroke::new(1.6, color),
+            );
         }
         Icon::Info => {
             painter.circle_stroke(c, s * 0.32, stroke);
