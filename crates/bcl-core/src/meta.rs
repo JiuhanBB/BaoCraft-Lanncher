@@ -104,9 +104,15 @@ pub struct DownloadArtifact {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct JavaVersion {
     #[serde(default)]
     pub component: String,
+    /// 游戏要求的 Java 主版本（JSON 里的 `majorVersion`）。
+    ///
+    /// 这个字段曾经漏了 `camelCase`，导致 `majorVersion` 从来没被读进来，
+    /// 结果一律退回 `required_major_for` 的粗粒度猜测 —— 1.21.x 全部猜成 21，
+    /// 而新版游戏要 25，启动就是 `UnsupportedClassVersionError`。
     #[serde(default)]
     pub major_version: i32,
 }
@@ -448,6 +454,32 @@ pub fn load_from_file(path: &std::path::Path) -> Result<VersionJson> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_java_version_camel_case() {
+        // 真实版本 JSON 里的字段名是 camelCase，漏了 rename_all 就永远读不到
+        let json = r#"{
+            "id": "1.21.4",
+            "javaVersion": { "component": "java-runtime-delta", "majorVersion": 21 }
+        }"#;
+        let v: VersionJson = serde_json::from_str(json).unwrap();
+        assert_eq!(v.java_version.unwrap().major_version, 21);
+    }
+
+    #[test]
+    fn merge_prefers_child_java_version() {
+        let parent: VersionJson = serde_json::from_str(
+            r#"{"id":"1.21.4","javaVersion":{"component":"delta","majorVersion":21}}"#,
+        )
+        .unwrap();
+        let child: VersionJson = serde_json::from_str(
+            r#"{"id":"fabric-1.21.4","inheritsFrom":"1.21.4",
+                "javaVersion":{"component":"delta","majorVersion":25}}"#,
+        )
+        .unwrap();
+        let merged = merge(&parent, &child);
+        assert_eq!(merged.java_version.unwrap().major_version, 25);
+    }
 
     #[test]
     fn empty_rules_allow_everything() {

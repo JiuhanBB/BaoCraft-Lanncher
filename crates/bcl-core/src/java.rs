@@ -325,12 +325,15 @@ pub async fn detect(configured: Vec<PathBuf>) -> Vec<JavaInstall> {
 
 /// 根据 Minecraft 版本需要的 Java 主版本，挑一个最合适的。
 pub fn select_best(installs: &[JavaInstall], required_major: i32) -> Option<&JavaInstall> {
-    // 优先选"刚好够用"的最低版本，避免用 Java 21 跑 1.16
+    // 优先选"刚好够用"的最低版本，避免用 Java 21 跑 1.16。
+    //
+    // 这里**不能**在找不到时退回"最高的那个"：要求 Java 25、本机只有 21 时，
+    // 退回去启动只会得到 UnsupportedClassVersionError，还会连带弹两个报错窗口。
+    // 宁可返回 None，让上层给出"缺 Java 25"的明确提示。
     installs
         .iter()
         .filter(|j| j.satisfies(required_major))
         .min_by_key(|j| j.major)
-        .or_else(|| installs.iter().max_by_key(|j| j.major))
 }
 
 /// 某个 Minecraft 版本推荐的 Java 主版本。
@@ -352,6 +355,51 @@ pub fn required_major_for(mc_version: &str) -> i32 {
     } else {
         8
     }
+}
+
+/// 从客户端 jar 里读出实际使用的 Java 主版本。
+///
+/// 版本 JSON 的 `javaVersion` 偶尔会落后于 jar（Mojang 改运行时没同步、或者
+/// 第三方整合包写错），只信 JSON 就会出现"启动器以为够用、游戏直接抛
+/// UnsupportedClassVersionError"。这里直接读 class 文件头里的 major 版本兜底。
+pub fn jar_java_major(jar: &Path) -> Option<i32> {
+    let file = std::fs::File::open(jar).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+
+    // 主类优先，找不到就扫前若干个 .class
+    let mut names: Vec<String> = Vec::new();
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        let name = entry.name().to_string();
+        if name == "net/minecraft/client/main/Main.class" {
+            names.insert(0, name);
+            break;
+        }
+        if name.ends_with(".class") && names.len() < 8 {
+            names.push(name);
+        }
+    }
+
+    for name in names {
+        let mut entry = archive.by_name(&name).ok()?;
+        let mut head = [0u8; 8];
+        use std::io::Read;
+        if entry.read_exact(&mut head).is_err() {
+            continue;
+        }
+        // CAFEBABE + minor(2) + major(2)
+        if head[0..4] != [0xCA, 0xFE, 0xBA, 0xBE] {
+            continue;
+        }
+        let class_version = u16::from_be_bytes([head[6], head[7]]) as i32;
+        let major = class_version - 44;
+        if major >= 8 {
+            return Some(major);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -387,5 +435,43 @@ mod tests {
         let list = vec![mk(8), mk(17), mk(21)];
         assert_eq!(select_best(&list, 17).unwrap().major, 17);
         assert_eq!(select_best(&list, 8).unwrap().major, 8);
+    }
+
+    #[test]
+    fn no_candidate_satisfies_returns_none() {
+        // 只有 Java 8 / 21，却要求 25：必须返回 None。
+        // 以前这里会静默退回"最高的 21"，结果启动即 UnsupportedClassVersionError。
+        let mk = |major: i32| JavaInstall {
+            path: PathBuf::from(format!("/jdk{major}/bin/java")),
+            home: PathBuf::from(format!("/jdk{major}")),
+            version: format!("{major}.0.1"),
+            major,
+            vendor: "Test".into(),
+            arch: "64".into(),
+        };
+        assert!(select_best(&[mk(8), mk(21)], 25).is_none());
+        assert!(select_best(&[], 17).is_none());
+    }
+
+    #[test]
+    fn reads_java_major_from_jar_class_version() {
+        // 造一个只有 net/minecraft/client/main/Main.class 的假 jar，
+        // class 文件头写 major 69（= Java 25）
+        let dir = std::env::temp_dir().join(format!("bcl-jarver-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("fake.jar");
+        {
+            let file = std::fs::File::create(&jar).unwrap();
+            let mut w = zip::ZipWriter::new(file);
+            let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            w.start_file("net/minecraft/client/main/Main.class", opts)
+                .unwrap();
+            use std::io::Write;
+            w.write_all(&[0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 69])
+                .unwrap();
+            w.finish().unwrap();
+        }
+        assert_eq!(jar_java_major(&jar), Some(25));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
