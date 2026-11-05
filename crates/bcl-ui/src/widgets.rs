@@ -419,6 +419,46 @@ pub fn text_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
     paint_button(ui, p, text, ButtonKind::Plain, true, 28.0)
 }
 
+/// 放在主色底上的按钮（白描边 + 白字），用于主色卡片内部。
+pub fn on_primary_button(ui: &mut egui::Ui, p: Palette, text: &str, enabled: bool) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(14.0),
+        Color32::WHITE,
+    );
+    let size = Vec2::new(galley.size().x + 36.0, 36.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+
+    let t =
+        ui.ctx()
+            .animate_bool_with_time(resp.id.with("hover"), resp.hovered(), theme::MOTION_FAST);
+    let lift = t * 2.0;
+    let draw = rect.translate(Vec2::new(0.0, -lift));
+
+    let alpha = if enabled { 0.20 + 0.12 * t } else { 0.10 };
+    painter_fill(
+        ui.painter(),
+        draw,
+        theme::SQUIRCLE_BUTTON,
+        Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0) as u8),
+    );
+    let _ = p;
+    ui.painter().galley(
+        draw.center() - galley.size() / 2.0,
+        galley,
+        Color32::from_white_alpha(if enabled { 245 } else { 150 }),
+    );
+    resp
+}
+
+fn painter_fill(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32) {
+    let r = radius
+        .min(rect.height() / 2.0)
+        .min(rect.width() / 2.0)
+        .max(0.0);
+    painter.rect_filled(rect, CornerRadius::same(r.round() as u8), fill);
+}
+
 /// 危险操作按钮。
 pub fn danger_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
     paint_button(ui, p, text, ButtonKind::Danger, true, 32.0)
