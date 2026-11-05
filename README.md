@@ -221,6 +221,16 @@ cargo run -p bcl-core --example plan
 | `BCL_SCREENSHOT` | 截图模式（开发用） |
 | `BCL_PAGE` | 启动时打开的页面（开发用） |
 
+## 跨平台验证到什么程度
+
+| 平台 | 状态 |
+|---|---|
+| Linux | 真机验证：编译、运行、下载、安装、**实际启动 Minecraft 1.21.4** |
+| Windows | Windows 专用 API 已交叉编译验证；完整构建由 CI 矩阵覆盖（本地缺 mingw 工具链） |
+| macOS / Android / iOS | 代码路径已留好，未真机验证，见 [docs/ROADMAP.md](docs/ROADMAP.md) |
+
+详见 [docs/LINUX.md](docs/LINUX.md) 末尾的验证边界表。
+
 ## 与 PCL 的差异
 
 保留的：界面布局、配色、交互习惯、启动流程、下载策略、设置项语义。
