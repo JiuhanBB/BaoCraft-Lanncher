@@ -110,6 +110,26 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         });
 
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            match app.auth.user_type.as_str() {
+                "msa" => widgets::chip(ui, p, "微软账号", p.success),
+                _ => widgets::chip(ui, p, "离线账号", p.text_dim),
+            }
+            if app.ms_device.is_none()
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new("微软登录").size(12.0).color(p.primary))
+                            .fill(p.primary_bg)
+                            .corner_radius(crate::theme::RADIUS_BUTTON)
+                            .min_size(Vec2::new(0.0, 24.0)),
+                    )
+                    .clicked()
+            {
+                app.start_ms_login();
+            }
+        });
+
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!("UUID {}", app.auth.uuid_dashed()))

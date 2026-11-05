@@ -23,7 +23,7 @@ BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套�
 | 启动 | ✅ | `arguments` 与 `minecraftArguments` 双支持、变量替换、实时日志、进程监视（参数拼装已验证，真机进游戏待你本地试） |
 | 实例管理 | ✅ | 扫描、状态判定、`inheritsFrom` 继承、独立设置（内存 / Java） |
 | Java 探测 | ✅ | 环境变量 + PATH + 各平台常见目录递归扫描，解析 `java -version` |
-| 账号 | ✅ | 离线（`OfflinePlayer:` MD5）、微软设备码链路（XBL→XSTS→MC） |
+| 账号 | ✅ | 离线（`OfflinePlayer:` MD5）；微软设备码登录（XBL→XSTS→MC），界面内完成授权 |
 | Mod 管理 | ✅ | Fabric / Quilt / Forge / NeoForge 元数据解析、启用禁用、删除 |
 | Modrinth 搜索 | ✅ | 按实例的游戏版本 + 加载器筛选，一键安装并自动补必需前置 |
 | 崩溃分析 | ✅ | 异常退出自动分析 `crash-reports/` 与 `latest.log`，9 类规则 + 建议，可复制/存档 |

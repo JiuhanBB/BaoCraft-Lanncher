@@ -198,6 +198,13 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("LoginNidePass", json!(""), User, true, "第三方密码"),
         def!("LoginNideServer", json!(""), User, true, "第三方验证服务器"),
         def!("LoginAuthServer", json!(""), User, true, "Authlib 服务器"),
+        def!(
+            "LoginMsClientId",
+            json!(""),
+            User,
+            false,
+            "微软登录 Client ID"
+        ),
         // ---- 下载 ----
         def!("DownloadThread", json!(64), Normal, false, "最大下载线程"),
         def!(
