@@ -432,17 +432,63 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                 .color(p.text_dim),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::ghost_button(ui, p, "刷新").clicked() {
-                app.refresh_mods();
-            }
             if widgets::ghost_button(ui, p, "打开目录").clicked() {
                 let dir = inst.mods_dir();
                 std::fs::create_dir_all(&dir).ok();
                 let _ = util::open_folder(&dir);
             }
+            if widgets::ghost_button(ui, p, "刷新").clicked() {
+                app.refresh_mods();
+            }
+            if widgets::ghost_button(ui, p, "检查更新").clicked() {
+                app.check_mod_updates();
+            }
+            if app.mod_updating {
+                ui.spinner();
+            }
         });
     });
     ui.add_space(8.0);
+
+    // ---- 可更新的 Mod ----
+    if !app.mod_updates.is_empty() {
+        widgets::card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} 个 Mod 有更新", app.mod_updates.len()))
+                        .size(13.5)
+                        .strong()
+                        .color(p.warning),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::primary_button(ui, p, "全部更新").clicked() {
+                        app.update_all_mods();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            for u in app.mod_updates.iter().take(8) {
+                ui.label(
+                    RichText::new(format!(
+                        "· {} → {}（{}）",
+                        util::truncate(&u.old_file, 40),
+                        u.new_version,
+                        u.new_file
+                    ))
+                    .size(11.5)
+                    .color(p.text_dim),
+                );
+            }
+            if app.mod_updates.len() > 8 {
+                ui.label(
+                    RichText::new(format!("… 还有 {} 个", app.mod_updates.len() - 8))
+                        .size(11.5)
+                        .color(p.text_faint),
+                );
+            }
+        });
+        ui.add_space(10.0);
+    }
 
     // ---- Modrinth 搜索 ----
     widgets::card(ui, p, |ui| {

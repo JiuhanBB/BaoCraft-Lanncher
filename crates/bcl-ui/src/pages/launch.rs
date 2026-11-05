@@ -83,59 +83,116 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.add_space(12.0);
 
         // ---- 账号 ----
-        ui.label(RichText::new("玩家名").size(12.5).color(p.text_faint));
-        ui.add_space(2.0);
         ui.horizontal(|ui| {
-            let resp = widgets::text_input(ui, p, &mut app.login_name, "输入玩家名", 150.0);
-            let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("离线登录").size(12.5).color(p.primary))
-                        .fill(p.primary_bg)
-                        .corner_radius(crate::theme::RADIUS_BUTTON)
-                        .min_size(Vec2::new(0.0, 28.0)),
-                )
-                .clicked()
-                || submit
-            {
-                let name = app.login_name.trim().to_string();
-                if name.is_empty() {
-                    app.hint_error("玩家名不能为空");
-                } else {
-                    app.auth = bcl_core::auth::offline(&name);
-                    app.settings.set("LoginLegacyName", name.clone());
-                    let _ = app.settings.save();
-                    app.hint_success(format!("已切换到离线账号 {name}"));
-                }
+            // 头像
+            let size = 46.0;
+            if let Some(tex) = &app.skin_texture {
+                ui.add(
+                    egui::Image::new(tex)
+                        .fit_to_exact_size(Vec2::splat(size))
+                        .corner_radius(6),
+                );
+            } else {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, egui::CornerRadius::same(6), p.primary_bg);
+                let initial = app
+                    .auth
+                    .name
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "?".into());
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    initial,
+                    egui::FontId::proportional(20.0),
+                    p.primary,
+                );
             }
-        });
 
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            match app.auth.user_type.as_str() {
-                "msa" => widgets::chip(ui, p, "微软账号", p.success),
-                _ => widgets::chip(ui, p, "离线账号", p.text_dim),
-            }
-            if app.ms_device.is_none()
-                && ui
-                    .add(
-                        egui::Button::new(RichText::new("微软登录").size(12.0).color(p.primary))
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("玩家名").size(12.5).color(p.text_faint));
+                ui.horizontal(|ui| {
+                    let resp = widgets::text_input(ui, p, &mut app.login_name, "输入玩家名", 150.0);
+                    let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("离线登录").size(12.5).color(p.primary),
+                            )
                             .fill(p.primary_bg)
                             .corner_radius(crate::theme::RADIUS_BUTTON)
-                            .min_size(Vec2::new(0.0, 24.0)),
-                    )
-                    .clicked()
-            {
-                app.start_ms_login();
-            }
-        });
+                            .min_size(Vec2::new(0.0, 28.0)),
+                        )
+                        .clicked()
+                        || submit
+                    {
+                        let name = app.login_name.clone();
+                        app.login_offline(&name);
+                    }
+                });
 
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(format!("UUID {}", app.auth.uuid_dashed()))
-                .size(11.0)
-                .color(p.text_faint),
-        );
+                if app.accounts.len() > 1 {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("已保存").size(11.0).color(p.text_faint));
+                        let mut picked: Option<String> = None;
+                        egui::ComboBox::from_id_salt("account-switch")
+                            .selected_text(
+                                RichText::new(util::truncate(&app.auth.name, 12)).size(11.5),
+                            )
+                            .width(110.0)
+                            .show_ui(ui, |ui| {
+                                for name in &app.accounts {
+                                    if ui
+                                        .selectable_label(
+                                            app.auth.name == *name,
+                                            RichText::new(name).size(12.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        picked = Some(name.clone());
+                                    }
+                                }
+                            });
+                        if let Some(name) = picked {
+                            app.login_offline(&name);
+                        }
+                    });
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    match app.auth.user_type.as_str() {
+                        "msa" => widgets::chip(ui, p, "微软账号", p.success),
+                        _ => widgets::chip(ui, p, "离线账号", p.text_dim),
+                    }
+                    if app.ms_device.is_none()
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("微软登录").size(12.0).color(p.primary),
+                                )
+                                .fill(p.primary_bg)
+                                .corner_radius(crate::theme::RADIUS_BUTTON)
+                                .min_size(Vec2::new(0.0, 24.0)),
+                            )
+                            .clicked()
+                    {
+                        app.start_ms_login();
+                    }
+                });
+
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(format!("UUID {}", app.auth.uuid_dashed()))
+                        .size(10.5)
+                        .color(p.text_faint),
+                );
+            });
+        });
 
         ui.add_space(12.0);
 

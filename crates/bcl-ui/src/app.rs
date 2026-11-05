@@ -106,6 +106,10 @@ pub enum Msg {
     MsAuth(Box<AuthInfo>),
     /// 微软登录失败
     MsFailed(String),
+    /// 头像 PNG
+    Skin(Vec<u8>),
+    /// Mod 更新检查结果
+    ModUpdates(Vec<modrinth::ModUpdate>),
     /// 某个操作完成（成功/失败）
     Done {
         title: String,
@@ -171,9 +175,17 @@ pub struct App {
     // 登录
     pub auth: AuthInfo,
     pub login_name: String,
+    /// 保存过的离线账号
+    pub accounts: Vec<String>,
     /// 微软设备码登录进行中的状态
     pub ms_device: Option<bcl_core::auth::DeviceCodeInfo>,
     pub ms_status: String,
+    /// 当前账号头像
+    pub skin_texture: Option<egui::TextureHandle>,
+    /// 等待解码的 PNG 字节
+    skin_pending: Option<Vec<u8>>,
+    /// 已经为哪个 UUID 取过头像
+    skin_uuid: String,
 
     // 任务
     pub task: Option<Task>,
@@ -211,6 +223,9 @@ pub struct App {
     pub mod_search: String,
     pub mod_results: Vec<modrinth::SearchHit>,
     pub mod_searching: bool,
+    /// 可更新的 Mod
+    pub mod_updates: Vec<modrinth::ModUpdate>,
+    pub mod_updating: bool,
 
     // 设置页
     pub setup_tab: SetupTab,
@@ -271,8 +286,12 @@ impl App {
             java_scanning: false,
             auth: auth::offline(&login_name),
             login_name,
+            accounts: Vec::new(),
             ms_device: None,
             ms_status: String::new(),
+            skin_texture: None,
+            skin_pending: None,
+            skin_uuid: String::new(),
             task: None,
             task_title: String::new(),
             log: Vec::new(),
@@ -297,6 +316,8 @@ impl App {
             mod_search: String::new(),
             mod_results: Vec::new(),
             mod_searching: false,
+            mod_updates: Vec::new(),
+            mod_updating: false,
             setup_tab: SetupTab::Launch,
             modpack_open: false,
             modpack_path: String::new(),
@@ -305,6 +326,17 @@ impl App {
             screenshot_path: std::env::var("BCL_SCREENSHOT").ok(),
             frame_count: 0,
         };
+
+        app.accounts = app
+            .settings
+            .get("LoginLegacyHistory")
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         // 初始页面（截图 / 自动化时用）
         if let Ok(page) = std::env::var("BCL_PAGE") {
@@ -329,6 +361,7 @@ impl App {
         // 初始扫描
         app.refresh_instances();
         app.refresh_java();
+        app.refresh_skin();
         app
     }
 
@@ -668,6 +701,195 @@ impl App {
             }
             Err(e) => self.hint_error(bcl_core::error::display_error(&e)),
         }
+    }
+
+    /// 检查已安装 Mod 的更新。
+    pub fn check_mod_updates(&mut self) {
+        if self.mod_updating {
+            return;
+        }
+        let Some(inst) = self.current_instance().cloned() else {
+            self.hint_error("请先选择一个版本");
+            return;
+        };
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+
+        self.mod_updating = true;
+        self.mod_updates.clear();
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let dir = inst.mods_dir();
+            // 哈希计算是 CPU/IO 活，丢到阻塞线程池
+            let hashed = tokio::task::spawn_blocking(move || {
+                let mut out: Vec<(String, String)> = Vec::new();
+                for file in bcl_core::util::list_files(&dir) {
+                    let name = file
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    if !name.to_lowercase().ends_with(".jar") {
+                        continue;
+                    }
+                    if let Ok(sha1) = bcl_core::util::sha1_file(&file) {
+                        out.push((sha1, name));
+                    }
+                }
+                out
+            })
+            .await
+            .unwrap_or_default();
+
+            if hashed.is_empty() {
+                let _ = tx.send(Msg::ModUpdates(Vec::new()));
+                return;
+            }
+
+            let names: std::collections::HashMap<String, String> = hashed
+                .iter()
+                .map(|(sha1, name)| (sha1.clone(), name.clone()))
+                .collect();
+            let hashes: Vec<String> = hashed.iter().map(|(sha1, _)| sha1.clone()).collect();
+
+            let cancel = bcl_core::loader::CancelToken::new();
+            let mut updates =
+                modrinth::check_updates(&client, &hashes, &inst.mc_version, inst.loader, &cancel)
+                    .await
+                    .unwrap_or_else(|e| {
+                        log::warn!("检查更新失败：{e}");
+                        Vec::new()
+                    });
+
+            for update in &mut updates {
+                if let Some(name) = names.get(&update.old_sha1) {
+                    update.old_file = name.clone();
+                }
+            }
+            updates.retain(|u| !u.old_file.is_empty());
+            let _ = tx.send(Msg::ModUpdates(updates));
+        });
+    }
+
+    /// 一键更新全部 Mod。
+    pub fn update_all_mods(&mut self) {
+        if self.mod_updates.is_empty() {
+            return;
+        }
+        let Some(inst) = self.current_instance().cloned() else {
+            return;
+        };
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+
+        let updates = std::mem::take(&mut self.mod_updates);
+        let title = format!("更新 {} 个 Mod", updates.len());
+        let task = Task::new(title.clone());
+        self.task = Some(task.clone());
+        self.task_title = title;
+        let tx = self.sender();
+
+        let _guard = self.rt.enter();
+        let task_inner = task.clone();
+        task.spawn(async move {
+            let cancel = task_inner.cancel_token();
+            let mods_dir = inst.mods_dir();
+            let mut ok = 0usize;
+            let mut fail = 0usize;
+
+            for (idx, update) in updates.iter().enumerate() {
+                task_inner.set_message(format!(
+                    "更新 {}/{}：{}",
+                    idx + 1,
+                    updates.len(),
+                    update.new_file
+                ));
+                task_inner.set_progress(idx as f64 / updates.len() as f64);
+
+                let target = mods_dir.join(&update.new_file);
+                let files = vec![modules_download_file(&target, update)];
+                let downloader = bcl_core::download::Downloader::new(
+                    client.clone(),
+                    bcl_core::download::DownloadOptions {
+                        tolerate_failures: true,
+                        ..Default::default()
+                    },
+                );
+                match downloader.run(files, &task_inner, &cancel).await {
+                    Ok(stats) if stats.failed == 0 => {
+                        // 删掉旧文件
+                        if !update.old_file.is_empty() {
+                            let _ = std::fs::remove_file(mods_dir.join(&update.old_file));
+                        }
+                        ok += 1;
+                    }
+                    _ => fail += 1,
+                }
+            }
+
+            task_inner.set_progress(1.0);
+            let _ = tx.send(Msg::Done {
+                title: "更新 Mod".into(),
+                result: Ok(format!("成功 {ok} 个，失败 {fail} 个")),
+            });
+            Ok(())
+        });
+    }
+
+    /// 切换/添加一个离线账号。
+    pub fn login_offline(&mut self, name: &str) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            self.hint_error("玩家名不能为空");
+            return;
+        }
+        self.login_name = name.clone();
+        self.auth = auth::offline(&name);
+        self.settings.set("LoginLegacyName", name.clone());
+
+        // 维护历史列表（去重、最多 8 个）
+        self.accounts.retain(|a| a != &name);
+        self.accounts.insert(0, name.clone());
+        self.accounts.truncate(8);
+        self.settings
+            .set("LoginLegacyHistory", serde_json::json!(self.accounts));
+        let _ = self.settings.save();
+
+        self.refresh_skin();
+        self.hint_success(format!("已切换到离线账号 {name}"));
+    }
+
+    /// 拉取当前账号的头像（UUID 变化时才真的请求）。
+    pub fn refresh_skin(&mut self) {
+        let uuid = self.auth.uuid.clone();
+        if uuid.is_empty() || uuid == self.skin_uuid {
+            return;
+        }
+        self.skin_uuid = uuid.clone();
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let cancel = bcl_core::loader::CancelToken::new();
+            match bcl_core::skin::fetch_avatar(&client, &uuid, &cancel).await {
+                Ok(bytes) => {
+                    let _ = tx.send(Msg::Skin(bytes));
+                }
+                Err(e) => log::debug!("获取头像失败：{e}"),
+            }
+        });
     }
 
     /// 启动微软设备码登录。
@@ -1153,7 +1375,21 @@ impl App {
                 self.settings.set("LoginMsName", name.clone());
                 let _ = self.settings.save();
                 self.auth = *info;
+                self.refresh_skin();
                 self.hint_success(format!("微软登录成功：{name}"));
+            }
+            Msg::ModUpdates(list) => {
+                self.mod_updating = false;
+                let n = list.len();
+                self.mod_updates = list;
+                if n == 0 {
+                    self.hint_success("所有 Mod 都是最新的");
+                } else {
+                    self.hint_success(format!("{n} 个 Mod 有更新"));
+                }
+            }
+            Msg::Skin(bytes) => {
+                self.skin_pending = Some(bytes);
             }
             Msg::MsFailed(e) => {
                 self.ms_device = None;
@@ -1607,6 +1843,24 @@ impl eframe::App for App {
             self.handle_dropped_files(&ctx);
         }
 
+        // 头像解码（需要 Context 才能建贴图）
+        if let Some(bytes) = self.skin_pending.take() {
+            match image::load_from_memory(&bytes) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    let pixels = rgba.into_raw();
+                    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                    self.skin_texture = Some(ui.ctx().load_texture(
+                        "player-skin",
+                        color_image,
+                        egui::TextureOptions::NEAREST,
+                    ));
+                }
+                Err(e) => log::warn!("头像解码失败：{e}"),
+            }
+        }
+
         self.title_bar(ui, p);
         self.sidebar(ui, p);
         self.bottom_status(ui, p);
@@ -1638,7 +1892,7 @@ impl eframe::App for App {
         // 截图模式
         if let Some(path) = self.screenshot_path.clone() {
             self.frame_count += 1;
-            if self.frame_count == 20 {
+            if self.frame_count == 90 {
                 let target = path.clone();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
                     egui::ScreenshotCallback::new(move |image| {
@@ -1646,7 +1900,7 @@ impl eframe::App for App {
                     }),
                 ));
                 ctx.request_repaint();
-            } else if self.frame_count == 34 {
+            } else if self.frame_count == 104 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -1764,4 +2018,14 @@ fn save_png(path: &str, image: &egui::ColorImage) {
         },
         None => log::error!("构造图像失败"),
     }
+}
+
+/// 把一条更新转成下载任务。
+fn modules_download_file(
+    target: &std::path::Path,
+    update: &modrinth::ModUpdate,
+) -> bcl_core::download::FileTask {
+    bcl_core::download::FileTask::new(target.to_path_buf(), vec![update.url.clone()])
+        .with_size(update.size)
+        .with_sha1(update.new_sha1.clone())
 }

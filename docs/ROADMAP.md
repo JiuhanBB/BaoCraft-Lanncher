@@ -48,9 +48,9 @@
 - [x] 整合包导入（CurseForge / Modrinth / MultiMC / 通用压缩包，支持拖拽）
 - [x] Modrinth 搜索与一键安装（含必需前置解析）
 - [ ] CurseForge 搜索（需要 API key）
-- [ ] Mod 更新检查（`version_files/update` 批量哈希比对）
+- [x] Mod 更新检查（`version_files/update` 批量哈希比对 + 一键更新）
 - [x] 版本复制 / 重命名 / 导出 zip
-- [ ] 多账号管理与快速切换
+- [x] 多账号管理与快速切换（离线账号历史 + 下拉切换）
 - [x] 微软设备码登录 UI
 - [ ] 下载限速
 - [ ] 增量更新（替代 MSDelta，考虑 bsdiff 或 zstd 字典）
@@ -99,4 +99,5 @@
 | `install.rs` | 资源文件走 `objects/`，没有处理 `virtual/legacy` 映射 | 影响 1.6 以前版本 |
 | `loaders.rs` | Forge installer 的输出只在失败时回显尾部 12 行 | 可加实时日志流 |
 | `config.rs` | 敏感项明文存储（仅在日志里打码） | 考虑接系统钥匙串 |
-| `modpack.rs` | CurseForge 的 CDN 路径只拼了目录，缺文件名 | Phase 2 |
+| `modpack.rs` | CurseForge 走 download 端点，依赖官方重定向 | 观察稳定性 |
+| 音乐 | 需要音频后端（rodio/cpal），Linux 上要求 `libasound2-dev`。当前环境缺该库，接进来会直接编译失败，故暂缓 | 改为可选 feature |
