@@ -212,6 +212,10 @@ pub struct App {
     /// 最近一次崩溃分析结果
     pub crash_report: Option<bcl_core::crash::CrashReport>,
     pub show_crash: bool,
+    /// 启动前的硬错误（缺 Java、参数构造失败等），用常驻弹窗显示而不是一闪而过的 toast。
+    pub launch_error: Option<String>,
+    /// BCL_AUTOLAUNCH：等实例和 Java 都就绪后再自动启动（截图 / 自动化用）
+    pending_autolaunch: bool,
 
     // 下载页
     pub download_tab: DownloadTab,
@@ -344,6 +348,8 @@ impl App {
             running_instance: None,
             crash_report: None,
             show_crash: false,
+            launch_error: None,
+            pending_autolaunch: std::env::var("BCL_AUTOLAUNCH").is_ok(),
             download_tab: DownloadTab::Game,
             manifest: None,
             manifest_loading: false,
@@ -457,6 +463,15 @@ impl App {
     // -----------------------------------------------------------------------
     // 后台任务辅助
     // -----------------------------------------------------------------------
+
+    /// 自动化用：实例列表与 Java 扫描都到位后自动点一次"启动游戏"。
+    fn maybe_autolaunch(&mut self) {
+        if !self.pending_autolaunch || self.instances.is_empty() || self.java_scanning {
+            return;
+        }
+        self.pending_autolaunch = false;
+        self.launch_game();
+    }
 
     fn sender(&self) -> Sender<Msg> {
         self.tx.clone()
@@ -1135,17 +1150,20 @@ impl App {
         };
 
         let report = bcl_core::crash::collect_and_analyze(&dir, &self.log);
-        if report.is_crash {
-            self.hint(format!(
-                "崩溃分析完成：{}",
-                report
-                    .primary()
-                    .map(|f| f.kind.title())
-                    .unwrap_or("未知原因")
-            ));
-        } else {
-            self.hint("日志里没有发现崩溃迹象");
+        if !report.is_crash {
+            // 日志里没有崩溃特征时不要弹窗 —— 以前会弹一个几乎空白的窗口
+            self.hint("游戏异常退出，但日志里没有崩溃特征，已写入运行日志");
+            self.log("崩溃分析：日志中未发现可识别特征");
+            self.crash_report = Some(report);
+            return;
         }
+        self.hint(format!(
+            "崩溃分析完成：{}",
+            report
+                .primary()
+                .map(|f| f.kind.title())
+                .unwrap_or("未知原因")
+        ));
         self.crash_report = Some(report);
         self.show_crash = true;
     }
@@ -1385,6 +1403,65 @@ impl App {
     }
 
     /// 启动游戏。
+    /// 为某个实例挑一个可用的 Java。
+    ///
+    /// 规则和 PCL 一致：设置里手动指定的优先；否则挑"满足要求里最低的"那个。
+    /// 与 PCL 不同的是，**要求不满足时直接报错**，不退回高版本硬启动。
+    fn pick_java(
+        &self,
+        inst: &bcl_core::instance::Instance,
+    ) -> Result<bcl_core::java::JavaInstall, String> {
+        let required = inst.java_major.max(1);
+
+        let explicit = self.settings.get_string("LaunchArgumentJava");
+        if !explicit.trim().is_empty() {
+            if let Some(j) = self
+                .java_list
+                .iter()
+                .find(|j| j.path.to_string_lossy() == explicit)
+            {
+                if j.major < required {
+                    return Err(format!(
+                        "{} 需要 Java {}，但设置里指定的是 Java {}。\n\
+                         请在「设置 · 启动」把 Java 改成自动选择，或安装 Java {}。",
+                        inst.display_name(),
+                        required,
+                        j.major,
+                        required
+                    ));
+                }
+                return Ok(j.clone());
+            }
+            // 指定的路径已经不存在了（换机器、删了 JDK）→ 退回自动选择，别拦着用户
+            log::warn!("设置里指定的 Java 不存在：{explicit}");
+        }
+
+        if let Some(j) = bcl_core::java::select_best(&self.java_list, required) {
+            return Ok(j.clone());
+        }
+
+        let have = if self.java_list.is_empty() {
+            "还没扫描到任何 Java（可能仍在扫描中）".to_string()
+        } else {
+            let mut majors: Vec<i32> = self.java_list.iter().map(|j| j.major).collect();
+            majors.sort_unstable();
+            majors.dedup();
+            let list = majors
+                .iter()
+                .map(|m| format!("Java {m}"))
+                .collect::<Vec<_>>()
+                .join("、");
+            format!("本机只有 {list}")
+        };
+        Err(format!(
+            "{} 需要 Java {} 或更高，{have}。\n\
+             装一个 Java {} 之后，到「设置 · 启动」点「重新扫描」即可。",
+            inst.display_name(),
+            required,
+            required
+        ))
+    }
+
     pub fn launch_game(&mut self) {
         if self.game.is_some() {
             self.hint("游戏已经在运行了");
@@ -1399,21 +1476,15 @@ impl App {
             return;
         }
 
-        // 挑 Java
-        let java =
-            if let Some(explicit) = self.java_list.iter().find(|j| {
-                j.path.to_string_lossy() == self.settings.get_string("LaunchArgumentJava")
-            }) {
-                explicit.clone()
-            } else {
-                match bcl_core::java::select_best(&self.java_list, inst.java_major) {
-                    Some(j) => j.clone(),
-                    None => {
-                        self.hint_error("没有可用的 Java，请先在设置页配置");
-                        return;
-                    }
-                }
-            };
+        // 挑 Java（要求不满足时必须拦住，否则一定 UnsupportedClassVersionError）
+        let java = match self.pick_java(&inst) {
+            Ok(j) => j,
+            Err(msg) => {
+                self.log(format!("启动被阻止：{msg}"));
+                self.launch_error = Some(msg);
+                return;
+            }
+        };
 
         let params = LaunchParams {
             ram_mb: self.launch_ram.max(512),
@@ -1446,7 +1517,7 @@ impl App {
         let plan = match plan {
             Ok(p) => p,
             Err(e) => {
-                self.hint_error(format!(
+                self.launch_error = Some(format!(
                     "构造启动参数失败：{}",
                     bcl_core::error::display_error(&e)
                 ));
@@ -1525,6 +1596,7 @@ impl App {
                 if std::env::var("BCL_CRASH").is_ok() {
                     self.analyze_crash();
                 }
+                self.maybe_autolaunch();
             }
             Msg::Java(list) => {
                 self.java_scanning = false;
@@ -1535,6 +1607,7 @@ impl App {
                 } else {
                     self.hint_success(format!("已找到 {n} 个 Java"));
                 }
+                self.maybe_autolaunch();
             }
             Msg::Manifest(m) => {
                 self.manifest_loading = false;
@@ -2190,6 +2263,56 @@ impl App {
         }
     }
 
+    /// 启动前的硬错误弹窗（缺 Java / 参数构造失败），必须常驻到用户处理。
+    fn launch_error_window(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(msg) = self.launch_error.clone() else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("无法启动")
+            .open(&mut open)
+            .title_bar(false)
+            .frame(widgets::dialog_frame(p))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.horizontal(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 5.0, p.danger);
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("无法启动").size(16.0).strong().color(p.text));
+                });
+                ui.add_space(10.0);
+                ui.label(RichText::new(&msg).size(12.5).color(p.text_dim));
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    if widgets::primary_button(ui, p, "去设置").clicked() {
+                        self.page = Page::Setup;
+                        self.setup_tab = SetupTab::Launch;
+                        self.launch_error = None;
+                    }
+                    if widgets::ghost_button(ui, p, "重新扫描 Java").clicked() {
+                        self.refresh_java();
+                        self.hint("正在重新扫描 Java…");
+                    }
+                    if msg.contains("Java") && widgets::ghost_button(ui, p, "获取 Java").clicked()
+                    {
+                        let _ = bcl_core::util::open_url(
+                            "https://adoptium.net/temurin/releases/?os=any&arch=any&version=25",
+                        );
+                    }
+                    if widgets::ghost_button(ui, p, "关闭").clicked() {
+                        self.launch_error = None;
+                    }
+                });
+            });
+        if !open {
+            self.launch_error = None;
+        }
+    }
+
     /// 崩溃分析窗口。
     fn crash_window(&mut self, ctx: &egui::Context, p: Palette) {
         if !self.show_crash {
@@ -2203,26 +2326,37 @@ impl App {
         let mut open = true;
         egui::Window::new("崩溃分析")
             .open(&mut open)
+            .title_bar(false)
+            .frame(widgets::dialog_frame(p))
             .collapsible(false)
             .resizable(true)
-            .default_size([620.0, 420.0])
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(if report.is_crash {
-                        "检测到崩溃"
-                    } else {
-                        "没有发现崩溃"
-                    })
-                    .size(15.0)
-                    .strong()
-                    .color(if report.is_crash { p.danger } else { p.success }),
-                );
-                ui.add_space(8.0);
+                ui.set_width(560.0);
+                ui.horizontal(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        5.0,
+                        if report.is_crash { p.danger } else { p.success },
+                    );
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(if report.is_crash {
+                            "崩溃分析 · 检测到崩溃"
+                        } else {
+                            "崩溃分析 · 未发现崩溃"
+                        })
+                        .size(16.0)
+                        .strong()
+                        .color(p.text),
+                    );
+                });
+                ui.add_space(10.0);
 
                 egui::ScrollArea::vertical()
-                    .max_height(280.0)
-                    .auto_shrink([false, false])
+                    .max_height(320.0)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let text = report.to_text();
                         for line in text.lines() {
@@ -2238,7 +2372,17 @@ impl App {
                     });
 
                 ui.add_space(10.0);
+                let java_problem = report
+                    .primary()
+                    .map(|f| f.kind == bcl_core::crash::CrashKind::JavaVersion)
+                    .unwrap_or(false);
                 ui.horizontal(|ui| {
+                    if java_problem && widgets::primary_button(ui, p, "去设置换 Java").clicked()
+                    {
+                        self.page = Page::Setup;
+                        self.setup_tab = SetupTab::Launch;
+                        self.show_crash = false;
+                    }
                     if widgets::ghost_button(ui, p, "复制报告").clicked() {
                         bcl_core::util::copy_to_clipboard(&report.to_text());
                         self.hint_success("报告已复制到剪贴板");
@@ -2253,7 +2397,7 @@ impl App {
                             Err(e) => self.hint_error(format!("保存失败：{e}")),
                         }
                     }
-                    if widgets::primary_button(ui, p, "关闭").clicked() {
+                    if widgets::ghost_button(ui, p, "关闭").clicked() {
                         self.show_crash = false;
                     }
                 });
@@ -2380,6 +2524,7 @@ impl eframe::App for App {
             self.palette_open = false;
         }
         self.crash_window(&ctx, p);
+        self.launch_error_window(&ctx, p);
         self.ms_login_window(&ctx, p);
         let sheet_h = if self.sheet_height > 4.0 {
             self.sheet_height + 12.0

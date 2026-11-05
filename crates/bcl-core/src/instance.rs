@@ -164,12 +164,25 @@ impl Instance {
                 self.detect_loader(&json);
                 // 游戏版本号取继承链的最根部（Fabric 版要显示成 1.16.5 而不是 fabric 的 id）
                 self.mc_version = self.root_version_id();
-                self.java_major = json
+                // Java 需求：JSON 里的 javaVersion 为准，但 jar 的 class 版本更高时以 jar 为准
+                // （只信 JSON 会漏掉"JSON 写 21、jar 实际是 25"的情况，启动必崩）
+                let from_json = json
                     .java_version
                     .as_ref()
                     .map(|j| j.major_version)
-                    .filter(|v| *v > 0)
-                    .unwrap_or_else(|| crate::java::required_major_for(&self.mc_version));
+                    .filter(|v| *v > 0);
+                let from_jar = self.jar_path();
+                let from_jar = from_jar
+                    .is_file()
+                    .then(|| crate::java::jar_java_major(&from_jar))
+                    .flatten();
+                let heuristic = crate::java::required_major_for(&self.mc_version);
+                self.java_major = from_json
+                    .into_iter()
+                    .chain(from_jar)
+                    .chain(std::iter::once(heuristic))
+                    .max()
+                    .unwrap_or(heuristic);
 
                 // 检查 jar 是否存在
                 let jar = self.jar_path();

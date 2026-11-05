@@ -199,6 +199,25 @@ pub fn glass<R>(
         .show(ui, add)
 }
 
+/// 对话框外框：卡片底 + 大圆角 + 柔和投影，去掉 egui 默认标题栏和描边。
+pub fn dialog_frame(p: Palette) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(p.card)
+        .corner_radius(egui::CornerRadius::same(theme::SQUIRCLE_SHEET.round() as u8))
+        .stroke(egui::Stroke::NONE)
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 18],
+            blur: 48,
+            spread: 0,
+            color: if p.dark {
+                Color32::from_black_alpha(140)
+            } else {
+                Color32::from_black_alpha(52)
+            },
+        })
+        .inner_margin(Margin::same(20))
+}
+
 /// 固定尺寸的液态玻璃面板。
 ///
 /// 用 egui 自带的 `Frame` 渲染（fill + corner_radius + 微光描边），

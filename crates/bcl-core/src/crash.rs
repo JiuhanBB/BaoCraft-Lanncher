@@ -49,7 +49,7 @@ impl CrashKind {
     pub fn advice(self) -> &'static str {
         match self {
             CrashKind::JavaVersion => {
-                "换用与游戏版本匹配的 Java（1.20.1 用 Java 17，1.21 用 Java 21）。"
+                "换成游戏要求的 Java 版本（日志里会写需要哪个）；也可以在设置里让启动器自动选择。"
             }
             CrashKind::OutOfMemory => "调大内存分配，或减少同时加载的模组。",
             CrashKind::MissingDependency => "安装日志里提示缺失的前置模组。",
@@ -119,6 +119,24 @@ impl CrashReport {
             for (i, f) in self.findings.iter().enumerate() {
                 out.push_str(&format!("{}. {}\n", i + 1, f.kind.title()));
                 out.push_str(&format!("   建议：{}\n", f.kind.advice()));
+                if f.kind == CrashKind::JavaVersion {
+                    if let Some(major) = f
+                        .evidence
+                        .iter()
+                        .find_map(|e| java_major_from_log(e))
+                        .or_else(|| {
+                            self.findings.iter().find_map(|x| {
+                                x.evidence.iter().find_map(|e| java_major_from_log(e))
+                            })
+                        })
+                    {
+                        out.push_str(&format!(
+                            "   这段日志需要 Java {}（class file version {}）\n",
+                            major,
+                            major + 44
+                        ));
+                    }
+                }
                 if !f.mods.is_empty() {
                     out.push_str(&format!("   相关模组：{}\n", f.mods.join(", ")));
                 }
@@ -233,11 +251,28 @@ const RULES: &[Rule] = &[
     },
 ];
 
+/// 从 `class file version 69.0` 这类文本推出需要哪个 Java 主版本。
+///
+/// Java 主版本与 class 文件版本固定相差 44（Java 8 → 52，21 → 65，25 → 69）。
+pub fn java_major_from_log(text: &str) -> Option<i32> {
+    let idx = text.find("class file version")?;
+    let rest = &text[idx + "class file version".len()..];
+    let num: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let class_version: i32 = num.parse().ok()?;
+    let major = class_version - 44;
+    (major >= 8).then_some(major)
+}
+
 /// 判断日志是否代表一次崩溃。
 pub fn looks_like_crash(text: &str) -> bool {
     text.contains("---- Minecraft Crash Report ----")
         || text.contains("A fatal error has been detected")
         || text.contains("Exception in thread \"main\"")
+        || text.contains("Uncaught exception in thread")
         || text.contains("java.lang.OutOfMemoryError")
         || text.contains("Exiting with code")
         || text.contains("Caught exception")
@@ -399,6 +434,31 @@ pub fn collect_and_analyze(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_required_java_from_class_version() {
+        assert_eq!(java_major_from_log("class file version 69.0"), Some(25));
+        assert_eq!(java_major_from_log("class file version 65.0"), Some(21));
+        assert_eq!(java_major_from_log("class file version 52.0"), Some(8));
+        assert_eq!(java_major_from_log("no version here"), None);
+    }
+
+    #[test]
+    fn detects_unsupported_class_version_from_fabric_log() {
+        // 用户实际遇到的日志：Fabric 直接把 java.lang.UnsupportedClassVersionError 抛在 main 线程
+        let log = "Uncaught exception in thread \"main\"
+java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been compiled by a more recent version of the Java Runtime (class file version 69.0), this version of the Java Runtime only recognizes class file versions up to 65.0
+\tat java.base/java.lang.ClassLoader.defineClass1(Native Method)
+";
+        let r = analyze(log);
+        assert!(r.is_crash, "Fabric 的 Uncaught exception 必须算崩溃");
+        assert_eq!(r.primary().unwrap().kind, CrashKind::JavaVersion);
+        let text = r.to_text();
+        assert!(
+            text.contains("Java 25"),
+            "报告里要写清需要 Java 25：\n{text}"
+        );
+    }
 
     #[test]
     fn detects_out_of_memory() {
