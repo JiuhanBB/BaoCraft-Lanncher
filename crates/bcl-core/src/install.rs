@@ -1,0 +1,419 @@
+//! 版本安装与补全 —— 对应 PCL 的 `ModDownload.vb`（`DlClientFix` / `DlClientListMain`）
+//! 以及 `install` 相关逻辑。
+//!
+//! 一次完整安装要拉四类东西：
+//! 1. 版本 JSON 与客户端 jar；
+//! 2. 依赖库（`libraries/`）；
+//! 3. natives 包（解压到 `versions/<id>/natives/`）；
+//! 4. 资源文件（`assets/objects/` + 索引）。
+
+use crate::download::{DownloadOptions, Downloader, FileTask};
+use crate::loader::CancelToken;
+use crate::http::HttpClient;
+use crate::instance::Instance;
+use crate::loader::Task;
+use crate::meta::{self, AssetIndex, VersionEntry, VersionJson, VersionManifest};
+use crate::paths::PATHS;
+use crate::util;
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// 资源索引文件结构。
+#[derive(Debug, Deserialize)]
+struct AssetIndexFile {
+    #[serde(default)]
+    objects: HashMap<String, AssetObject>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetObject {
+    hash: String,
+    #[serde(default)]
+    size: u64,
+}
+
+/// 安装器。
+pub struct Installer {
+    pub client: HttpClient,
+    pub options: DownloadOptions,
+}
+
+impl Installer {
+    pub fn new(client: HttpClient, options: DownloadOptions) -> Self {
+        Installer { client, options }
+    }
+
+    /// 拉取版本清单。
+    pub async fn fetch_manifest(&self, cancel: &CancelToken) -> Result<VersionManifest> {
+        let urls = self.client.sources.version_manifest();
+        let text = self
+            .client
+            .race_text(&urls, std::time::Duration::from_millis(600), cancel)
+            .await
+            .context("获取版本清单失败")?;
+        serde_json::from_str(&text).context("解析版本清单失败")
+    }
+
+    /// 在清单里找某个版本。
+    pub fn find_version<'a>(manifest: &'a VersionManifest, id: &str) -> Option<&'a VersionEntry> {
+        manifest.versions.iter().find(|v| v.id == id)
+    }
+
+    /// 下载并保存某个版本的 JSON。
+    pub async fn fetch_version_json(
+        &self,
+        entry: &VersionEntry,
+        cancel: &CancelToken,
+    ) -> Result<VersionJson> {
+        let urls = self.client.sources.version_json(&entry.id, Some(&entry.url));
+        let text = self
+            .client
+            .race_text(&urls, std::time::Duration::from_millis(600), cancel)
+            .await
+            .with_context(|| format!("获取 {} 的版本 JSON 失败", entry.id))?;
+
+        let json: VersionJson = serde_json::from_str(&text)
+            .with_context(|| format!("解析 {} 的版本 JSON 失败", entry.id))?;
+
+        // 落盘
+        let dir = PATHS.version_dir(&entry.id);
+        util::create_dir_all(&dir)?;
+        util::write_atomic(&dir.join(format!("{}.json", entry.id)), text.as_bytes())?;
+
+        Ok(json)
+    }
+
+    /// 安装一个原版版本。
+    pub async fn install_version(
+        &self,
+        version_id: &str,
+        task: &Task,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        task.set_message("获取版本清单");
+        let manifest = self.fetch_manifest(cancel).await?;
+
+        let entry = Self::find_version(&manifest, version_id)
+            .with_context(|| format!("版本清单里没有 {version_id}"))?
+            .clone();
+
+        task.set_message(format!("下载 {version_id} 的元数据"));
+        let json = self.fetch_version_json(&entry, cancel).await?;
+
+        task.set_message("解析文件列表");
+        let files = self.build_file_tasks(&entry, &json, cancel).await?;
+        let total: u64 = files.iter().filter_map(|f| f.size).sum();
+        log::info!(
+            "{} 需要 {} 个文件，共 {}",
+            version_id,
+            files.len(),
+            util::format_bytes(total)
+        );
+
+        let downloader = Downloader::new(self.client.clone(), self.options.clone());
+        let stats = downloader.run(files, task, cancel).await?;
+        log::info!(
+            "下载完成：{} 个下载，{} 个复用，{}，耗时 {:.1}s",
+            stats.downloaded,
+            stats.skipped,
+            util::format_bytes(stats.bytes),
+            stats.elapsed.as_secs_f64()
+        );
+
+        // 解压 natives
+        task.set_message("解压 natives");
+        let instance = Instance::new(version_id, &PATHS.version_dir(version_id));
+        let mut instance = instance;
+        instance.json = Some(json.clone());
+        let natives_dir = instance.dir.join("natives");
+        extract_natives(&json, &natives_dir)?;
+
+        task.set_progress(1.0);
+        Ok(())
+    }
+
+    /// 为一个已存在的实例补全缺失文件。
+    pub async fn repair_instance(
+        &self,
+        instance: &Instance,
+        task: &Task,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        let json = instance.resolve_json()?;
+        let entry = VersionEntry {
+            id: instance.id.clone(),
+            version_type: json.version_type.clone().unwrap_or_else(|| "release".into()),
+            url: String::new(),
+            sha1: String::new(),
+            release_time: String::new(),
+            time: String::new(),
+        };
+        let files = self.build_file_tasks(&entry, &json, cancel).await?;
+        let downloader = Downloader::new(self.client.clone(), self.options.clone());
+        downloader.run(files, task, cancel).await?;
+
+        let natives_dir = instance.dir.join("natives");
+        extract_natives(&json, &natives_dir)?;
+        task.set_progress(1.0);
+        Ok(())
+    }
+
+    /// 只生成下载清单，不真正下载 —— 用于预估大小、检查规则求值。
+    pub async fn plan_files(
+        &self,
+        version_id: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<FileTask>> {
+        let manifest = self.fetch_manifest(cancel).await?;
+        let entry = Self::find_version(&manifest, version_id)
+            .with_context(|| format!("版本清单里没有 {version_id}"))?
+            .clone();
+        let json = self.fetch_version_json(&entry, cancel).await?;
+        self.build_file_tasks(&entry, &json, cancel).await
+    }
+
+    /// 构造下载清单。
+    async fn build_file_tasks(
+        &self,
+        entry: &VersionEntry,
+        json: &VersionJson,
+        cancel: &CancelToken,
+    ) -> Result<Vec<FileTask>> {
+        let mut files: Vec<FileTask> = Vec::new();
+
+        // 1. 客户端 jar
+        if let Some(dl) = &json.downloads {
+            if let Some(client) = &dl.client {
+                if !client.url.is_empty() {
+                    let path = PATHS
+                        .version_dir(&entry.id)
+                        .join(format!("{}.jar", entry.id));
+                    files.push(
+                        FileTask::new(
+                            path,
+                            self.client.sources.client_jar(&entry.id, &client.url),
+                        )
+                        .with_size(client.size)
+                        .with_sha1(client.sha1.clone()),
+                    );
+                }
+            }
+        }
+
+        // 2. 依赖库
+        for lib in &json.libraries {
+            if !lib.allowed() {
+                continue;
+            }
+            if let Some(art) = lib.artifact() {
+                let local = PATHS.libraries().join(&art.path);
+                let urls = if art.url.is_empty() {
+                    self.client.sources.library(&art.path, &default_library_url(&art.path))
+                } else {
+                    vec![art.url.clone()]
+                };
+                files.push(
+                    FileTask::new(local, urls)
+                        .with_size(art.size)
+                        .with_sha1(art.sha1.clone()),
+                );
+            }
+            if let Some(natives) = lib.natives_artifact() {
+                let local = PATHS.libraries().join(&natives.path);
+                let urls = if natives.url.is_empty() {
+                    self.client
+                        .sources
+                        .library(&natives.path, &default_library_url(&natives.path))
+                } else {
+                    vec![natives.url.clone()]
+                };
+                files.push(
+                    FileTask::new(local, urls)
+                        .with_size(natives.size)
+                        .with_sha1(natives.sha1.clone()),
+                );
+            }
+        }
+
+        // 3. 资源索引 + 资源对象
+        if let Some(index) = &json.asset_index {
+            let index_path = PATHS
+                .assets()
+                .join("indexes")
+                .join(format!("{}.json", index.id));
+            if !index.url.is_empty() {
+                files.push(
+                    FileTask::new(
+                        index_path.clone(),
+                        self.client.sources.asset_index(&index.id, &index.url),
+                    )
+                    .with_size(index.size)
+                    .with_sha1(index.sha1.clone()),
+                );
+            }
+
+            // 索引已经在本地就直接读，否则等下载完再读
+            let objects = if index_path.is_file() {
+                read_asset_index(&index_path)?
+            } else {
+                let text = self
+                    .client
+                    .get_text(&self.client.sources.asset_index(&index.id, &index.url), cancel)
+                    .await?;
+                util::write_atomic(&index_path, text.as_bytes())?;
+                parse_asset_objects(&text)?
+            };
+
+            for obj in objects {
+                let local = PATHS
+                    .assets()
+                    .join("objects")
+                    .join(&obj.hash[..2.min(obj.hash.len())])
+                    .join(&obj.hash);
+                if local.is_file() {
+                    continue;
+                }
+                files.push(
+                    FileTask::new(local, self.client.sources.asset(&obj.hash, None))
+                        .with_size(obj.size)
+                        .with_sha1(obj.hash.clone()),
+                );
+            }
+        }
+
+        Ok(files)
+    }
+}
+
+fn default_library_url(maven_path: &str) -> String {
+    format!("https://libraries.minecraft.net/{maven_path}")
+}
+
+fn read_asset_index(path: &Path) -> Result<Vec<AssetObject>> {
+    let text = std::fs::read_to_string(path)?;
+    parse_asset_objects(&text)
+}
+
+fn parse_asset_objects(text: &str) -> Result<Vec<AssetObject>> {
+    let file: AssetIndexFile = serde_json::from_str(text).context("解析资源索引失败")?;
+    Ok(file.objects.into_values().collect())
+}
+
+/// 把 natives 包解压到目标目录。
+pub fn extract_natives(json: &VersionJson, dest: &Path) -> Result<()> {
+    util::create_dir_all(dest)?;
+
+    for lib in &json.libraries {
+        if !lib.allowed() {
+            continue;
+        }
+        let Some(natives) = lib.natives_artifact() else { continue };
+        let jar = PATHS.libraries().join(&natives.path);
+        if !jar.is_file() {
+            log::warn!("natives 包缺失，跳过：{}", jar.display());
+            continue;
+        }
+        let file = std::fs::File::open(&jar)
+            .with_context(|| format!("打开 natives 失败：{}", jar.display()))?;
+        let mut archive = match zip::ZipArchive::new(file) {
+            Ok(a) => a,
+            Err(e) => {
+                log::warn!("natives 包不是有效 zip（{}）：{e}", jar.display());
+                continue;
+            }
+        };
+
+        let excludes: Vec<String> = lib
+            .extract
+            .as_ref()
+            .map(|e| e.exclude.clone())
+            .unwrap_or_default();
+
+        for i in 0..archive.len() {
+            let mut entry = match archive.by_index(i) {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let Some(name) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+                continue; // 防 zip slip
+            };
+            let name_str = name.to_string_lossy().to_string();
+
+            // 跳过 META-INF 与排除项
+            if name_str.starts_with("META-INF/") {
+                continue;
+            }
+            if excludes.iter().any(|e| name_str.starts_with(e)) {
+                continue;
+            }
+            if entry.is_dir() {
+                continue;
+            }
+
+            let target = dest.join(&name);
+            if let Some(parent) = target.parent() {
+                util::create_dir_all(parent)?;
+            }
+            if let Ok(mut out) = std::fs::File::create(&target) {
+                let _ = std::io::copy(&mut entry, &mut out);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// 资源索引路径辅助。
+pub fn asset_index_path(index: &AssetIndex) -> PathBuf {
+    PATHS.assets().join("indexes").join(format!("{}.json", index.id))
+}
+
+/// 统计某个版本还需要下载多少字节（用于 UI 预估）。
+pub fn estimate_install_size(json: &VersionJson) -> u64 {
+    let mut total = 0u64;
+    if let Some(dl) = &json.downloads {
+        if let Some(client) = &dl.client {
+            total += client.size;
+        }
+    }
+    for lib in &json.libraries {
+        if let Some(art) = lib.artifact() {
+            total += art.size;
+        }
+    }
+    if let Some(index) = &json.asset_index {
+        total += index.total_size;
+    }
+    total
+}
+
+/// 读取本地已安装版本的 JSON。
+pub fn read_local_version(id: &str) -> Result<VersionJson> {
+    let path = PATHS.version_dir(id).join(format!("{id}.json"));
+    meta::load_from_file(&path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_asset_objects() {
+        let text = r#"{"objects":{"a.png":{"hash":"abc123","size":10},"b.png":{"hash":"def456","size":20}}}"#;
+        let objs = parse_asset_objects(text).unwrap();
+        assert_eq!(objs.len(), 2);
+        assert!(objs.iter().any(|o| o.hash == "abc123" && o.size == 10));
+    }
+
+    #[test]
+    fn estimates_size_from_downloads() {
+        let mut json = VersionJson::default();
+        json.downloads = Some(meta::Downloads {
+            client: Some(meta::DownloadArtifact { size: 1000, ..Default::default() }),
+            server: None,
+        });
+        assert_eq!(estimate_install_size(&json), 1000);
+    }
+}

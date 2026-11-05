@@ -1,0 +1,554 @@
+//! 版本元数据 —— 对应 PCL 的 `ModMinecraft.vb`（`McLibEntry` / `McJsonRuleCheck` /
+//! `McLibListGetWithJson`）以及 `PCLCS/Minecraft/McVersion.cs`。
+//!
+//! 负责解析 Mojang 的版本 JSON、求值 `rules`、推导依赖库路径、合并 `inheritsFrom`。
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+/// `version_manifest_v2.json`。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VersionManifest {
+    pub latest: LatestVersions,
+    pub versions: Vec<VersionEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LatestVersions {
+    pub release: String,
+    pub snapshot: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VersionEntry {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub version_type: String,
+    pub url: String,
+    #[serde(default)]
+    pub sha1: String,
+    #[serde(rename = "releaseTime", default)]
+    pub release_time: String,
+    #[serde(default)]
+    pub time: String,
+}
+
+/// 单个版本的完整 JSON。
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionJson {
+    pub id: String,
+    #[serde(default)]
+    pub inherits_from: Option<String>,
+    #[serde(default)]
+    pub main_class: Option<String>,
+    #[serde(default)]
+    pub assets: Option<String>,
+    #[serde(default)]
+    pub asset_index: Option<AssetIndex>,
+    #[serde(default)]
+    pub downloads: Option<Downloads>,
+    #[serde(default)]
+    pub libraries: Vec<Library>,
+    #[serde(default)]
+    pub arguments: Option<Arguments>,
+    #[serde(default)]
+    pub minecraft_arguments: Option<String>,
+    #[serde(default)]
+    pub java_version: Option<JavaVersion>,
+    #[serde(rename = "type", default)]
+    pub version_type: Option<String>,
+    #[serde(default)]
+    pub release_time: Option<String>,
+    #[serde(default)]
+    pub minimum_launcher_version: Option<i32>,
+    /// 原样保留未知字段，便于写回。
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetIndex {
+    pub id: String,
+    #[serde(default)]
+    pub sha1: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub total_size: u64,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Downloads {
+    #[serde(default)]
+    pub client: Option<DownloadArtifact>,
+    #[serde(default)]
+    pub server: Option<DownloadArtifact>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct DownloadArtifact {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub sha1: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct JavaVersion {
+    #[serde(default)]
+    pub component: String,
+    #[serde(default)]
+    pub major_version: i32,
+}
+
+/// 依赖库条目。
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Library {
+    /// Maven 坐标，例如 `org.lwjgl:lwjgl:3.3.1`。
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub downloads: Option<LibraryDownloads>,
+    /// natives 映射，例如 `{"linux": "natives-linux"}`。
+    #[serde(default)]
+    pub natives: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub rules: Option<Vec<Rule>>,
+    #[serde(default)]
+    pub extract: Option<Extract>,
+    /// 老版本 JSON 里偶尔直接给 `url`（Maven 仓库根）。
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct LibraryDownloads {
+    #[serde(default)]
+    pub artifact: Option<DownloadArtifact>,
+    #[serde(default)]
+    pub classifiers: Option<HashMap<String, DownloadArtifact>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Extract {
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+/// `rules` 求值规则。
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Rule {
+    pub action: String,
+    #[serde(default)]
+    pub os: Option<OsRule>,
+    #[serde(default)]
+    pub features: Option<HashMap<String, bool>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct OsRule {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub arch: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// `arguments` 结构。
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Arguments {
+    #[serde(default)]
+    pub game: Vec<Value>,
+    #[serde(default)]
+    pub jvm: Vec<Value>,
+}
+
+// ---------------------------------------------------------------------------
+// rules 求值
+// ---------------------------------------------------------------------------
+
+/// 当前平台是否被这组 `rules` 允许。
+///
+/// 语义与官方启动器一致：没有 `rules` 视为允许；否则取**最后一条匹配**的规则，
+/// 它的 `action` 决定结果。
+pub fn rules_allow(rules: Option<&Vec<Rule>>) -> bool {
+    let Some(rules) = rules else { return true };
+    if rules.is_empty() {
+        return true;
+    }
+    let mut allowed = false;
+    for rule in rules {
+        if rule_matches(rule) {
+            allowed = rule.action == "allow";
+        }
+    }
+    allowed
+}
+
+fn rule_matches(rule: &Rule) -> bool {
+    if let Some(os) = &rule.os {
+        if let Some(name) = &os.name {
+            if !name.eq_ignore_ascii_case(crate::paths::os_name()) {
+                return false;
+            }
+        }
+        if let Some(arch) = &os.arch {
+            if !arch.eq_ignore_ascii_case(crate::paths::os_arch()) {
+                return false;
+            }
+        }
+        if let Some(version) = &os.version {
+            // 形如 `^10\.` 的正则；解析失败时视为不匹配
+            match regex::Regex::new(version) {
+                Ok(re) => {
+                    let os_ver = os_version_string();
+                    if !re.is_match(&os_ver) {
+                        return false;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+    if let Some(features) = &rule.features {
+        // BCL 不实现 demo / custom resolution 之类的特性开关，一律按 false 处理
+        for (key, want) in features {
+            let actual = match key.as_str() {
+                "is_demo_user" => false,
+                "has_custom_resolution" => false,
+                "has_quick_plays_support" => false,
+                "is_quick_play_singleplayer" => false,
+                "is_quick_play_multiplayer" => false,
+                "is_quick_play_realms" => false,
+                _ => false,
+            };
+            if actual != *want {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn os_version_string() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(v) = read_os_release() {
+            return v;
+        }
+    }
+    std::env::consts::OS.to_string()
+}
+
+#[cfg(target_os = "linux")]
+fn read_os_release() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+    Some(text.trim().to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 依赖库
+// ---------------------------------------------------------------------------
+
+impl Library {
+    /// 当前平台是否需要这个库。
+    pub fn allowed(&self) -> bool {
+        rules_allow(self.rules.as_ref())
+    }
+
+    /// 主产物（jar）的相对路径与下载信息。
+    pub fn artifact(&self) -> Option<DownloadArtifact> {
+        if let Some(dl) = &self.downloads {
+            if let Some(art) = &dl.artifact {
+                if !art.path.is_empty() {
+                    return Some(art.clone());
+                }
+            }
+        }
+        // 老版本 JSON 只给 name，需要自己推导
+        let path = crate::paths::maven_to_path(&self.name)?;
+        let base = self
+            .url
+            .clone()
+            .unwrap_or_else(|| "https://libraries.minecraft.net/".to_string());
+        Some(DownloadArtifact {
+            path,
+            sha1: String::new(),
+            size: 0,
+            url: format!("{}{}", base.trim_end_matches('/'), format!("/{}", crate::paths::maven_to_path(&self.name)?)),
+        })
+    }
+
+    /// natives 分类器（例如 `natives-linux`）。
+    pub fn natives_classifier(&self) -> Option<String> {
+        let natives = self.natives.as_ref()?;
+        let key = crate::paths::os_name();
+        let template = natives.get(key)?;
+        Some(template.replace("${arch}", arch_bits()))
+    }
+
+    /// natives 包的下载信息。
+    pub fn natives_artifact(&self) -> Option<DownloadArtifact> {
+        let classifier = self.natives_classifier()?;
+        if let Some(dl) = &self.downloads {
+            if let Some(classifiers) = &dl.classifiers {
+                if let Some(art) = classifiers.get(&classifier) {
+                    if !art.path.is_empty() {
+                        return Some(art.clone());
+                    }
+                }
+            }
+        }
+        // 老格式：name + ":" + classifier
+        let path = crate::paths::maven_to_path(&format!("{}:{}", self.name, classifier))?;
+        Some(DownloadArtifact {
+            path,
+            sha1: String::new(),
+            size: 0,
+            url: String::new(),
+        })
+    }
+}
+
+fn arch_bits() -> &'static str {
+    if cfg!(target_pointer_width = "64") {
+        "64"
+    } else {
+        "32"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 参数求值
+// ---------------------------------------------------------------------------
+
+/// 把 `arguments` 里的一组条目按当前平台展开成字符串列表。
+pub fn evaluate_arguments(args: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in args {
+        match arg {
+            Value::String(s) => out.push(s.clone()),
+            Value::Object(map) => {
+                let rules: Option<Vec<Rule>> = map
+                    .get("rules")
+                    .and_then(|r| serde_json::from_value(r.clone()).ok());
+                if !rules_allow(rules.as_ref()) {
+                    continue;
+                }
+                match map.get("value") {
+                    Some(Value::String(s)) => out.push(s.clone()),
+                    Some(Value::Array(items)) => {
+                        for item in items {
+                            if let Some(s) = item.as_str() {
+                                out.push(s.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 版本合并（inheritsFrom）
+// ---------------------------------------------------------------------------
+
+/// 把子版本合并到父版本上（子版本优先）。
+///
+/// 规则与官方启动器一致：`libraries` 取并集、`arguments` 追加、
+/// 其余标量字段子版本有值则覆盖。
+pub fn merge(parent: &VersionJson, child: &VersionJson) -> VersionJson {
+    let mut merged = parent.clone();
+
+    merged.id = child.id.clone();
+    if child.main_class.is_some() {
+        merged.main_class = child.main_class.clone();
+    }
+    if child.assets.is_some() {
+        merged.assets = child.assets.clone();
+    }
+    if child.asset_index.is_some() {
+        merged.asset_index = child.asset_index.clone();
+    }
+    if child.downloads.is_some() {
+        merged.downloads = child.downloads.clone();
+    }
+    if child.java_version.is_some() {
+        merged.java_version = child.java_version.clone();
+    }
+    if child.version_type.is_some() {
+        merged.version_type = child.version_type.clone();
+    }
+    if child.release_time.is_some() {
+        merged.release_time = child.release_time.clone();
+    }
+    if child.minecraft_arguments.is_some() {
+        merged.minecraft_arguments = child.minecraft_arguments.clone();
+    }
+
+    // 依赖库：父在前，子在后；同名（group:artifact）以子为准
+    let mut libs: Vec<Library> = parent.libraries.clone();
+    for lib in &child.libraries {
+        let key = lib_key(&lib.name);
+        if let Some(pos) = libs.iter().position(|l| lib_key(&l.name) == key) {
+            libs[pos] = lib.clone();
+        } else {
+            libs.push(lib.clone());
+        }
+    }
+    merged.libraries = libs;
+
+    // 参数：父在前，子追加
+    match (&parent.arguments, &child.arguments) {
+        (Some(p), Some(c)) => {
+            let mut game = p.game.clone();
+            game.extend(c.game.clone());
+            let mut jvm = p.jvm.clone();
+            jvm.extend(c.jvm.clone());
+            merged.arguments = Some(Arguments { game, jvm });
+        }
+        (None, Some(c)) => merged.arguments = Some(c.clone()),
+        (Some(p), None) => merged.arguments = Some(p.clone()),
+        (None, None) => merged.arguments = None,
+    }
+
+    merged.inherits_from = None;
+    merged
+}
+
+fn lib_key(name: &str) -> String {
+    let mut parts = name.split(':');
+    let group = parts.next().unwrap_or("");
+    let artifact = parts.next().unwrap_or("");
+    format!("{group}:{artifact}")
+}
+
+/// 从版本目录读取 JSON 文件。
+pub fn load_from_file(path: &std::path::Path) -> Result<VersionJson> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("读取版本 JSON 失败：{}", path.display()))?;
+    serde_json::from_str(&text)
+        .with_context(|| format!("解析版本 JSON 失败：{}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_rules_allow_everything() {
+        assert!(rules_allow(None));
+        assert!(rules_allow(Some(&vec![])));
+    }
+
+    #[test]
+    fn last_matching_rule_wins() {
+        let rules = vec![
+            Rule { action: "allow".into(), ..Default::default() },
+            Rule {
+                action: "disallow".into(),
+                os: Some(OsRule {
+                    name: Some(crate::paths::os_name().to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ];
+        assert!(!rules_allow(Some(&rules)));
+    }
+
+    #[test]
+    fn rule_that_matches_nothing_disallows() {
+        // 只允许"另一个系统" → 当前系统不匹配 → 该库被排除
+        let other = if cfg!(windows) { "linux" } else { "windows" };
+        let rules = vec![Rule {
+            action: "allow".into(),
+            os: Some(OsRule { name: Some(other.into()), ..Default::default() }),
+            ..Default::default()
+        }];
+        assert!(!rules_allow(Some(&rules)));
+    }
+
+    #[test]
+    fn catch_all_allow_then_disallow_one_os() {
+        // 常见写法：先 allow 全部，再针对某个系统 disallow
+        let rules = vec![
+            Rule { action: "allow".into(), ..Default::default() },
+            Rule {
+                action: "disallow".into(),
+                os: Some(OsRule { name: Some("osx".into()), ..Default::default() }),
+                ..Default::default()
+            },
+        ];
+        if cfg!(target_os = "macos") {
+            assert!(!rules_allow(Some(&rules)));
+        } else {
+            assert!(rules_allow(Some(&rules)));
+        }
+    }
+
+    #[test]
+    fn arguments_expand_and_filter() {
+        let args: Vec<Value> = serde_json::from_str(
+            r#"[
+                "-Xmx2G",
+                {"rules":[{"action":"disallow","os":{"name":"linux"}}],"value":"-Dwin=1"},
+                {"rules":[{"action":"allow"}],"value":["--a","--b"]}
+            ]"#,
+        )
+        .unwrap();
+        let out = evaluate_arguments(&args);
+        assert!(out.contains(&"-Xmx2G".to_string()));
+        assert!(out.contains(&"--a".to_string()));
+        if cfg!(target_os = "linux") {
+            assert!(!out.contains(&"-Dwin=1".to_string()));
+        }
+    }
+
+    #[test]
+    fn maven_library_path_is_derived() {
+        let lib = Library { name: "org.lwjgl:lwjgl:3.3.1".into(), ..Default::default() };
+        let art = lib.artifact().unwrap();
+        assert_eq!(art.path, "org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1.jar");
+    }
+
+    #[test]
+    fn merge_appends_libraries_and_overrides_main_class() {
+        let parent = VersionJson {
+            id: "parent".into(),
+            main_class: Some("net.minecraft.client.main.Main".into()),
+            libraries: vec![Library { name: "a:b:1".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let child = VersionJson {
+            id: "child".into(),
+            main_class: Some("net.minecraftforge.Main".into()),
+            libraries: vec![
+                Library { name: "a:b:2".into(), ..Default::default() },
+                Library { name: "c:d:1".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let merged = merge(&parent, &child);
+        assert_eq!(merged.id, "child");
+        assert_eq!(merged.main_class.as_deref(), Some("net.minecraftforge.Main"));
+        assert_eq!(merged.libraries.len(), 2);
+        assert!(merged.libraries.iter().any(|l| l.name == "a:b:2"));
+        assert!(merged.libraries.iter().any(|l| l.name == "c:d:1"));
+    }
+}

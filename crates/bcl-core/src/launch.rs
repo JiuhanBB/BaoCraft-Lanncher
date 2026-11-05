@@ -1,0 +1,535 @@
+//! 启动 Minecraft —— 对应 PCL 的 `ModLaunch.vb`（`McLaunchArgumentsJVM` /
+//! `McLaunchArgumentsGame` / `McLaunchRun` / `McLaunchWait`）与 `ModWatcher.vb`。
+//!
+//! 拆成两步：
+//! 1. [`build_plan`] 纯函数，把版本 JSON + 账号 + 设置拼成一条完整命令行；
+//! 2. [`launch`] 真正拉起进程，并把 stdout/stderr 收进日志缓冲。
+
+use crate::auth::AuthInfo;
+use crate::instance::Instance;
+use crate::meta::{self, VersionJson};
+use crate::paths::PATHS;
+use crate::util;
+use anyhow::{Context, Result};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+
+/// 一条可执行的启动计划。
+#[derive(Debug, Clone)]
+pub struct LaunchPlan {
+    /// Java 可执行文件。
+    pub java: PathBuf,
+    /// 完整参数（不含可执行文件本身）。
+    pub args: Vec<String>,
+    /// 工作目录。
+    pub cwd: PathBuf,
+    /// 主类。
+    pub main_class: String,
+    /// 完整的 classpath。
+    pub classpath: Vec<PathBuf>,
+    /// natives 目录。
+    pub natives_dir: PathBuf,
+    /// 分配的内存（MB）。
+    pub ram_mb: u32,
+}
+
+impl LaunchPlan {
+    /// 便于粘贴到终端复现的命令行。
+    pub fn to_command_line(&self) -> String {
+        let mut s = String::new();
+        s.push('"');
+        s.push_str(&self.java.to_string_lossy());
+        s.push('"');
+        for arg in &self.args {
+            s.push(' ');
+            if arg.contains(' ') {
+                s.push('"');
+                s.push_str(arg);
+                s.push('"');
+            } else {
+                s.push_str(arg);
+            }
+        }
+        s
+    }
+}
+
+/// 启动参数。
+#[derive(Debug, Clone)]
+pub struct LaunchParams {
+    /// 分配内存（MB）。
+    pub ram_mb: u32,
+    /// 窗口宽。
+    pub window_width: u32,
+    /// 窗口高。
+    pub window_height: u32,
+    /// 直接进入的服务器。
+    pub server: Option<String>,
+    /// 额外的 JVM 参数。
+    pub extra_jvm: Vec<String>,
+    /// 额外的游戏参数。
+    pub extra_game: Vec<String>,
+    /// 是否启用 GC 优化参数。
+    pub enable_gc: bool,
+    /// 自定义窗口标题。
+    pub title: Option<String>,
+}
+
+impl Default for LaunchParams {
+    fn default() -> Self {
+        LaunchParams {
+            ram_mb: 2048,
+            window_width: 854,
+            window_height: 480,
+            server: None,
+            extra_jvm: Vec::new(),
+            extra_game: Vec::new(),
+            enable_gc: true,
+            title: None,
+        }
+    }
+}
+
+/// 路径分隔符。
+fn classpath_separator() -> char {
+    if cfg!(windows) {
+        ';'
+    } else {
+        ':'
+    }
+}
+
+/// 拼出 classpath（依赖库 + 客户端 jar）。
+pub fn build_classpath(json: &VersionJson, instance: &Instance) -> Vec<PathBuf> {
+    let mut cp: Vec<PathBuf> = Vec::new();
+
+    for lib in &json.libraries {
+        if !lib.allowed() {
+            continue;
+        }
+        if let Some(art) = lib.artifact() {
+            let path = PATHS.libraries().join(&art.path);
+            if path.is_file() {
+                cp.push(path);
+            } else {
+                log::warn!("依赖库缺失：{}", path.display());
+            }
+        }
+    }
+
+    let jar = instance.jar_path();
+    if jar.is_file() {
+        cp.push(jar);
+    } else {
+        log::warn!("客户端 jar 缺失：{}", jar.display());
+    }
+
+    cp
+}
+
+/// 构造启动计划。
+pub fn build_plan(
+    instance: &Instance,
+    json: &VersionJson,
+    java: &Path,
+    auth: &AuthInfo,
+    params: &LaunchParams,
+) -> Result<LaunchPlan> {
+    let main_class = json
+        .main_class
+        .clone()
+        .context("版本 JSON 缺少 mainClass")?;
+
+    let classpath = build_classpath(json, instance);
+    if classpath.is_empty() {
+        anyhow::bail!("classpath 为空，版本可能未安装完整");
+    }
+
+    let natives_dir = instance.dir.join("natives");
+    let assets_index = json
+        .asset_index
+        .as_ref()
+        .map(|a| a.id.clone())
+        .or_else(|| json.assets.clone())
+        .unwrap_or_else(|| "legacy".to_string());
+
+    // 替换变量
+    let subst = Substitution {
+        auth_player_name: auth.name.clone(),
+        auth_uuid: auth.uuid.clone(),
+        auth_access_token: auth.access_token.clone(),
+        auth_session: format!("token:{}", auth.access_token),
+        user_type: auth.user_type.clone(),
+        version_name: instance.id.clone(),
+        version_type: json
+            .version_type
+            .clone()
+            .unwrap_or_else(|| "release".to_string()),
+        game_directory: instance.dir.to_string_lossy().to_string(),
+        assets_root: PATHS.assets().to_string_lossy().to_string(),
+        game_assets: PATHS.assets().join("virtual/legacy").to_string_lossy().to_string(),
+        assets_index_name: assets_index,
+        natives_directory: natives_dir.to_string_lossy().to_string(),
+        library_directory: PATHS.libraries().to_string_lossy().to_string(),
+        classpath: classpath
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join(&classpath_separator().to_string()),
+        classpath_separator: classpath_separator().to_string(),
+        launcher_name: crate::APP_NAME.to_string(),
+        launcher_version: crate::VERSION.to_string(),
+        user_properties: "{}".to_string(),
+        resolution_width: params.window_width.to_string(),
+        resolution_height: params.window_height.to_string(),
+        auth_xuid: String::new(),
+        clientid: String::new(),
+    };
+
+    // ---- JVM 参数 ----
+    let mut args: Vec<String> = Vec::new();
+    args.push(format!("-Xmx{}M", params.ram_mb.max(512)));
+
+    if params.enable_gc {
+        args.extend(
+            [
+                "-XX:+UseG1GC",
+                "-XX:-UseAdaptiveSizePolicy",
+                "-XX:-OmitStackTraceInFastThrow",
+                "-XX:G1NewSizePercent=20",
+                "-XX:G1ReservePercent=20",
+                "-XX:MaxGCPauseMillis=50",
+                "-XX:G1HeapRegionSize=32M",
+            ]
+            .iter()
+            .map(|s| s.to_string()),
+        );
+    }
+
+    args.push(format!("-Djava.library.path={}", natives_dir.to_string_lossy()));
+    args.push(format!("-Dminecraft.launcher.brand={}", crate::APP_NAME));
+    args.push(format!("-Dminecraft.launcher.version={}", crate::VERSION));
+    // 修复部分系统上中文路径 / 编码问题
+    args.push("-Dfile.encoding=UTF-8".to_string());
+    args.push("-Dstdout.encoding=UTF-8".to_string());
+    args.push("-Dstderr.encoding=UTF-8".to_string());
+
+    // 版本 JSON 自带的 jvm 参数
+    if let Some(arguments) = &json.arguments {
+        for arg in meta::evaluate_arguments(&arguments.jvm) {
+            args.push(subst.apply(&arg));
+        }
+    }
+
+    // 用户自定义
+    args.extend(params.extra_jvm.iter().cloned());
+
+    // classpath 必须放在 -cp 后面
+    if !args.iter().any(|a| a == "-cp" || a == "-classpath") {
+        args.push("-cp".to_string());
+        args.push(subst.classpath.clone());
+    }
+
+    args.push(main_class.clone());
+
+    // ---- 游戏参数 ----
+    if let Some(arguments) = &json.arguments {
+        for arg in meta::evaluate_arguments(&arguments.game) {
+            let replaced = subst.apply(&arg);
+            if !replaced.is_empty() {
+                args.push(replaced);
+            }
+        }
+    } else if let Some(legacy) = &json.minecraft_arguments {
+        // 老版本：空格分隔的模板串
+        for arg in legacy.split_whitespace() {
+            let replaced = subst.apply(arg);
+            if !replaced.is_empty() {
+                args.push(replaced);
+            }
+        }
+    }
+
+    // 分辨率（老版本没有 arguments 时才需要手动补）
+    if json.arguments.is_none() {
+        args.push("--width".to_string());
+        args.push(params.window_width.to_string());
+        args.push("--height".to_string());
+        args.push(params.window_height.to_string());
+    }
+
+    if let Some(title) = &params.title {
+        if !title.trim().is_empty() {
+            args.push("--title".to_string());
+            args.push(title.clone());
+        }
+    }
+
+    if let Some(server) = &params.server {
+        if !server.trim().is_empty() {
+            let (host, port) = match server.split_once(':') {
+                Some((h, p)) => (h.to_string(), p.to_string()),
+                None => (server.clone(), "25565".to_string()),
+            };
+            args.push("--server".to_string());
+            args.push(host);
+            args.push("--port".to_string());
+            args.push(port);
+        }
+    }
+
+    args.extend(params.extra_game.iter().cloned());
+
+    Ok(LaunchPlan {
+        java: java.to_path_buf(),
+        args,
+        cwd: instance.dir.clone(),
+        main_class,
+        classpath,
+        natives_dir,
+        ram_mb: params.ram_mb,
+    })
+}
+
+/// 变量替换表。
+struct Substitution {
+    auth_player_name: String,
+    auth_uuid: String,
+    auth_access_token: String,
+    auth_session: String,
+    user_type: String,
+    version_name: String,
+    version_type: String,
+    game_directory: String,
+    assets_root: String,
+    game_assets: String,
+    assets_index_name: String,
+    natives_directory: String,
+    library_directory: String,
+    classpath: String,
+    classpath_separator: String,
+    launcher_name: String,
+    launcher_version: String,
+    user_properties: String,
+    resolution_width: String,
+    resolution_height: String,
+    auth_xuid: String,
+    clientid: String,
+}
+
+impl Substitution {
+    fn apply(&self, arg: &str) -> String {
+        let mut out = arg.to_string();
+        let pairs: [(&str, &str); 22] = [
+            ("${auth_player_name}", &self.auth_player_name),
+            ("${auth_uuid}", &self.auth_uuid),
+            ("${auth_access_token}", &self.auth_access_token),
+            ("${auth_session}", &self.auth_session),
+            ("${user_type}", &self.user_type),
+            ("${version_name}", &self.version_name),
+            ("${version_type}", &self.version_type),
+            ("${game_directory}", &self.game_directory),
+            ("${assets_root}", &self.assets_root),
+            ("${game_assets}", &self.game_assets),
+            ("${assets_index_name}", &self.assets_index_name),
+            ("${natives_directory}", &self.natives_directory),
+            ("${library_directory}", &self.library_directory),
+            ("${classpath}", &self.classpath),
+            ("${classpath_separator}", &self.classpath_separator),
+            ("${launcher_name}", &self.launcher_name),
+            ("${launcher_version}", &self.launcher_version),
+            ("${user_properties}", &self.user_properties),
+            ("${resolution_width}", &self.resolution_width),
+            ("${resolution_height}", &self.resolution_height),
+            ("${auth_xuid}", &self.auth_xuid),
+            ("${clientid}", &self.clientid),
+        ];
+        for (key, value) in pairs {
+            if out.contains(key) {
+                out = out.replace(key, value);
+            }
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 进程
+// ---------------------------------------------------------------------------
+
+/// 日志缓冲。
+pub type LogBuffer = Arc<Mutex<VecDeque<String>>>;
+
+/// 运行中的游戏进程。
+pub struct GameProcess {
+    pub child: tokio::process::Child,
+    pub log: LogBuffer,
+    pub started_at: std::time::Instant,
+    pid: Option<u32>,
+}
+
+impl GameProcess {
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    pub fn elapsed(&self) -> std::time::Duration {
+        self.started_at.elapsed()
+    }
+
+    /// 读取并清空日志。
+    pub fn drain_log(&self) -> Vec<String> {
+        let mut log = self.log.lock().unwrap();
+        log.drain(..).collect()
+    }
+
+    /// 非阻塞地检查是否已退出。
+    pub fn try_wait(&mut self) -> Result<Option<std::process::ExitStatus>> {
+        Ok(self.child.try_wait()?)
+    }
+
+    /// 结束进程。
+    pub async fn kill(&mut self) -> Result<()> {
+        let _ = self.child.kill().await;
+        Ok(())
+    }
+}
+
+/// 启动游戏。
+pub async fn launch(plan: &LaunchPlan) -> Result<GameProcess> {
+    util::create_dir_all(&plan.natives_dir)?;
+    util::create_dir_all(&plan.cwd)?;
+
+    log::info!("启动：{}", plan.to_command_line());
+
+    let mut child = tokio::process::Command::new(&plan.java)
+        .args(&plan.args)
+        .current_dir(&plan.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("启动 Java 失败：{}", plan.java.display()))?;
+
+    let pid = child.id();
+    let log_buffer: LogBuffer = Arc::new(Mutex::new(VecDeque::with_capacity(512)));
+
+    if let Some(stdout) = child.stdout.take() {
+        spawn_reader(stdout, log_buffer.clone(), "stdout");
+    }
+    if let Some(stderr) = child.stderr.take() {
+        spawn_reader(stderr, log_buffer.clone(), "stderr");
+    }
+
+    Ok(GameProcess {
+        child,
+        log: log_buffer,
+        started_at: std::time::Instant::now(),
+        pid,
+    })
+}
+
+fn spawn_reader<R>(reader: R, buffer: LogBuffer, tag: &'static str)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            log::debug!("[{tag}] {line}");
+            let mut buf = buffer.lock().unwrap();
+            if buf.len() >= 2000 {
+                buf.pop_front();
+            }
+            buf.push_back(line);
+        }
+    });
+}
+
+/// 判断进程输出里是否已经出现游戏窗口（粗粒度）。
+pub fn looks_like_started(lines: &[String]) -> bool {
+    lines.iter().any(|l| {
+        l.contains("Setting user:")
+            || l.contains("LWJGL Version")
+            || l.contains("Backend library")
+            || l.contains("OpenAL initialized")
+            || l.contains("Created: ")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instance::{Instance, LoaderKind};
+
+    fn dummy_json() -> VersionJson {
+        VersionJson {
+            id: "1.20.1".into(),
+            main_class: Some("net.minecraft.client.main.Main".into()),
+            arguments: Some(meta::Arguments {
+                game: vec![
+                    serde_json::json!("--username"),
+                    serde_json::json!("${auth_player_name}"),
+                    serde_json::json!("--uuid"),
+                    serde_json::json!("${auth_uuid}"),
+                ],
+                jvm: vec![serde_json::json!("-Djava.library.path=${natives_directory}")],
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn substitution_replaces_known_variables() {
+        let s = Substitution {
+            auth_player_name: "Steve".into(),
+            auth_uuid: "abc".into(),
+            auth_access_token: "t".into(),
+            auth_session: "s".into(),
+            user_type: "legacy".into(),
+            version_name: "1.20.1".into(),
+            version_type: "release".into(),
+            game_directory: "/g".into(),
+            assets_root: "/a".into(),
+            game_assets: "/av".into(),
+            assets_index_name: "5".into(),
+            natives_directory: "/n".into(),
+            library_directory: "/l".into(),
+            classpath: "/c".into(),
+            classpath_separator: ":".into(),
+            launcher_name: "BCL".into(),
+            launcher_version: "0.1".into(),
+            user_properties: "{}".into(),
+            resolution_width: "854".into(),
+            resolution_height: "480".into(),
+            auth_xuid: String::new(),
+            clientid: String::new(),
+        };
+        assert_eq!(s.apply("${auth_player_name}"), "Steve");
+        assert_eq!(s.apply("--uuid ${auth_uuid}"), "--uuid abc");
+        assert_eq!(s.apply("no-vars"), "no-vars");
+    }
+
+    #[test]
+    fn classpath_separator_matches_platform() {
+        if cfg!(windows) {
+            assert_eq!(classpath_separator(), ';');
+        } else {
+            assert_eq!(classpath_separator(), ':');
+        }
+    }
+
+    #[test]
+    fn plan_requires_main_class() {
+        let json = VersionJson { main_class: None, ..Default::default() };
+        let instance = Instance::new("x", Path::new("/tmp/nonexistent-bcl"));
+        let mut i = instance;
+        i.loader = LoaderKind::Vanilla;
+        let auth = crate::auth::offline("Steve");
+        let err = build_plan(&i, &json, Path::new("/usr/bin/java"), &auth, &LaunchParams::default());
+        assert!(err.is_err());
+    }
+}

@@ -1,0 +1,369 @@
+//! 崩溃分析 —— 对应 PCL 的 `ModCrash.vb`（`CrashAnalyzer`）。
+//!
+//! PCL 的做法是分三轮匹配：`AnalyzeCrit1/2/3`，逐层从日志里找特征串，
+//! 最后拼成一段人话。这里把常见的崩溃模式整理成一张规则表。
+
+use std::collections::BTreeSet;
+
+/// 崩溃原因分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CrashKind {
+    /// Java 版本不匹配
+    JavaVersion,
+    /// 内存不足
+    OutOfMemory,
+    /// 缺少前置 Mod
+    MissingDependency,
+    /// Mod 冲突
+    ModConflict,
+    /// 显卡 / OpenGL 问题
+    Graphics,
+    /// Mixin 注入失败
+    Mixin,
+    /// 资源包 / 数据包错误
+    ResourcePack,
+    /// 存档损坏
+    CorruptedWorld,
+    /// 权限 / 文件占用
+    Permission,
+    /// 未知
+    Unknown,
+}
+
+impl CrashKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            CrashKind::JavaVersion => "Java 版本不匹配",
+            CrashKind::OutOfMemory => "内存不足",
+            CrashKind::MissingDependency => "缺少前置模组",
+            CrashKind::ModConflict => "模组冲突",
+            CrashKind::Graphics => "显卡驱动或 OpenGL 问题",
+            CrashKind::Mixin => "Mixin 注入失败",
+            CrashKind::ResourcePack => "资源包错误",
+            CrashKind::CorruptedWorld => "存档损坏",
+            CrashKind::Permission => "文件权限或占用",
+            CrashKind::Unknown => "未知原因",
+        }
+    }
+
+    pub fn advice(self) -> &'static str {
+        match self {
+            CrashKind::JavaVersion => "换用与游戏版本匹配的 Java（1.20.1 用 Java 17，1.21 用 Java 21）。",
+            CrashKind::OutOfMemory => "调大内存分配，或减少同时加载的模组。",
+            CrashKind::MissingDependency => "安装日志里提示缺失的前置模组。",
+            CrashKind::ModConflict => "逐个禁用可疑模组定位冲突项。",
+            CrashKind::Graphics => "更新显卡驱动；必要时加 -Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true。",
+            CrashKind::Mixin => "某个模组与当前加载器版本不兼容，检查其 Mixin 目标类是否存在。",
+            CrashKind::ResourcePack => "移除最近添加的资源包或数据包。",
+            CrashKind::CorruptedWorld => "备份后尝试修复存档，或新建世界。",
+            CrashKind::Permission => "检查游戏目录读写权限，关闭占用文件的程序。",
+            CrashKind::Unknown => "把完整日志发到社区求助。",
+        }
+    }
+}
+
+/// 一条分析结论。
+#[derive(Debug, Clone)]
+pub struct Finding {
+    pub kind: CrashKind,
+    /// 命中的证据行。
+    pub evidence: Vec<String>,
+    /// 涉及的模组名。
+    pub mods: Vec<String>,
+}
+
+/// 分析结果。
+#[derive(Debug, Clone, Default)]
+pub struct CrashReport {
+    pub findings: Vec<Finding>,
+    /// 从日志里抽出的模组列表。
+    pub mods: Vec<String>,
+    /// 是否是崩溃（而不是正常退出）。
+    pub is_crash: bool,
+}
+
+impl CrashReport {
+    /// 主要结论（第一条）。
+    pub fn primary(&self) -> Option<&Finding> {
+        self.findings.first()
+    }
+
+    /// 生成一段可读的报告。
+    pub fn to_text(&self) -> String {
+        if !self.is_crash {
+            return "日志中没有发现崩溃迹象。".to_string();
+        }
+        let mut out = String::new();
+        if self.findings.is_empty() {
+            out.push_str("未能定位具体原因。\n");
+        } else {
+            for (i, f) in self.findings.iter().enumerate() {
+                out.push_str(&format!("{}. {}\n", i + 1, f.kind.title()));
+                out.push_str(&format!("   建议：{}\n", f.kind.advice()));
+                if !f.mods.is_empty() {
+                    out.push_str(&format!("   相关模组：{}\n", f.mods.join(", ")));
+                }
+                for line in f.evidence.iter().take(3) {
+                    out.push_str(&format!("   > {}\n", line.trim()));
+                }
+            }
+        }
+        if !self.mods.is_empty() {
+            out.push_str(&format!("\n已加载模组（{} 个）：{}\n", self.mods.len(), self.mods.join(", ")));
+        }
+        out
+    }
+}
+
+/// 规则表：特征串 → 结论。
+struct Rule {
+    kind: CrashKind,
+    patterns: &'static [&'static str],
+}
+
+const RULES: &[Rule] = &[
+    Rule {
+        kind: CrashKind::OutOfMemory,
+        patterns: &[
+            "java.lang.OutOfMemoryError",
+            "GC overhead limit exceeded",
+            "There is insufficient memory for the Java Runtime",
+            "Could not reserve enough space for object heap",
+        ],
+    },
+    Rule {
+        kind: CrashKind::JavaVersion,
+        patterns: &[
+            "UnsupportedClassVersionError",
+            "has been compiled by a more recent version of the Java Runtime",
+            "java.lang.NoClassDefFoundError: java/lang/record",
+            "class file version",
+        ],
+    },
+    Rule {
+        kind: CrashKind::Mixin,
+        patterns: &[
+            "Mixin apply failed",
+            "org.spongepowered.asm.mixin.transformer.throwables",
+            "MixinTransformerError",
+            "InvalidMixinException",
+            "mixin injection",
+        ],
+    },
+    Rule {
+        kind: CrashKind::MissingDependency,
+        patterns: &[
+            "Missing or unsupported mandatory dependencies",
+            "requires any version of",
+            "Mod ID:",
+            "java.lang.NoClassDefFoundError",
+            "NoSuchMethodError",
+            "net.minecraftforge.fml.ModLoadingException",
+        ],
+    },
+    Rule {
+        kind: CrashKind::ModConflict,
+        patterns: &[
+            "Duplicate mod",
+            "Attempted to register a duplicate",
+            "already registered",
+            "Conflicting mods",
+            "net.minecraftforge.fml.common.DuplicateModsFoundException",
+        ],
+    },
+    Rule {
+        kind: CrashKind::Graphics,
+        patterns: &[
+            "org.lwjgl.LWJGLException",
+            "Failed to create display",
+            "GLFW error",
+            "Pixel format not accelerated",
+            "The driver does not appear to support OpenGL",
+            "OpenGL 3.2",
+        ],
+    },
+    Rule {
+        kind: CrashKind::ResourcePack,
+        patterns: &[
+            "Unable to load resource pack",
+            "Failed to load pack",
+            "Invalid pack format",
+        ],
+    },
+    Rule {
+        kind: CrashKind::CorruptedWorld,
+        patterns: &[
+            "Failed to load chunk",
+            "Region file",
+            "java.util.zip.ZipException",
+            "Chunk file at",
+        ],
+    },
+    Rule {
+        kind: CrashKind::Permission,
+        patterns: &[
+            "java.nio.file.AccessDeniedException",
+            "The process cannot access the file",
+            "Read-only file system",
+            "Permission denied",
+        ],
+    },
+];
+
+/// 判断日志是否代表一次崩溃。
+pub fn looks_like_crash(text: &str) -> bool {
+    text.contains("---- Minecraft Crash Report ----")
+        || text.contains("A fatal error has been detected")
+        || text.contains("Exception in thread \"main\"")
+        || text.contains("java.lang.OutOfMemoryError")
+        || text.contains("Exiting with code")
+        || text.contains("Caught exception")
+}
+
+/// 从日志里抽模组名。
+pub fn extract_mods(text: &str) -> Vec<String> {
+    let mut mods = BTreeSet::new();
+
+    for line in text.lines() {
+        let t = line.trim();
+        // Forge 风格：`mod_id: Mod Name (modid:version)`
+        if let Some(idx) = t.find("(modid:") {
+            let name = t[..idx].trim();
+            if !name.is_empty() && name.len() < 80 {
+                mods.insert(name.to_string());
+            }
+        }
+        // Fabric 风格：`- fabric-api 0.92.2+1.20.1`
+        if let Some(rest) = t.strip_prefix("- ") {
+            let name = rest.split_whitespace().next().unwrap_or("");
+            if name.contains('-') && name.len() < 60 && !name.contains('/') {
+                mods.insert(name.to_string());
+            }
+        }
+    }
+
+    mods.into_iter().collect()
+}
+
+/// 分析日志。
+pub fn analyze(text: &str) -> CrashReport {
+    let mut report = CrashReport {
+        is_crash: looks_like_crash(text),
+        mods: extract_mods(text),
+        ..Default::default()
+    };
+
+    if !report.is_crash {
+        return report;
+    }
+
+    let lines: Vec<&str> = text.lines().collect();
+
+    for rule in RULES {
+        let mut evidence: Vec<String> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            if rule.patterns.iter().any(|p| line.contains(p)) {
+                // 带上下一行，通常更有信息量
+                let ctx = if i + 1 < lines.len() {
+                    format!("{} ⏎ {}", line.trim(), lines[i + 1].trim())
+                } else {
+                    line.trim().to_string()
+                };
+                if !evidence.iter().any(|e| e == &ctx) {
+                    evidence.push(ctx);
+                }
+                if evidence.len() >= 5 {
+                    break;
+                }
+            }
+        }
+        if !evidence.is_empty() {
+            let mods = related_mods(&evidence, &report.mods);
+            report.findings.push(Finding { kind: rule.kind, evidence, mods });
+        }
+    }
+
+    // 排序：先具体、后笼统
+    report.findings.sort_by_key(|f| match f.kind {
+        CrashKind::OutOfMemory => 0,
+        CrashKind::JavaVersion => 1,
+        CrashKind::MissingDependency => 2,
+        CrashKind::ModConflict => 3,
+        CrashKind::Mixin => 4,
+        CrashKind::Graphics => 5,
+        CrashKind::Permission => 6,
+        CrashKind::ResourcePack => 7,
+        CrashKind::CorruptedWorld => 8,
+        CrashKind::Unknown => 9,
+    });
+
+    if report.findings.is_empty() {
+        report.findings.push(Finding {
+            kind: CrashKind::Unknown,
+            evidence: Vec::new(),
+            mods: Vec::new(),
+        });
+    }
+
+    report
+}
+
+fn related_mods(evidence: &[String], mods: &[String]) -> Vec<String> {
+    let mut hit = Vec::new();
+    for line in evidence {
+        let lower = line.to_lowercase();
+        for m in mods {
+            if lower.contains(&m.to_lowercase()) && !hit.contains(m) {
+                hit.push(m.clone());
+            }
+        }
+        if hit.len() >= 5 {
+            break;
+        }
+    }
+    hit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_out_of_memory() {
+        let log = "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError: Java heap space\n";
+        let r = analyze(log);
+        assert!(r.is_crash);
+        assert_eq!(r.primary().unwrap().kind, CrashKind::OutOfMemory);
+    }
+
+    #[test]
+    fn detects_java_version_problem() {
+        let log = "---- Minecraft Crash Report ----\njava.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been compiled by a more recent version of the Java Runtime\n";
+        let r = analyze(log);
+        assert_eq!(r.primary().unwrap().kind, CrashKind::JavaVersion);
+    }
+
+    #[test]
+    fn clean_log_is_not_a_crash() {
+        let r = analyze("[12:00:00] [Render thread/INFO]: Setting user: Steve\n");
+        assert!(!r.is_crash);
+        assert!(r.findings.is_empty());
+        assert_eq!(r.to_text(), "日志中没有发现崩溃迹象。");
+    }
+
+    #[test]
+    fn extracts_forge_style_mods() {
+        let log = "sodium: Sodium (modid:sodium:0.5.8)\nlithium: Lithium (modid:lithium:0.11.2)\n";
+        let mods = extract_mods(log);
+        assert!(mods.iter().any(|m| m.contains("Sodium")));
+        assert!(mods.len() >= 2);
+    }
+
+    #[test]
+    fn report_text_contains_advice() {
+        let log = "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError\n";
+        let text = analyze(log).to_text();
+        assert!(text.contains("内存不足"));
+        assert!(text.contains("建议"));
+    }
+}
