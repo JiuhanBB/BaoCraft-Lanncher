@@ -12,9 +12,11 @@ use bcl_core::download::DownloadOptions;
 use bcl_core::http::HttpClient;
 use bcl_core::install::Installer;
 use bcl_core::instance::Instance;
+use bcl_core::instance::LoaderKind;
 use bcl_core::java::JavaInstall;
 use bcl_core::launch::{self, GameProcess, LaunchParams};
 use bcl_core::loader::Task;
+use bcl_core::loaders::{self, LoaderVersion};
 use bcl_core::meta::VersionManifest;
 use bcl_core::mods::ModInfo;
 use bcl_core::paths::PATHS;
@@ -69,6 +71,15 @@ pub enum InstanceTab {
     Mods,
 }
 
+/// 下载页的子标签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadTab {
+    /// 原版游戏版本
+    Game,
+    /// 模组加载器
+    Loader,
+}
+
 /// 设置页的子标签。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupTab {
@@ -84,6 +95,8 @@ pub enum Msg {
     Java(Vec<JavaInstall>),
     Manifest(Box<VersionManifest>),
     Mods(Vec<ModInfo>),
+    /// 加载器版本列表
+    LoaderVersions(Vec<LoaderVersion>),
     /// 某个操作完成（成功/失败）
     Done {
         title: String,
@@ -152,10 +165,19 @@ pub struct App {
     pub game: Option<GameProcess>,
 
     // 下载页
+    pub download_tab: DownloadTab,
     pub manifest: Option<VersionManifest>,
     pub manifest_loading: bool,
     pub show_snapshots: bool,
     pub search: String,
+
+    // 加载器安装
+    pub loader_kind: LoaderKind,
+    /// 作为父版本的游戏版本（实例 id）
+    pub loader_mc: String,
+    pub loader_versions: Vec<LoaderVersion>,
+    pub loader_versions_loading: bool,
+    pub loader_pick: Option<String>,
 
     // 实例页
     pub instance_tab: InstanceTab,
@@ -220,10 +242,16 @@ impl App {
             task_title: String::new(),
             log: Vec::new(),
             game: None,
+            download_tab: DownloadTab::Game,
             manifest: None,
             manifest_loading: false,
             show_snapshots: false,
             search: String::new(),
+            loader_kind: LoaderKind::Fabric,
+            loader_mc: String::new(),
+            loader_versions: Vec::new(),
+            loader_versions_loading: false,
+            loader_pick: None,
             instance_tab: InstanceTab::Overview,
             mods: Vec::new(),
             setup_tab: SetupTab::Launch,
@@ -242,6 +270,13 @@ impl App {
                 "other" | "about" => Page::Other,
                 _ => Page::Launch,
             };
+        }
+
+        // 子标签（截图 / 自动化时用）
+        if let Ok(tab) = std::env::var("BCL_TAB") {
+            if tab == "loader" {
+                app.download_tab = DownloadTab::Loader;
+            }
         }
 
         // 初始扫描
@@ -434,6 +469,104 @@ impl App {
         });
     }
 
+    /// 拉取加载器版本列表。
+    pub fn load_loader_versions(&mut self) {
+        if self.loader_versions_loading {
+            return;
+        }
+        if self.loader_mc.is_empty() {
+            self.hint_error("请先选择一个已安装的游戏版本");
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+        self.loader_versions_loading = true;
+        self.loader_versions.clear();
+        self.loader_pick = None;
+
+        let tx = self.sender();
+        let loader = self.loader_kind;
+        let mc = self.loader_mc.clone();
+        self.rt.spawn(async move {
+            let cancel = bcl_core::loader::CancelToken::new();
+            let list = match loaders::list_versions(&client, loader, &mc, &cancel).await {
+                Ok(list) => list,
+                Err(e) => {
+                    log::warn!("获取 {} 版本列表失败：{e}", loader.name());
+                    Vec::new()
+                }
+            };
+            let _ = tx.send(Msg::LoaderVersions(list));
+        });
+    }
+
+    /// 安装选中的加载器。
+    pub fn install_loader(&mut self) {
+        let Some(pick) = self.loader_pick.clone() else {
+            self.hint_error("请先选择一个加载器版本");
+            return;
+        };
+        let mc = self.loader_mc.clone();
+        if mc.is_empty() {
+            self.hint_error("请先选择一个已安装的游戏版本");
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+
+        let loader = self.loader_kind;
+        // Forge / NeoForge 需要 Java
+        let java_path = bcl_core::java::select_best(&self.java_list, 8).map(|j| j.path.clone());
+        if loader.needs_installer() && java_path.is_none() {
+            self.hint_error("安装 Forge/NeoForge 需要先配置 Java");
+            return;
+        }
+
+        let title = format!("安装 {} {}", loader.name(), pick);
+        let task = Task::new(title.clone());
+        self.task = Some(task.clone());
+        self.task_title = title.clone();
+        let tx = self.sender();
+
+        let _guard = self.rt.enter();
+        let task_inner = task.clone();
+        task.spawn(async move {
+            let cancel = task_inner.cancel_token();
+            let result = loaders::install(
+                &client,
+                java_path.as_deref(),
+                loader,
+                &mc,
+                &pick,
+                &task_inner,
+                &cancel,
+            )
+            .await;
+            let msg = match result {
+                Ok(id) => Msg::Done {
+                    title: format!("安装 {}", loader.name()),
+                    result: Ok(format!("已创建版本 {id}")),
+                },
+                Err(e) => Msg::Done {
+                    title: format!("安装 {}", loader.name()),
+                    result: Err(bcl_core::error::display_error(&e)),
+                },
+            };
+            let _ = tx.send(msg);
+            Ok(())
+        });
+    }
+
     /// 补全当前实例。
     pub fn repair_instance(&mut self) {
         let Some(inst) = self.current_instance().cloned() else {
@@ -577,6 +710,12 @@ impl App {
                 if self.selected >= self.instances.len() {
                     self.selected = 0;
                 }
+                // 加载器安装页默认用第一个实例作为父版本
+                if self.loader_mc.is_empty() {
+                    if let Some(inst) = self.instances.first() {
+                        self.loader_mc = inst.id.clone();
+                    }
+                }
                 if self.page == Page::Instance {
                     self.refresh_mods();
                 }
@@ -594,6 +733,21 @@ impl App {
             Msg::Manifest(m) => {
                 self.manifest_loading = false;
                 self.manifest = Some(*m);
+            }
+            Msg::LoaderVersions(list) => {
+                self.loader_versions_loading = false;
+                let n = list.len();
+                self.loader_pick = list.first().map(|v| v.version.clone());
+                self.loader_versions = list;
+                if n == 0 {
+                    self.hint_error(format!(
+                        "{} 没有适配 {} 的版本",
+                        self.loader_kind.name(),
+                        self.loader_mc
+                    ));
+                } else {
+                    self.hint_success(format!("{} 有 {n} 个版本可选", self.loader_kind.name()));
+                }
             }
             Msg::Mods(list) => {
                 let n = list.len();

@@ -42,9 +42,9 @@
 
 ### Phase 2 · 功能补齐
 
-- [ ] Fabric 安装器（走 meta 官方 profile，自动继承父版本）
-- [ ] Forge / NeoForge 安装器（调用官方 installer `--installClient`）
-- [ ] Quilt 安装器
+- [x] Fabric 安装器（走 meta 官方 profile，自动继承父版本）
+- [x] Forge / NeoForge 安装器（调用官方 installer `--installClient`）
+- [x] Quilt 安装器
 - [ ] 整合包导入 UI（解析已实现，缺入口）
 - [ ] Modrinth / CurseForge 搜索与一键安装
 - [ ] Mod 更新检查（`version_files/update` 批量哈希比对）
@@ -95,5 +95,6 @@
 | `launch.rs` | 没有窗口模式（全屏/窗口化）参数处理 | Phase 2 |
 | `meta.rs` | `rules.features` 全部按 `false` 处理 | 低优先级 |
 | `install.rs` | 资源文件走 `objects/`，没有处理 `virtual/legacy` 映射 | 影响 1.6 以前版本 |
+| `loaders.rs` | Forge installer 的输出只在失败时回显尾部 12 行 | 可加实时日志流 |
 | `config.rs` | 敏感项明文存储（仅在日志里打码） | 考虑接系统钥匙串 |
 | `modpack.rs` | CurseForge 的 CDN 路径只拼了目录，缺文件名 | Phase 2 |

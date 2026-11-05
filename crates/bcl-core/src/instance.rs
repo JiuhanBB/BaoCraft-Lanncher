@@ -52,6 +52,32 @@ impl LoaderKind {
     pub fn modable(self) -> bool {
         !matches!(self, LoaderKind::Vanilla | LoaderKind::OptiFine)
     }
+
+    /// 用于拼版本目录名的片段。
+    pub fn slug(self) -> &'static str {
+        match self {
+            LoaderKind::Vanilla => "vanilla",
+            LoaderKind::Fabric => "fabric",
+            LoaderKind::Forge => "forge",
+            LoaderKind::NeoForge => "neoforge",
+            LoaderKind::Quilt => "quilt",
+            LoaderKind::OptiFine => "optifine",
+            LoaderKind::LiteLoader => "liteloader",
+        }
+    }
+
+    /// 是否需要跑外部 installer（Forge 系）。
+    pub fn needs_installer(self) -> bool {
+        matches!(self, LoaderKind::Forge | LoaderKind::NeoForge)
+    }
+
+    /// 可以由 BCL 自动安装的加载器。
+    pub const INSTALLABLE: [LoaderKind; 4] = [
+        LoaderKind::Fabric,
+        LoaderKind::Quilt,
+        LoaderKind::Forge,
+        LoaderKind::NeoForge,
+    ];
 }
 
 /// 一个 Minecraft 实例。
@@ -63,6 +89,8 @@ pub struct Instance {
     pub dir: PathBuf,
     /// 版本 JSON 路径。
     pub json_path: PathBuf,
+    /// 原始 JSON 里的 `inheritsFrom`（合并后会被清空，所以单独存一份）。
+    pub inherits_from: Option<String>,
     /// 解析后的 JSON（可能是合并后的）。
     pub json: Option<VersionJson>,
     /// 状态。
@@ -105,6 +133,7 @@ impl Instance {
             id: id.to_string(),
             dir: dir.to_path_buf(),
             json_path,
+            inherits_from: None,
             json: None,
             state: InstanceState::NeedDownload,
             info: String::new(),
@@ -128,14 +157,13 @@ impl Instance {
             return Ok(());
         }
 
+        self.inherits_from = read_raw_inherits_from(&self.json_path);
+
         match self.resolve_json() {
             Ok(json) => {
                 self.detect_loader(&json);
-                self.mc_version = self
-                    .json
-                    .as_ref()
-                    .map(|j| j.id.clone())
-                    .unwrap_or_else(|| self.id.clone());
+                // 游戏版本号取继承链的最根部（Fabric 版要显示成 1.16.5 而不是 fabric 的 id）
+                self.mc_version = self.root_version_id();
                 self.java_major = json
                     .java_version
                     .as_ref()
@@ -184,21 +212,39 @@ impl Instance {
 
     /// 客户端 jar 路径。
     ///
-    /// Fabric / Forge 这类继承版本通常没有自己的 jar，要落到父版本上。
+    /// Fabric / Forge 这类继承版本通常没有自己的 jar，要沿着 `inheritsFrom` 链往上找。
     pub fn jar_path(&self) -> PathBuf {
         let own = self.dir.join(format!("{}.jar", self.id));
         if own.is_file() {
             return own;
         }
-        if let Some(json) = &self.json {
-            if let Some(parent) = &json.inherits_from {
-                let parent_jar = PATHS.version_dir(parent).join(format!("{parent}.jar"));
-                if parent_jar.is_file() {
-                    return parent_jar;
-                }
+        let mut current = self.inherits_from.clone();
+        for _ in 0..8 {
+            let Some(parent) = current else { break };
+            let jar = PATHS.version_dir(&parent).join(format!("{parent}.jar"));
+            if jar.is_file() {
+                return jar;
             }
+            let parent_json = PATHS.version_dir(&parent).join(format!("{parent}.json"));
+            current = read_raw_inherits_from(&parent_json);
         }
         own
+    }
+
+    /// 继承链最根部的版本 id（也就是真正的游戏版本号）。
+    pub fn root_version_id(&self) -> String {
+        let mut id = self.id.clone();
+        let mut current = self.inherits_from.clone();
+        for _ in 0..8 {
+            let Some(parent) = current else { break };
+            let parent_json = PATHS.version_dir(&parent).join(format!("{parent}.json"));
+            if !parent_json.is_file() {
+                break;
+            }
+            id = parent.clone();
+            current = read_raw_inherits_from(&parent_json);
+        }
+        id
     }
 
     /// 实例独立设置文件路径。
@@ -272,6 +318,13 @@ impl Instance {
     }
 }
 
+/// 只读原始 JSON 里的 `inheritsFrom`，不做合并。
+fn read_raw_inherits_from(json_path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(json_path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("inheritsFrom")?.as_str().map(str::to_string)
+}
+
 /// 从版本 id 里提取加载器版本号。
 fn extract_loader_version(id: &str, loader: LoaderKind) -> String {
     let lower = id.to_lowercase();
@@ -312,6 +365,27 @@ mod tests {
             "47.2.0"
         );
         assert_eq!(extract_loader_version("1.20.1", LoaderKind::Vanilla), "");
+    }
+
+    #[test]
+    fn reads_raw_inherits_from() {
+        let dir = std::env::temp_dir().join("bcl-inherits-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.json");
+
+        std::fs::write(&path, r#"{"id":"x","inheritsFrom":"1.16.5"}"#).unwrap();
+        assert_eq!(read_raw_inherits_from(&path).as_deref(), Some("1.16.5"));
+
+        std::fs::write(&path, r#"{"id":"y"}"#).unwrap();
+        assert_eq!(read_raw_inherits_from(&path), None);
+    }
+
+    #[test]
+    fn loader_slugs() {
+        assert_eq!(LoaderKind::Fabric.slug(), "fabric");
+        assert_eq!(LoaderKind::NeoForge.slug(), "neoforge");
+        assert!(LoaderKind::Forge.needs_installer());
+        assert!(!LoaderKind::Fabric.needs_installer());
     }
 
     #[test]

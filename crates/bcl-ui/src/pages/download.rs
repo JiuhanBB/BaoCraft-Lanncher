@@ -1,15 +1,22 @@
 //! 下载页 —— 对应 PCL 的 `PageDownloadLeft` / `PageDownloadInstall`。
+//!
+//! 两个子页：
+//! * **游戏版本**：从官方/镜像拉版本清单，装原版；
+//! * **模组加载器**：给已安装的原版版本装 Fabric / Quilt / Forge / NeoForge。
 
-use crate::app::App;
+use crate::app::{App, DownloadTab};
 use crate::theme::Palette;
 use crate::widgets;
+use bcl_core::instance::LoaderKind;
 use egui::{Align, Layout, RichText, Vec2};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("下载版本").size(24.0).strong().color(p.text));
+        ui.label(RichText::new("下载").size(24.0).strong().color(p.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::ghost_button(ui, p, "刷新列表").clicked() {
+            if app.download_tab == DownloadTab::Game
+                && widgets::ghost_button(ui, p, "刷新列表").clicked()
+            {
                 app.manifest = None;
                 app.load_manifest();
             }
@@ -17,13 +24,53 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     });
     ui.add_space(2.0);
     ui.label(
-        RichText::new("从 Mojang 官方或镜像源安装原版游戏")
-            .size(12.5)
-            .color(p.text_dim),
+        RichText::new(match app.download_tab {
+            DownloadTab::Game => "从 Mojang 官方或镜像源安装原版游戏",
+            DownloadTab::Loader => "给已安装的原版版本加装模组加载器",
+        })
+        .size(12.5)
+        .color(p.text_dim),
     );
-    ui.add_space(14.0);
+    ui.add_space(12.0);
 
-    // 搜索 + 筛选
+    ui.horizontal(|ui| {
+        for (tab, label) in [
+            (DownloadTab::Game, "游戏版本"),
+            (DownloadTab::Loader, "模组加载器"),
+        ] {
+            let selected = app.download_tab == tab;
+            let color = if selected { p.primary } else { p.text_dim };
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(label).size(13.5).color(color))
+                        .fill(if selected {
+                            p.primary_bg
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .corner_radius(crate::theme::RADIUS_BUTTON)
+                        .min_size(Vec2::new(84.0, 28.0)),
+                )
+                .clicked()
+            {
+                app.download_tab = tab;
+            }
+        }
+    });
+    ui.add_space(12.0);
+
+    match app.download_tab {
+        DownloadTab::Game => game_tab(app, ui, p),
+        // 加载器页内容会超出可视区，套一层滚动
+        DownloadTab::Loader => {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| loader_tab(app, ui, p));
+        }
+    }
+}
+
+fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.horizontal(|ui| {
         widgets::text_input(ui, p, &mut app.search, "搜索版本号…", 220.0);
         ui.add_space(8.0);
@@ -153,4 +200,177 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         app.hint(format!("开始安装 {id}"));
         app.install_version(id);
     }
+}
+
+fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    if app.instances.is_empty() {
+        widgets::card(ui, p, |ui| {
+            widgets::empty_state(ui, p, "还没有安装任何原版版本");
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("加载器要装在原版之上，先去「游戏版本」装一个吧")
+                        .size(12.0)
+                        .color(p.text_faint),
+                );
+            });
+            ui.add_space(16.0);
+        });
+        return;
+    }
+
+    widgets::card_titled(ui, p, "选择", |ui| {
+        ui.label(RichText::new("游戏版本").size(12.5).color(p.text_faint));
+        ui.add_space(2.0);
+        let current = if app.loader_mc.is_empty() {
+            "（未选择）".to_string()
+        } else {
+            app.loader_mc.clone()
+        };
+        let mut picked_mc: Option<String> = None;
+        egui::ComboBox::from_id_salt("loader-mc")
+            .selected_text(RichText::new(current).size(13.0))
+            .width(ui.available_width().min(420.0))
+            .show_ui(ui, |ui| {
+                for inst in &app.instances {
+                    if inst.loader != LoaderKind::Vanilla {
+                        continue;
+                    }
+                    if ui
+                        .selectable_label(
+                            app.loader_mc == inst.id,
+                            RichText::new(&inst.id).size(13.0),
+                        )
+                        .clicked()
+                    {
+                        picked_mc = Some(inst.id.clone());
+                    }
+                }
+            });
+        if let Some(mc) = picked_mc {
+            if app.loader_mc != mc {
+                app.loader_mc = mc;
+                app.loader_versions.clear();
+                app.loader_pick = None;
+            }
+        }
+
+        ui.add_space(10.0);
+
+        ui.label(RichText::new("加载器").size(12.5).color(p.text_faint));
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            for kind in LoaderKind::INSTALLABLE {
+                let selected = app.loader_kind == kind;
+                let color = if selected { p.primary } else { p.text_dim };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(kind.name()).size(13.0).color(color))
+                            .fill(if selected {
+                                p.primary_bg
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                if selected { p.primary_soft } else { p.border },
+                            ))
+                            .corner_radius(crate::theme::RADIUS_BUTTON)
+                            .min_size(Vec2::new(78.0, 28.0)),
+                    )
+                    .clicked()
+                    && !selected
+                {
+                    app.loader_kind = kind;
+                    app.loader_versions.clear();
+                    app.loader_pick = None;
+                }
+            }
+        });
+
+        if app.loader_kind.needs_installer() {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Forge / NeoForge 需要运行官方 installer，耗时较长（1~3 分钟）")
+                    .size(11.5)
+                    .color(p.warning),
+            );
+        }
+
+        ui.add_space(12.0);
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("加载器版本").size(12.5).color(p.text_faint));
+            if app.loader_versions_loading {
+                ui.spinner();
+            }
+            if widgets::ghost_button(ui, p, "获取列表").clicked() {
+                app.load_loader_versions();
+            }
+        });
+        ui.add_space(2.0);
+
+        if app.loader_versions.is_empty() {
+            ui.label(
+                RichText::new("点击「获取列表」拉取可用版本")
+                    .size(12.0)
+                    .color(p.text_faint),
+            );
+        } else {
+            let current = app
+                .loader_pick
+                .clone()
+                .unwrap_or_else(|| "（未选择）".to_string());
+            let mut picked = None;
+            egui::ComboBox::from_id_salt("loader-version")
+                .selected_text(RichText::new(current).size(13.0))
+                .width(ui.available_width().min(420.0))
+                .show_ui(ui, |ui| {
+                    for v in &app.loader_versions {
+                        if ui
+                            .selectable_label(
+                                app.loader_pick.as_deref() == Some(v.version.as_str()),
+                                RichText::new(v.display()).size(12.5),
+                            )
+                            .clicked()
+                        {
+                            picked = Some(v.version.clone());
+                        }
+                    }
+                });
+            if let Some(v) = picked {
+                app.loader_pick = Some(v);
+            }
+        }
+
+        ui.add_space(16.0);
+
+        let ready = !app.loader_mc.is_empty() && app.loader_pick.is_some() && app.task.is_none();
+        if widgets::primary_button_enabled(
+            ui,
+            p,
+            &format!("安装 {}", app.loader_kind.name()),
+            ready,
+        )
+        .clicked()
+        {
+            app.install_loader();
+        }
+    });
+
+    ui.add_space(12.0);
+
+    widgets::card_titled(ui, p, "说明", |ui| {
+        for text in [
+            "Fabric / Quilt：直接写入 profile JSON 并补齐依赖库，通常几秒完成。",
+            "Forge / NeoForge：调用官方 installer，会自己下载几百 MB 依赖，慢是正常的。",
+            "装完后新版本会出现在「版本」页，名字形如 1.16.5-fabric-0.20.1。",
+            "同一个原版版本可以装多个加载器，互不影响。",
+        ] {
+            ui.label(
+                RichText::new(format!("· {text}"))
+                    .size(12.0)
+                    .color(p.text_dim),
+            );
+        }
+    });
 }

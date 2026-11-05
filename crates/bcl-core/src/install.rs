@@ -166,6 +166,34 @@ impl Installer {
         Ok(())
     }
 
+    /// 安装一个"profile 型"版本（Fabric / Quilt 这类只有 libraries、靠 inheritsFrom 继承的版本）。
+    pub async fn install_profile(
+        &self,
+        instance_id: &str,
+        task: &Task,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        let path = PATHS
+            .version_dir(instance_id)
+            .join(format!("{instance_id}.json"));
+        let json = meta::load_from_file(&path)?;
+
+        let entry = VersionEntry {
+            id: instance_id.to_string(),
+            version_type: "release".into(),
+            url: String::new(),
+            sha1: String::new(),
+            release_time: String::new(),
+            time: String::new(),
+        };
+
+        let files = self.build_file_tasks(&entry, &json, cancel).await?;
+        let downloader = Downloader::new(self.client.clone(), self.options.clone());
+        downloader.run(files, task, cancel).await?;
+        task.set_progress(1.0);
+        Ok(())
+    }
+
     /// 只生成下载清单，不真正下载 —— 用于预估大小、检查规则求值。
     pub async fn plan_files(
         &self,
