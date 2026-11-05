@@ -26,7 +26,7 @@ BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套�
 | 账号 | ✅ | 离线（`OfflinePlayer:` MD5）、微软设备码链路（XBL→XSTS→MC） |
 | Mod 管理 | ✅ | Fabric / Quilt / Forge / NeoForge 元数据解析、启用禁用、删除 |
 | Modrinth 搜索 | ✅ | 按实例的游戏版本 + 加载器筛选，一键安装并自动补必需前置 |
-| 崩溃分析 | ✅ | 9 类规则匹配，输出原因 + 建议 + 相关模组 |
+| 崩溃分析 | ✅ | 异常退出自动分析 `crash-reports/` 与 `latest.log`，9 类规则 + 建议，可复制/存档 |
 | 加载器安装 | ✅ | Fabric / Quilt 走 profile JSON；Forge / NeoForge 跑官方 installer |
 | 整合包 | ✅ | CurseForge / Modrinth / MultiMC / 通用压缩包，拖进窗口即导入 |
 | macOS / Android / iOS | 📋 | 见 [docs/ROADMAP.md](docs/ROADMAP.md) |
@@ -97,9 +97,9 @@ Fabulously Optimized · Fabric   Ready        （41 个模组 + config/resourcep
 |---|---|
 | ![模组](docs/screenshots/mods.png) | ![设置](docs/screenshots/setup.png) |
 
-| 其他 |
-|---|
-| ![其他](docs/screenshots/other.png) |
+| 崩溃分析 | 其他 |
+|---|---|
+| ![崩溃分析](docs/screenshots/crash.png) | ![其他](docs/screenshots/other.png) |
 
 ## 架构
 

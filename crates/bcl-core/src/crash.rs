@@ -288,7 +288,7 @@ pub fn analyze(text: &str) -> CrashReport {
             if rule.patterns.iter().any(|p| line.contains(p)) {
                 // 带上下一行，通常更有信息量
                 let ctx = if i + 1 < lines.len() {
-                    format!("{} ⏎ {}", line.trim(), lines[i + 1].trim())
+                    format!("{} ... {}", line.trim(), lines[i + 1].trim())
                 } else {
                     line.trim().to_string()
                 };
@@ -351,6 +351,51 @@ fn related_mods(evidence: &[String], mods: &[String]) -> Vec<String> {
     hit
 }
 
+/// 从实例目录收集日志并分析。
+///
+/// 优先看 `crash-reports/` 里最新的报告，其次 `logs/latest.log`，
+/// 最后才用 PCL 捕获的实时输出（通常信息最少）。
+pub fn collect_and_analyze(
+    instance_dir: &std::path::Path,
+    recent_output: &[String],
+) -> CrashReport {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+
+    // 1. 崩溃报告（最新优先）
+    let crash_dir = instance_dir.join("crash-reports");
+    if let Ok(entries) = std::fs::read_dir(&crash_dir) {
+        let mut reports: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("txt"))
+            .filter_map(|p| {
+                let modified = std::fs::metadata(&p).ok()?.modified().ok()?;
+                Some((modified, p))
+            })
+            .collect();
+        reports.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+        candidates.extend(reports.into_iter().map(|(_, p)| p));
+    }
+
+    // 2. latest.log
+    let latest = instance_dir.join("logs").join("latest.log");
+    if latest.is_file() {
+        candidates.push(latest);
+    }
+
+    for path in candidates {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if looks_like_crash(&text) {
+                log::info!("分析崩溃日志：{}", path.display());
+                return analyze(&text);
+            }
+        }
+    }
+
+    // 3. 退回到实时输出
+    analyze(&recent_output.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +429,30 @@ mod tests {
         let mods = extract_mods(log);
         assert!(mods.iter().any(|m| m.contains("Sodium")));
         assert!(mods.len() >= 2);
+    }
+
+    #[test]
+    fn collects_from_crash_reports() {
+        let dir = std::env::temp_dir().join("bcl-crash-test");
+        let reports = dir.join("crash-reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        std::fs::write(
+            reports.join("crash-2026-01-01.txt"),
+            "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError: Java heap space\n",
+        )
+        .unwrap();
+
+        let report = collect_and_analyze(&dir, &[]);
+        assert!(report.is_crash);
+        assert_eq!(report.primary().unwrap().kind, CrashKind::OutOfMemory);
+    }
+
+    #[test]
+    fn falls_back_to_recent_output() {
+        let dir = std::env::temp_dir().join("bcl-crash-empty");
+        let _ = std::fs::create_dir_all(&dir);
+        let report = collect_and_analyze(&dir, &["java.lang.OutOfMemoryError".to_string()]);
+        assert!(report.is_crash);
     }
 
     #[test]

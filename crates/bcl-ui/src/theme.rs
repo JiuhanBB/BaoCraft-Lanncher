@@ -210,8 +210,17 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
         w.active.bg_stroke = Stroke::new(1.0, p.primary);
         w.active.fg_stroke = Stroke::new(1.0, p.primary);
 
-        w.open.bg_fill = p.border;
+        // open 用于窗口标题栏与弹出层（egui 用 open.weak_bg_fill 画标题栏）
+        w.open.bg_fill = p.card;
+        w.open.weak_bg_fill = p.card;
+        w.open.fg_stroke = Stroke::new(1.0, p.text);
         w.open.bg_stroke = Stroke::new(1.0, p.primary_soft);
+
+        // 窗口标题栏（egui 用 noninteractive 的 bg_fill）
+        w.noninteractive.bg_fill = p.panel;
+        w.noninteractive.weak_bg_fill = p.panel;
+        w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+        w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
 
         style.visuals.selection.bg_fill = p.primary_soft;
         style.visuals.selection.stroke = Stroke::new(1.0, p.primary);
@@ -248,6 +257,7 @@ fn build_visuals(dark: bool, p: Palette) -> egui::Visuals {
     v.panel_fill = p.bg;
     v.window_fill = p.panel;
     v.faint_bg_color = p.primary_bg;
+    v.window_stroke = Stroke::new(1.0, p.border);
     v.extreme_bg_color = if dark {
         Color32::from_rgb(20, 22, 26)
     } else {

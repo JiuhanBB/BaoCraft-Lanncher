@@ -18,6 +18,7 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 once_cell.workspace = true
+chrono.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 egui = "0.37"
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
