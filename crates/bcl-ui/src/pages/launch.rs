@@ -165,9 +165,10 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
+                    ui.label(RichText::new("登录方式").size(11.0).color(p.text_faint));
                     match app.auth.user_type.as_str() {
                         "msa" => widgets::chip(ui, p, "微软账号", p.success),
-                        _ => widgets::chip(ui, p, "离线账号", p.text_dim),
+                        _ => widgets::chip(ui, p, "离线账号", p.text),
                     }
                     if app.ms_device.is_none()
                         && ui

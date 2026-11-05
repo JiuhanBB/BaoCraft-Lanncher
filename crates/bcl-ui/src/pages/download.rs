@@ -5,7 +5,7 @@
 //! * **模组加载器**：给已安装的原版版本装 Fabric / Quilt / Forge / NeoForge。
 
 use crate::app::{App, DownloadTab};
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use crate::widgets;
 use bcl_core::instance::LoaderKind;
 use bcl_core::util;
@@ -93,13 +93,7 @@ fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         widgets::text_input(ui, p, &mut app.search, "搜索版本号…", 220.0);
         ui.add_space(8.0);
         let mut snapshots = app.show_snapshots;
-        if ui
-            .checkbox(
-                &mut snapshots,
-                RichText::new("显示快照").size(12.5).color(p.text_dim),
-            )
-            .changed()
-        {
+        if widgets::toggle(ui, p, &mut snapshots, "显示快照").changed() {
             app.show_snapshots = snapshots;
         }
     });
@@ -483,12 +477,31 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 app.install_mod(id);
             }
         } else if !app.mod_searching {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.label(
                 RichText::new("输入关键词搜索 Modrinth，装完会自动刷新「版本 · 模组」列表")
                     .size(11.5)
                     .color(p.text_faint),
             );
+            ui.add_space(10.0);
+            ui.label(RichText::new("常用关键词").size(11.5).color(p.text_faint));
+            ui.add_space(6.0);
+            let mut pick: Option<&str> = None;
+            ui.horizontal_wrapped(|ui| {
+                for name in ["sodium", "lithium", "iris", "fabric-api", "jei", "modmenu"] {
+                    let btn = egui::Button::new(RichText::new(name).size(11.5).color(p.primary))
+                        .fill(p.primary_bg)
+                        .corner_radius(theme::RADIUS_BUTTON)
+                        .min_size(Vec2::new(0.0, 26.0));
+                    if ui.add(btn).clicked() {
+                        pick = Some(name);
+                    }
+                }
+            });
+            if let Some(q) = pick {
+                app.mod_search = q.to_string();
+                app.search_mods();
+            }
         }
     });
 }

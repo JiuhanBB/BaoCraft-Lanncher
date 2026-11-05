@@ -36,6 +36,36 @@
 | `Pages/PageSetup*` | `bcl-ui/src/pages/setup.rs` |
 | `Pages/PageOther*` | `bcl-ui/src/pages/other.rs` |
 | `Pages/PageLink*` | `bcl-ui/src/pages/link.rs` + `bcl-core/src/server.rs` |
+| —— | `bcl-ui/src/pages/dashboard.rs`（PCL 没有首页仪表盘，BCL 新增） |
+
+## 设计系统（`theme.rs` + `widgets.rs`）
+
+参考对象是 Material You 的动态色 + iOS 的交互，但实现全部手写，不引第三方主题库。
+
+**色板生成**：只存一个种子色，其余全部算出来 ——
+sRGB ↔ linear ↔ Oklab ↔ OKLCH 手写互转，按 tone(0–100) 生成一套中性色阶
+（带一点点种子色调的"染色中性"）和一套主色阶；chroma 按钟形曲线随明度变化，
+峰值在 tone 45；超色域时二分降 chroma 做色域映射。6 组内置种子，可换可存。
+
+**层级**：`surface_lowest / low / surface / high / highest` 五档 + `card`，
+层级只用明度差表达，全项目 `bg_stroke = NONE`，没有一条描边。
+
+**浮层**：`glass` 是带 alpha 的玻璃色，`glass_solid` 是它合成到不透明底色后的结果。
+大面积面板（底部 sheet、顶栏、导航栏）必须用 `glass_solid` —— egui 没有背景模糊，
+半透明玻璃会把下面的正文透上来，看起来像渲染错误。
+
+**踩过的渲染坑**（都写进注释了，改代码前先看）：
+
+* `Shape::convex_polygon` / `Shape::Path` 填圆角矩形会画出**楔形补集**，
+  反转绕向又会让 tessellator 挂死不出帧 —— 圆角一律走 `painter.rect_filled(rect, CornerRadius, fill)`。
+* `painter.galley(pos, galley, fallback_color)` 的 fallback 只在 galley 本身没颜色时生效，
+  按钮要先算出 `(bg, fg)` 再用 `layout_no_wrap(..., fg)` 排版，否则文字全是白色。
+* `ui.scope_builder(max_rect)` 会把父级光标**回退**到子内容的实际高度，
+  画完固定高度的卡片必须补 `ui.advance_cursor_after_rect(rect)`，否则后面的卡片会压上来。
+* 深色下 `primary` 是高亮度色，深色卡片要用 `primary_container` + `on_primary_container`。
+
+**动效**：`MOTION_FAST=0.10s` / `MOTION_BASE=0.22s`，统一走 `ctx.animate_bool_with_time`；
+悬停按钮上浮 2px，弹层淡入 + 1.02→1.0 缩放。
 
 ## 刻意没照搬的部分
 

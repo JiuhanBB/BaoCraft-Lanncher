@@ -200,6 +200,11 @@ pub struct Palette {
     pub on_primary_container: Color32,
     /// 浮层（液态玻璃）填充，带透明度。
     pub glass: Color32,
+    /// 不透明玻璃：半透明玻璃叠在底色上的合成结果。
+    ///
+    /// egui 没有背景模糊，纯半透明浮层会让下方文字透上来，
+    /// 大面积面板（底部 sheet）必须用这个不透明版本。
+    pub glass_solid: Color32,
     /// 玻璃高光。
     pub glass_edge: Color32,
     /// 主色的柔和光晕。
@@ -303,16 +308,17 @@ fn build(dark: bool, hue: f64, chroma_primary: f64) -> Palette {
             primary_container: pr(30.0),
             on_primary_container: pr(92.0),
             glass: Color32::from_rgba_unmultiplied(38, 40, 48, 200),
+            glass_solid: n(17.0),
             glass_edge: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
             glow: pr(60.0),
             dark,
         }
     } else {
         Palette {
-            bg: n(97.0),
-            panel: n(99.0),
+            bg: n(94.5),
+            panel: n(100.0),
             card: n(100.0),
-            card_hover: n(95.0),
+            card_hover: n(96.0),
             border: Color32::TRANSPARENT,
             primary: pr(42.0),
             primary_light: pr(52.0),
@@ -328,14 +334,15 @@ fn build(dark: bool, hue: f64, chroma_primary: f64) -> Palette {
 
             surface_lowest: n(100.0),
             surface_low: n(97.5),
-            surface: n(95.5),
-            surface_high: n(93.0),
-            surface_highest: n(90.0),
+            surface: n(93.0),
+            surface_high: n(91.0),
+            surface_highest: n(88.0),
             on_primary: pr(100.0),
             primary_container: pr(92.0),
             on_primary_container: pr(16.0),
             glass: Color32::from_rgba_unmultiplied(255, 255, 255, 205),
-            glass_edge: Color32::from_rgba_unmultiplied(255, 255, 255, 235),
+            glass_solid: n(100.0),
+            glass_edge: Color32::from_black_alpha(12),
             glow: pr(72.0),
             dark,
         }
@@ -472,6 +479,22 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
         style.spacing.menu_margin = egui::Margin::same(8);
         style.spacing.interact_size.y = 30.0;
         style.spacing.slider_width = 200.0;
+
+        // 滚动条：浮动胶囊，淡灰半透明（默认的 fg_stroke 会被染成纯黑）
+        let mut scroll = egui::style::ScrollStyle::floating();
+        scroll.foreground_color = false;
+        scroll.bar_width = 7.0;
+        scroll.floating_width = 4.0;
+        scroll.handle_min_length = 28.0;
+        scroll.bar_inner_margin = 4.0;
+        scroll.floating_allocated_width = 0.0;
+        scroll.dormant_handle_opacity = 0.0;
+        scroll.active_handle_opacity = 0.35;
+        scroll.interact_handle_opacity = 0.7;
+        scroll.dormant_background_opacity = 0.0;
+        scroll.active_background_opacity = 0.0;
+        scroll.interact_background_opacity = 0.0;
+        style.spacing.scroll = scroll;
 
         style.text_styles = [
             (TextStyle::Heading, FontId::proportional(22.0)),

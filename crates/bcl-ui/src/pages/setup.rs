@@ -120,13 +120,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     widgets::card_titled(ui, p, "启动参数", |ui| {
         let mut gc = app.settings.get_bool("LaunchArgumentEnableGC");
-        if ui
-            .checkbox(
-                &mut gc,
-                RichText::new("启用 GC 优化参数").size(13.0).color(p.text),
-            )
-            .changed()
-        {
+        if widgets::toggle(ui, p, &mut gc, "启用 GC 优化参数").changed() {
             app.settings.set("LaunchArgumentEnableGC", gc);
         }
 
@@ -259,26 +253,12 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
         ui.add_space(8.0);
         let mut verify = app.settings.get_bool("DownloadCheckFile");
-        if ui
-            .checkbox(
-                &mut verify,
-                RichText::new("下载后校验 SHA1").size(13.0).color(p.text),
-            )
-            .changed()
-        {
+        if widgets::toggle(ui, p, &mut verify, "下载后校验 SHA1").changed() {
             app.settings.set("DownloadCheckFile", verify);
         }
 
         let mut reuse = app.settings.get_bool("DownloadReuseFiles");
-        if ui
-            .checkbox(
-                &mut reuse,
-                RichText::new("复用本机已有的相同文件")
-                    .size(13.0)
-                    .color(p.text),
-            )
-            .changed()
-        {
+        if widgets::toggle(ui, p, &mut reuse, "复用本机已有的相同文件").changed() {
             app.settings.set("DownloadReuseFiles", reuse);
         }
     });
@@ -291,21 +271,43 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     widgets::card_titled(ui, p, "外观", |ui| {
         let mut dark = app.dark;
-        if ui
-            .checkbox(
-                &mut dark,
-                RichText::new("深色模式").size(13.0).color(p.text),
-            )
-            .changed()
-        {
+        if widgets::toggle(ui, p, &mut dark, "深色模式").changed() {
             app.dark = dark;
             app.settings.set("UiDarkMode", dark);
             crate::theme::install(ui.ctx(), dark);
         }
 
+        ui.add_space(10.0);
+        ui.label(RichText::new("主题色").size(13.0).color(p.text_dim));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let current = crate::theme::seed();
+            for (name, hex) in crate::theme::SEEDS {
+                let seed_color = crate::theme::parse_hex(hex).unwrap_or(p.primary);
+                let selected = current.eq_ignore_ascii_case(hex);
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(30.0, 30.0), egui::Sense::click());
+                if selected {
+                    widgets::squircle(ui.painter(), rect, 15.0, p.text);
+                    widgets::squircle(ui.painter(), rect.shrink(2.5), 12.5, seed_color);
+                } else {
+                    widgets::squircle(ui.painter(), rect.shrink(1.0), 14.0, seed_color);
+                }
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() && !selected {
+                    crate::theme::set_seed(hex);
+                    app.settings.set("UiSeed", hex.to_string());
+                    crate::theme::install(ui.ctx(), app.dark);
+                }
+                resp.on_hover_text(*name);
+                ui.add_space(2.0);
+            }
+        });
         ui.add_space(6.0);
         ui.label(
-            RichText::new("主题色与 PCL 保持一致（Color2 #0B5BCB）")
+            RichText::new("由种子色生成整套 Material You 色板（深浅色各一套）")
                 .size(11.5)
                 .color(p.text_faint),
         );
@@ -374,13 +376,7 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     widgets::card_titled(ui, p, "调试", |ui| {
         let mut debug = app.settings.get_bool("SystemDebugMode");
-        if ui
-            .checkbox(
-                &mut debug,
-                RichText::new("调试模式").size(13.0).color(p.text),
-            )
-            .changed()
-        {
+        if widgets::toggle(ui, p, &mut debug, "调试模式").changed() {
             app.settings.set("SystemDebugMode", debug);
         }
 

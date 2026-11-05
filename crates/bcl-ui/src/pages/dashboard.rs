@@ -90,9 +90,14 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 132.0), Sense::hover());
 
-    // 主卡：主色渐变（Material You 的 primary → primary_container）
-    // 主卡：主色 + 极淡的顶部提亮，避免出现硬边
-    widgets::squircle(ui.painter(), rect, theme::SQUIRCLE_CARD + 6.0, p.primary);
+    // 主卡配色：浅色用 primary（深蓝底白字），深色用 primary_container
+    // （深蓝底浅字）—— 深色下 primary 是高亮度色，白字会看不清
+    let (hero_bg, hero_fg) = if p.dark {
+        (p.primary_container, p.on_primary_container)
+    } else {
+        (p.primary, Color32::WHITE)
+    };
+    widgets::squircle(ui.painter(), rect, theme::SQUIRCLE_CARD + 6.0, hero_bg);
     let mut top = rect;
     top.set_height(rect.height() * 0.32);
     ui.painter().rect_filled(
@@ -103,7 +108,7 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             sw: 0,
             se: 0,
         },
-        egui::Color32::from_white_alpha(10),
+        hero_fg.gamma_multiply(0.06),
     );
 
     let inst = app.current_instance().cloned();
@@ -113,7 +118,7 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.scope_builder(
         egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(24.0, 20.0))),
         |ui| {
-            ui.horizontal(|ui| {
+            ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(
@@ -123,7 +128,7 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         )
                         .size(22.0)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(hero_fg),
                     );
                     ui.add_space(3.0);
                     let sub = match &inst {
@@ -138,7 +143,7 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     ui.label(
                         RichText::new(sub)
                             .size(12.5)
-                            .color(Color32::from_white_alpha(210)),
+                            .color(hero_fg.gamma_multiply(0.82)),
                     );
                 });
 
@@ -147,17 +152,13 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         .as_ref()
                         .map(|i| i.state == bcl_core::instance::InstanceState::Ready)
                         .unwrap_or(false);
-                    if widgets::primary_button_enabled(
-                        ui,
-                        p,
-                        "启动游戏",
-                        ready && app.game.is_none(),
-                    )
-                    .clicked()
+                    // 主卡底色就是主色，普通填充按钮会"消失"，必须用反白按钮
+                    if widgets::on_primary_button(ui, p, "启动游戏", ready && app.game.is_none())
+                        .clicked()
                     {
                         launch = true;
                     }
-                    if widgets::text_button(ui, p, "版本详情").clicked() {
+                    if widgets::on_primary_button(ui, p, "版本详情", true).clicked() {
                         go_instance = true;
                     }
                 });
@@ -172,6 +173,9 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         app.page = Page::Instance;
         app.refresh_mods();
     }
+    // scope_builder 会把光标回退到内容实际高度，必须补一次前进，
+    // 否则下面的统计卡片会压到主卡上
+    ui.advance_cursor_after_rect(rect);
 }
 
 fn stats(app: &mut App, ui: &mut egui::Ui, p: Palette) {
