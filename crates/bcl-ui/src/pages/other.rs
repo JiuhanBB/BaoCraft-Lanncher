@@ -140,7 +140,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
             widgets::card_titled(ui, p, "快捷键与提示", |ui| {
                 for text in [
-                    "启动前请确认已在「设置 → 启动」里选好 Java",
+                    "启动前请确认已在「设置 · 启动」里选好 Java",
                     "版本显示「需补全」时，点「补全文件」会自动补齐缺失的 jar / 依赖 / 资源",
                     "下载源选「自动」时会在官方与镜像之间竞速，谁快用谁",
                 ] {

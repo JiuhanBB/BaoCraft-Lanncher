@@ -45,7 +45,7 @@ impl Page {
             Page::Launch => "启动",
             Page::Instance => "版本",
             Page::Download => "下载",
-            Page::Link => "联机",
+            Page::Link => "服务器",
             Page::Setup => "设置",
             Page::Other => "其他",
         }
@@ -88,6 +88,8 @@ pub enum DownloadTab {
     Game,
     /// 模组加载器
     Loader,
+    /// 模组（Modrinth）
+    Mods,
 }
 
 /// 设置页的子标签。
@@ -421,7 +423,10 @@ impl App {
         if let Ok(tab) = std::env::var("BCL_TAB") {
             match tab.as_str() {
                 "loader" => app.download_tab = DownloadTab::Loader,
-                "mods" => app.instance_tab = InstanceTab::Mods,
+                "mods" => {
+                    app.instance_tab = InstanceTab::Mods;
+                    app.download_tab = DownloadTab::Mods;
+                }
                 _ => {}
             }
         }
@@ -1283,12 +1288,12 @@ impl App {
                     title: "导入整合包".into(),
                     result: Ok(if r.failed_count > 0 {
                         format!(
-                            "{} → 版本 {}（{} 个文件，{} 个覆盖，{} 个下载失败）",
+                            "{} · 版本 {}（{} 个文件，{} 个覆盖，{} 个下载失败）",
                             r.name, r.instance_id, r.mod_count, r.override_count, r.failed_count
                         )
                     } else {
                         format!(
-                            "{} → 版本 {}（{} 个文件，{} 个覆盖文件）",
+                            "{} · 版本 {}（{} 个文件，{} 个覆盖文件）",
                             r.name, r.instance_id, r.mod_count, r.override_count
                         )
                     }),

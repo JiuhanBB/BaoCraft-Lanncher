@@ -8,6 +8,7 @@ use crate::app::{App, DownloadTab};
 use crate::theme::Palette;
 use crate::widgets;
 use bcl_core::instance::LoaderKind;
+use bcl_core::util;
 use egui::{Align, Layout, RichText, Vec2};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
@@ -20,6 +21,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 app.manifest = None;
                 app.load_manifest();
             }
+            if app.download_tab == DownloadTab::Mods
+                && widgets::ghost_button(ui, p, "打开模组目录").clicked()
+            {
+                if let Some(inst) = app.current_instance() {
+                    let dir = inst.mods_dir();
+                    std::fs::create_dir_all(&dir).ok();
+                    let _ = bcl_core::util::open_folder(&dir);
+                }
+            }
         });
     });
     ui.add_space(2.0);
@@ -27,6 +37,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         RichText::new(match app.download_tab {
             DownloadTab::Game => "从 Mojang 官方或镜像源安装原版游戏",
             DownloadTab::Loader => "给已安装的原版版本加装模组加载器",
+            DownloadTab::Mods => "从 Modrinth 搜索并一键装到当前版本",
         })
         .size(12.5)
         .color(p.text_dim),
@@ -37,6 +48,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         for (tab, label) in [
             (DownloadTab::Game, "游戏版本"),
             (DownloadTab::Loader, "模组加载器"),
+            (DownloadTab::Mods, "模组"),
         ] {
             let selected = app.download_tab == tab;
             let color = if selected { p.primary } else { p.text_dim };
@@ -61,11 +73,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     match app.download_tab {
         DownloadTab::Game => game_tab(app, ui, p),
-        // 加载器页内容会超出可视区，套一层滚动
-        DownloadTab::Loader => {
+        // 加载器 / 模组页内容会超出可视区，套一层滚动
+        DownloadTab::Loader | DownloadTab::Mods => {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show(ui, |ui| loader_tab(app, ui, p));
+                .show(ui, |ui| {
+                    if app.download_tab == DownloadTab::Loader {
+                        loader_tab(app, ui, p);
+                    } else {
+                        mods_tab(app, ui, p);
+                    }
+                });
         }
     }
 }
@@ -370,6 +388,106 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 RichText::new(format!("· {text}"))
                     .size(12.0)
                     .color(p.text_dim),
+            );
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 模组（Modrinth）
+// ---------------------------------------------------------------------------
+
+fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    let Some(inst) = app.current_instance().cloned() else {
+        widgets::card(ui, p, |ui| {
+            widgets::empty_state(ui, p, "请先在「版本」页选择一个版本");
+        });
+        return;
+    };
+
+    if !inst.modable() {
+        widgets::card(ui, p, |ui| {
+            widgets::empty_state(ui, p, "该版本不支持模组（原版 / OptiFine）");
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("先到「模组加载器」页装一个 Fabric / Forge 吧")
+                        .size(12.0)
+                        .color(p.text_faint),
+                );
+            });
+            ui.add_space(16.0);
+        });
+        return;
+    }
+
+    widgets::card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "装到 {}（{} / {}）",
+                    inst.display_name(),
+                    inst.mc_version,
+                    inst.loader.name()
+                ))
+                .size(12.0)
+                .color(p.text_dim),
+            );
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let resp =
+                widgets::text_input(ui, p, &mut app.mod_search, "搜索模组，例如 sodium…", 320.0);
+            let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if widgets::primary_button(ui, p, "搜索").clicked() || submit {
+                app.search_mods();
+            }
+            if app.mod_searching {
+                ui.spinner();
+            }
+        });
+
+        if !app.mod_results.is_empty() {
+            ui.add_space(10.0);
+            widgets::separator(ui, p);
+            ui.add_space(8.0);
+
+            let mut to_install: Option<(String, String)> = None;
+            for hit in &app.mod_results {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(util::truncate(&hit.title, 36))
+                                .size(13.5)
+                                .color(p.text),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} 次下载",
+                                util::truncate(&hit.description, 60),
+                                hit.downloads
+                            ))
+                            .size(11.0)
+                            .color(p.text_faint),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::primary_button(ui, p, "安装").clicked() {
+                            to_install = Some((hit.project_id.clone(), hit.title.clone()));
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+            }
+            if let Some((id, title)) = to_install {
+                app.hint(format!("开始安装 {title}"));
+                app.install_mod(id);
+            }
+        } else if !app.mod_searching {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("输入关键词搜索 Modrinth，装完会自动刷新「版本 · 模组」列表")
+                    .size(11.5)
+                    .color(p.text_faint),
             );
         }
     });
