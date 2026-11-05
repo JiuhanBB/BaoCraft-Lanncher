@@ -91,11 +91,6 @@ pub fn squircle(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32)
     painter.rect_filled(rect, radius_u8(rect, radius), fill);
 }
 
-/// 预占一个绘制槽位，稍后把背景补到内容下面。
-fn reserve(painter: &egui::Painter) -> egui::layers::ShapeIdx {
-    painter.add(egui::Shape::Noop)
-}
-
 /// 柔和投影（用多层半透明 squircle 近似高斯模糊）。
 pub fn soft_shadow(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32, spread: f32) {
     let layers = 4;
@@ -185,7 +180,10 @@ pub fn card_titled<R>(
     })
 }
 
-/// 液态玻璃浮层：半透明填充 + 顶部高光。
+/// 液态玻璃浮层：不透明玻璃填充 + 细高光边。
+///
+/// 不能用 `Shape::convex_polygon` 画圆角矩形（egui 三角化会画出楔形补集），
+/// 也不能用半透明填充盖在有内容的区域上（没有背景模糊会透字）。
 pub fn glass<R>(
     ui: &mut egui::Ui,
     p: Palette,
@@ -193,26 +191,12 @@ pub fn glass<R>(
     padding: f32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    let bg = reserve(ui.painter());
-    let inner = egui::Frame::NONE
+    egui::Frame::NONE
+        .fill(p.glass_solid)
+        .corner_radius(CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8))
+        .stroke(Stroke::new(1.0, p.glass_edge))
         .inner_margin(Margin::same(padding as i8))
-        .show(ui, add);
-    let rect = inner.response.rect;
-
-    let pts = squircle_points(rect, radius);
-    // 主体：半透明，模拟磨砂玻璃
-    ui.painter().set(
-        bg,
-        egui::Shape::convex_polygon(pts.clone(), p.glass, Stroke::NONE),
-    );
-    // 边缘微光（细线，不用填充，避免大面积多边形）
-    let _ = pts;
-    ui.painter().add(egui::Shape::closed_line(
-        squircle_points(rect, radius),
-        Stroke::new(1.0, p.glass_edge),
-    ));
-
-    inner
+        .show(ui, add)
 }
 
 /// 固定尺寸的液态玻璃面板。
@@ -561,20 +545,50 @@ pub fn search_field(
     )
 }
 
-/// 开关。
+/// 开关：胶囊 + 状态圆点（替代 egui 默认的方形复选框）。
 pub fn toggle(ui: &mut egui::Ui, p: Palette, value: &mut bool, label: &str) -> Response {
-    let mut changed = false;
-    let response = ui
-        .horizontal(|ui| {
-            let r = ui.checkbox(value, RichText::new(label).size(13.5).color(p.text));
-            changed = r.changed();
-            r
-        })
-        .inner;
-    if changed {
-        response.clone().mark_changed();
+    let font = egui::FontId::proportional(13.0);
+    let color = if *value { p.primary } else { p.text_dim };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+
+    let dot = 9.0;
+    let gap = 7.0;
+    let pad = Vec2::new(12.0, 6.0);
+    let size = Vec2::new(
+        galley.size().x + dot + gap + pad.x * 2.0,
+        galley.size().y.max(dot) + pad.y * 2.0,
+    );
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+
+    let bg = if *value { p.primary_bg } else { p.surface_high };
+    let bg = if resp.hovered() {
+        bg.gamma_multiply(0.93)
+    } else {
+        bg
+    };
+    squircle(ui.painter(), rect, size.y / 2.0, bg);
+
+    let c = Pos2::new(rect.left() + pad.x + dot / 2.0, rect.center().y);
+    if *value {
+        ui.painter().circle_filled(c, dot / 2.0, p.primary);
+    } else {
+        ui.painter()
+            .circle_stroke(c, dot / 2.0 - 0.75, Stroke::new(1.5, p.text_faint));
     }
-    response
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + pad.x + dot + gap,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+
+    if resp.clicked() {
+        *value = !*value;
+        resp.mark_changed();
+    }
+    resp
 }
 
 // ---------------------------------------------------------------------------
@@ -647,6 +661,16 @@ pub fn sparkline(ui: &mut egui::Ui, p: Palette, values: &[f64], height: f32, col
     if values.len() < 2 {
         return;
     }
+    if values.iter().all(|v| *v < 1.0) {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "暂无网络活动",
+            egui::FontId::proportional(11.5),
+            p.text_faint.gamma_multiply(0.8),
+        );
+        return;
+    }
     let max = values.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
     let n = values.len();
     let pad = 8.0;
@@ -662,17 +686,42 @@ pub fn sparkline(ui: &mut egui::Ui, p: Palette, values: &[f64], height: f32, col
         })
         .collect();
 
-    // 折线下方的渐变填充
-    let mut area = pts.clone();
-    area.push(Pos2::new(rect.right() - pad, rect.bottom() - pad));
-    area.push(Pos2::new(rect.left() + pad, rect.bottom() - pad));
-    ui.painter().add(egui::Shape::convex_polygon(
-        area,
-        color.gamma_multiply(0.16),
-        Stroke::NONE,
+    // 折线下方渐变填充：逐段四边形网格（不能用 convex_polygon，
+    // 凹陷多边形会被三角化成楔形补集）
+    let baseline = rect.bottom() - pad;
+    let top_color = color.gamma_multiply(0.22);
+    let mut mesh = egui::Mesh::default();
+    for i in 0..n - 1 {
+        let (a, b) = (pts[i], pts[i + 1]);
+        if (b.x - a.x).abs() < 0.01 {
+            continue;
+        }
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(a, top_color);
+        mesh.colored_vertex(b, top_color);
+        mesh.colored_vertex(Pos2::new(b.x, baseline), Color32::TRANSPARENT);
+        mesh.colored_vertex(Pos2::new(a.x, baseline), Color32::TRANSPARENT);
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    }
+    if !mesh.is_empty() {
+        ui.painter().add(egui::Shape::mesh(mesh));
+    }
+
+    // 基线
+    ui.painter().add(egui::Shape::line_segment(
+        [
+            Pos2::new(rect.left() + pad, baseline),
+            Pos2::new(rect.right() - pad, baseline),
+        ],
+        Stroke::new(1.0, p.text_faint.gamma_multiply(0.18)),
     ));
+
+    let last = pts[n - 1];
     ui.painter()
         .add(egui::Shape::line(pts, Stroke::new(2.0, color)));
+    ui.painter()
+        .add(egui::Shape::circle_filled(last, 3.0, color));
 }
 
 // ---------------------------------------------------------------------------

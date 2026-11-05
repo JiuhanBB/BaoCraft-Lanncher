@@ -38,7 +38,10 @@
 - [x] 实例扫描与状态判定
 - [x] Mod 扫描（Fabric / Quilt / Forge / NeoForge）、启停、删除
 - [x] 崩溃分析（9 类规则）
-- [x] egui 界面：启动 / 版本 / 下载 / 设置 / 其他
+- [x] egui 界面：概览（仪表盘）/ 启动 / 版本 / 下载 / 服务器 / 设置 / 其他
+- [x] Material You 动态色板（OKLCH 手写色板生成，6 组种子色可换）
+- [x] 底部任务面板（可拖拽、三档吸附、实时速度曲线）
+- [x] 深色 / 浅色主题（同一套色板算法，两套 tonal 映射）
 
 ### Phase 2 · 功能补齐
 
@@ -101,5 +104,6 @@
 | `config.rs` | 敏感项明文存储（仅在日志里打码） | 考虑接系统钥匙串 |
 | `modpack.rs` | CurseForge 走 download 端点，依赖官方重定向 | 观察稳定性 |
 | 音乐 | 需要音频后端（rodio/cpal），Linux 上要求 `libasound2-dev`。当前环境缺该库，接进来会直接编译失败，故暂缓 | 改为可选 feature |
+| `widgets.rs` | 圆角走 `rect_filled` 的圆锥圆角，还不是 iOS 那种连续曲率超椭圆 | 需要自己写三角化，计划后续 |
 | `server.rs` | 不解析 DNS SRV 记录，`2b2t.org` 这类走 SRV 的服务器需要手填真实地址 | 接 `hickory-resolver` |
 | 联机 | 只做了服务器列表 + Ping，PCL 的 EasyTier P2P 组网未实现 | 需打包外部二进制，跨平台成本高 |

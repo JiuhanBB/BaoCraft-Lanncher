@@ -293,7 +293,11 @@ impl App {
             Settings::load(&std::env::temp_dir()).expect("无法创建设置")
         }));
 
-        let dark = settings.get_bool("UiDarkMode");
+        // BCL_DARK 便于截图 / 自动化验证深色主题
+        let dark = match std::env::var("BCL_DARK") {
+            Ok(v) => v != "0",
+            Err(_) => settings.get_bool("UiDarkMode"),
+        };
         let seed = settings.get_string("UiSeed");
         if !seed.is_empty() {
             theme::set_seed(&seed);
@@ -419,6 +423,12 @@ impl App {
             };
         }
 
+        // 截图 / 调试：强制拉起底部面板
+        if let Ok(v) = std::env::var("BCL_SHEET") {
+            app.sheet_target = v.parse().unwrap_or(320.0);
+            app.sheet_height = app.sheet_target;
+        }
+
         // 子标签（截图 / 自动化时用）
         if let Ok(tab) = std::env::var("BCL_TAB") {
             match tab.as_str() {
@@ -427,6 +437,9 @@ impl App {
                     app.instance_tab = InstanceTab::Mods;
                     app.download_tab = DownloadTab::Mods;
                 }
+                "ui" => app.setup_tab = SetupTab::Interface,
+                "system" => app.setup_tab = SetupTab::System,
+                "download" => app.setup_tab = SetupTab::Download,
                 _ => {}
             }
         }
@@ -1931,24 +1944,45 @@ impl App {
         let mut cancel_clicked = false;
         let mut close_clicked = false;
 
+        let rect = Rect::from_min_size(pos, Vec2::new(width, h));
         egui::Area::new(egui::Id::unique("sheet"))
             .fixed_pos(pos)
             .order(egui::Order::Foreground)
             .show(&ctx, |ui| {
-                ui.set_width(width);
+                let painter = ui.painter().clone();
+                // 背景：不透明玻璃面板 + 柔和投影（egui 没有背景模糊，
+                // 半透明会让下面的页面文字透上来，必须用不透明色）
                 widgets::soft_shadow(
-                    ui.painter(),
-                    Rect::from_min_size(pos, Vec2::new(width, h)),
+                    &painter,
+                    rect,
                     theme::SQUIRCLE_SHEET,
-                    Color32::from_black_alpha(60),
-                    18.0,
+                    Color32::from_black_alpha(70),
+                    20.0,
                 );
-                widgets::glass(ui, p, theme::SQUIRCLE_SHEET, 0.0, |ui| {
-                    ui.set_min_size(Vec2::new(width, h));
+                widgets::squircle(&painter, rect, theme::SQUIRCLE_SHEET, p.glass_solid);
+                painter.rect_stroke(
+                    rect.shrink(0.5),
+                    egui::CornerRadius::same(theme::SQUIRCLE_SHEET.round() as u8),
+                    egui::Stroke::new(1.0, p.glass_edge),
+                    egui::StrokeKind::Inside,
+                );
+                // 吞掉落在面板上的点击，避免穿透到下面的页面
+                ui.interact(
+                    rect,
+                    egui::Id::unique("sheet-block"),
+                    Sense::click_and_drag(),
+                );
+
+                let inner = rect.shrink2(Vec2::new(22.0, 10.0));
+                let clip = inner.intersect(painter.clip_rect());
+                ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                    ui.set_clip_rect(clip);
 
                     // ---- 抓手 ----
-                    let (grab_rect, grab_resp) =
-                        ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click_and_drag());
+                    let (grab_rect, grab_resp) = ui.allocate_exact_size(
+                        Vec2::new(inner.width(), 20.0),
+                        Sense::click_and_drag(),
+                    );
                     if grab_resp.dragged() {
                         self.sheet_target = (self.sheet_target - grab_resp.drag_delta().y)
                             .clamp(collapsed * 0.6, full);
@@ -1977,17 +2011,13 @@ impl App {
                     }
                     widgets::squircle(
                         ui.painter(),
-                        Rect::from_center_size(
-                            Pos2::new(grab_rect.center().x, grab_rect.center().y),
-                            Vec2::new(38.0, 4.0),
-                        ),
+                        Rect::from_center_size(grab_rect.center(), Vec2::new(38.0, 4.0)),
                         2.0,
                         p.text_faint.gamma_multiply(0.55),
                     );
 
                     // ---- 标题行 ----
                     ui.horizontal(|ui| {
-                        ui.add_space(20.0);
                         let (title, progress, msg) = match &task {
                             Some(t) => (self.task_title.clone(), t.progress() as f32, t.message()),
                             None => ("空闲".to_string(), 0.0, String::new()),
@@ -2003,7 +2033,6 @@ impl App {
                         ui.label(RichText::new(msg).size(11.5).color(p.text_faint));
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(16.0);
                             if task.is_some() {
                                 if widgets::text_button(ui, p, "取消").clicked() {
                                     cancel_clicked = true;
@@ -2019,25 +2048,20 @@ impl App {
                     }
 
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(20.0);
-                        widgets::progress_bar(
-                            ui,
-                            p,
-                            task.as_ref().map(|t| t.progress() as f32).unwrap_or(0.0),
-                            6.0,
-                        );
-                        ui.add_space(20.0);
-                    });
+                    widgets::progress_bar(
+                        ui,
+                        p,
+                        task.as_ref().map(|t| t.progress() as f32).unwrap_or(0.0),
+                        6.0,
+                    );
 
                     if h < 190.0 {
                         return;
                     }
 
                     // ---- 实时统计 ----
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        ui.add_space(20.0);
                         let w = ui.available_width();
                         ui.allocate_ui_with_layout(
                             Vec2::new((w - 24.0) * 0.55, 96.0),
@@ -2046,8 +2070,10 @@ impl App {
                                 widgets::sparkline(ui, p, &history, 94.0, p.primary);
                             },
                         );
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
                         ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.spacing_mut().interact_size.y = 21.0;
                             widgets::kv_row(ui, p, "速度", &bcl_core::util::format_speed(speed));
                             widgets::kv_row(
                                 ui,
@@ -2070,20 +2096,13 @@ impl App {
                         });
                     });
 
-                    if h < 300.0 {
-                        return;
-                    }
-
                     // ---- 日志 ----
                     ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(20.0);
-                        ui.vertical(|ui| {
-                            ui.set_width(width - 40.0);
-                            let max_h = (h - 300.0).max(60.0);
-                            widgets::log_view(ui, p, &self.log, max_h);
-                        });
-                    });
+                    let remaining = inner.bottom() - ui.cursor().top();
+                    if remaining > 56.0 {
+                        let max_h = (remaining - 2.0).min(inner.height() * 0.42);
+                        widgets::log_view(ui, p, &self.log, max_h.max(48.0));
+                    }
                 });
             });
 
@@ -2244,7 +2263,7 @@ impl App {
         }
     }
 
-    fn draw_hints(&mut self, ctx: &egui::Context, p: Palette) {
+    fn draw_hints(&mut self, ctx: &egui::Context, p: Palette, sheet_h: f32) {
         let now = ctx.input(|i| i.time);
         // 初始化时间戳
         for h in &mut self.hints {
@@ -2260,7 +2279,10 @@ impl App {
         }
 
         egui::Area::new(egui::Id::unique("hints"))
-            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(196.0, -14.0))
+            .anchor(
+                egui::Align2::RIGHT_BOTTOM,
+                egui::vec2(-24.0, -14.0 - sheet_h),
+            )
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 for hint in &self.hints {
@@ -2359,7 +2381,12 @@ impl eframe::App for App {
         }
         self.crash_window(&ctx, p);
         self.ms_login_window(&ctx, p);
-        self.draw_hints(&ctx, p);
+        let sheet_h = if self.sheet_height > 4.0 {
+            self.sheet_height + 12.0
+        } else {
+            0.0
+        };
+        self.draw_hints(&ctx, p, sheet_h);
 
         if self.task.is_some() || self.game.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));

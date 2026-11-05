@@ -6,7 +6,7 @@
 Windows ✅   Linux ✅   macOS 🚧   Android 📋   iOS 📋
 ```
 
-![启动页](docs/screenshots/launch.png)
+![仪表盘](docs/screenshots/dashboard.png)
 
 ## 为什么会有这个项目
 
@@ -106,21 +106,38 @@ Fabulously Optimized · Fabric   Ready        （41 个模组 + config/resourcep
 * 这个过程里还抓出一个移植 bug：`-XX:G1NewSizePercent` 是实验参数，
   必须先 `-XX:+UnlockExperimentalVMOptions`，否则 JVM 直接起不来（PCL 原版也是这么排的）。
 
-`cargo test` 共 57 个单元测试。
+`cargo test` 共 97 个单元测试（core 86 + ui 11），`cargo clippy --all-targets -- -D warnings` 零警告。
 
 ## 界面
 
-| 版本管理 | 下载 |
+设计语言：Material You 动态色板（由一个种子色生成整套 tonal palette）+ iOS 式交互。
+层级完全靠**同色系不同明度的表面**表达，不用边框；浮层用不透明"液态玻璃"面板
+（egui 没有背景模糊，半透明会透字，所以玻璃内部合成到不透明色）；圆角统一走
+`CornerRadius`，动效 0.10–0.22s。
+
+| 仪表盘（实时连接统计） | 启动 |
+|---|---|
+| ![仪表盘](docs/screenshots/dashboard.png) | ![启动](docs/screenshots/launch.png) |
+
+| 底部面板（可拖拽 · 三档吸附） | 深色主题 |
+|---|---|
+| ![底部面板](docs/screenshots/sheet.png) | ![深色](docs/screenshots/dark.png) |
+
+| 版本管理 | 游戏版本下载 |
 |---|---|
 | ![版本](docs/screenshots/instance.png) | ![下载](docs/screenshots/download.png) |
 
-| 模组（含 Modrinth 搜索） | 设置 |
+| 模组加载器 | 模组（Modrinth 搜索） |
 |---|---|
-| ![模组](docs/screenshots/mods.png) | ![设置](docs/screenshots/setup.png) |
+| ![加载器](docs/screenshots/loader.png) | ![模组](docs/screenshots/mods.png) |
 
-| 联机 | 崩溃分析 |
+| 服务器 | 设置 |
 |---|---|
-| ![联机](docs/screenshots/link.png) | ![崩溃分析](docs/screenshots/crash.png) |
+| ![服务器](docs/screenshots/link.png) | ![设置](docs/screenshots/setup.png) |
+
+| 主题色（6 组种子色） | 崩溃分析 |
+|---|---|
+| ![主题](docs/screenshots/theme.png) | ![崩溃分析](docs/screenshots/crash.png) |
 
 | 其他 |
 |---|
