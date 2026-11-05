@@ -140,8 +140,8 @@ struct ModrinthFile {
 
 /// 解析整合包，得到下载计划。
 pub fn parse(path: &Path) -> Result<ModpackPlan> {
-    let file = std::fs::File::open(path)
-        .with_context(|| format!("打开整合包失败：{}", path.display()))?;
+    let file =
+        std::fs::File::open(path).with_context(|| format!("打开整合包失败：{}", path.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("整合包不是有效的 zip：{}", path.display()))?;
 
@@ -207,7 +207,10 @@ pub fn parse(path: &Path) -> Result<ModpackPlan> {
     })
 }
 
-fn build_curse_plan(manifest: CurseManifest, archive: &zip::ZipArchive<std::fs::File>) -> ModpackPlan {
+fn build_curse_plan(
+    manifest: CurseManifest,
+    archive: &zip::ZipArchive<std::fs::File>,
+) -> ModpackPlan {
     let mut files = Vec::new();
     for f in &manifest.files {
         // CurseForge CDN 路径规则：fileID / 1000 取整，余数做文件名前缀
@@ -326,7 +329,10 @@ pub fn extract_overrides(
         let name_str = name.to_string_lossy().to_string();
 
         // 只处理覆盖目录里的内容
-        let Some(prefix) = overrides.iter().find(|o| name_str.starts_with(&format!("{o}/"))) else {
+        let Some(prefix) = overrides
+            .iter()
+            .find(|o| name_str.starts_with(&format!("{o}/")))
+        else {
             continue;
         };
         let rel = &name_str[prefix.len() + 1..];

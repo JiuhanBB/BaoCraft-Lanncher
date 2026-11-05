@@ -53,7 +53,13 @@ impl Page {
         }
     }
 
-    pub const ALL: [Page; 5] = [Page::Launch, Page::Instance, Page::Download, Page::Setup, Page::Other];
+    pub const ALL: [Page; 5] = [
+        Page::Launch,
+        Page::Instance,
+        Page::Download,
+        Page::Setup,
+        Page::Other,
+    ];
 }
 
 /// 实例页的子标签。
@@ -79,7 +85,10 @@ pub enum Msg {
     Manifest(Box<VersionManifest>),
     Mods(Vec<ModInfo>),
     /// 某个操作完成（成功/失败）
-    Done { title: String, result: Result<String, String> },
+    Done {
+        title: String,
+        result: Result<String, String>,
+    },
     /// 普通提示
     Hint(String),
     /// 后台追加一行日志
@@ -324,7 +333,9 @@ impl App {
     }
 
     pub fn refresh_mods(&mut self) {
-        let Some(inst) = self.instances.get(self.selected) else { return };
+        let Some(inst) = self.instances.get(self.selected) else {
+            return;
+        };
         let dir = inst.mods_dir();
         let tx = self.sender();
         self.rt.spawn(async move {
@@ -351,14 +362,22 @@ impl App {
     }
 
     pub fn hint_success(&mut self, text: impl Into<String>) {
-        self.hints.push(Hint { text: text.into(), kind: HintKind::Success, born: 0.0 });
+        self.hints.push(Hint {
+            text: text.into(),
+            kind: HintKind::Success,
+            born: 0.0,
+        });
         if self.hints.len() > 6 {
             self.hints.remove(0);
         }
     }
 
     pub fn hint_error(&mut self, text: impl Into<String>) {
-        self.hints.push(Hint { text: text.into(), kind: HintKind::Error, born: 0.0 });
+        self.hints.push(Hint {
+            text: text.into(),
+            kind: HintKind::Error,
+            born: 0.0,
+        });
         if self.hints.len() > 6 {
             self.hints.remove(0);
         }
@@ -401,7 +420,10 @@ impl App {
             let installer = Installer::new(client, opts);
             let result = installer.install_version(&id, &task_inner, &cancel).await;
             let msg = match result {
-                Ok(()) => Msg::Done { title: format!("安装 {id}"), result: Ok("安装完成".into()) },
+                Ok(()) => Msg::Done {
+                    title: format!("安装 {id}"),
+                    result: Ok("安装完成".into()),
+                },
                 Err(e) => Msg::Done {
                     title: format!("安装 {id}"),
                     result: Err(bcl_core::error::display_error(&e)),
@@ -438,7 +460,10 @@ impl App {
             let installer = Installer::new(client, opts);
             let result = installer.repair_instance(&inst, &task_inner, &cancel).await;
             let msg = match result {
-                Ok(()) => Msg::Done { title: "补全文件".into(), result: Ok("补全完成".into()) },
+                Ok(()) => Msg::Done {
+                    title: "补全文件".into(),
+                    result: Ok("补全完成".into()),
+                },
                 Err(e) => Msg::Done {
                     title: "补全文件".into(),
                     result: Err(bcl_core::error::display_error(&e)),
@@ -465,21 +490,20 @@ impl App {
         }
 
         // 挑 Java
-        let java = if let Some(explicit) = self
-            .java_list
-            .iter()
-            .find(|j| j.path.to_string_lossy() == self.settings.get_string("LaunchArgumentJava"))
-        {
-            explicit.clone()
-        } else {
-            match bcl_core::java::select_best(&self.java_list, inst.java_major) {
-                Some(j) => j.clone(),
-                None => {
-                    self.hint_error("没有可用的 Java，请先在设置页配置");
-                    return;
+        let java =
+            if let Some(explicit) = self.java_list.iter().find(|j| {
+                j.path.to_string_lossy() == self.settings.get_string("LaunchArgumentJava")
+            }) {
+                explicit.clone()
+            } else {
+                match bcl_core::java::select_best(&self.java_list, inst.java_major) {
+                    Some(j) => j.clone(),
+                    None => {
+                        self.hint_error("没有可用的 Java，请先在设置页配置");
+                        return;
+                    }
                 }
-            }
-        };
+            };
 
         let params = LaunchParams {
             ram_mb: self.launch_ram.max(512),
@@ -498,7 +522,11 @@ impl App {
 
         let auth = self.auth.clone();
         self.log(format!("准备启动 {}", inst.id));
-        self.log(format!("使用 {}  ({})", java.display(), java.path.display()));
+        self.log(format!(
+            "使用 {}  ({})",
+            java.display(),
+            java.path.display()
+        ));
 
         // 拼参数是纯计算，直接在 UI 线程做
         let plan = (|| -> anyhow::Result<launch::LaunchPlan> {
@@ -648,13 +676,18 @@ impl App {
             .frame(egui::Frame::NONE.fill(p.panel))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
-                let response = ui.interact(rect, ui.scope_id().with("titlebar-drag"), Sense::click_and_drag());
+                let response = ui.interact(
+                    rect,
+                    ui.scope_id().with("titlebar-drag"),
+                    Sense::click_and_drag(),
+                );
                 if response.drag_started() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 if response.double_clicked() {
                     let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                 }
 
                 ui.horizontal_centered(|ui| {
@@ -676,11 +709,14 @@ impl App {
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         if window_button(ui, p, WindowButton::Maximize) {
-                            let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                            let maximized =
+                                ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                         }
                         if window_button(ui, p, WindowButton::Minimize) {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
                     });
                 });
@@ -721,7 +757,11 @@ impl App {
                     );
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
-                        let label = if self.dark { "切换到浅色" } else { "切换到深色" };
+                        let label = if self.dark {
+                            "切换到浅色"
+                        } else {
+                            "切换到深色"
+                        };
                         if ui
                             .add(
                                 egui::Button::new(
@@ -743,7 +783,9 @@ impl App {
     }
 
     fn bottom_status(&mut self, ui: &mut egui::Ui, p: Palette) {
-        let Some(task) = self.task.clone() else { return };
+        let Some(task) = self.task.clone() else {
+            return;
+        };
         egui::Panel::bottom("statusbar")
             .exact_size(34.0)
             .frame(
@@ -817,7 +859,8 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                let (r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                                 ui.painter().circle_filled(r.center(), 3.5, color);
                                 ui.add_space(2.0);
                                 ui.label(RichText::new(&hint.text).size(12.5).color(p.text));
@@ -841,7 +884,11 @@ impl eframe::App for App {
         self.bottom_status(ui, p);
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin::same(18)))
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::same(18)),
+            )
             .show(ui, |ui| match self.page {
                 Page::Launch => pages::launch::show(self, ui, p),
                 Page::Instance => pages::instance::show(self, ui, p),
@@ -921,7 +968,10 @@ fn window_button(ui: &mut egui::Ui, p: Palette, kind: WindowButton) -> bool {
     match kind {
         WindowButton::Minimize => {
             ui.painter().line_segment(
-                [egui::pos2(c.x - s, c.y + 3.0), egui::pos2(c.x + s, c.y + 3.0)],
+                [
+                    egui::pos2(c.x - s, c.y + 3.0),
+                    egui::pos2(c.x + s, c.y + 3.0),
+                ],
                 stroke,
             );
         }
@@ -934,10 +984,14 @@ fn window_button(ui: &mut egui::Ui, p: Palette, kind: WindowButton) -> bool {
             );
         }
         WindowButton::Close => {
-            ui.painter()
-                .line_segment([egui::pos2(c.x - s, c.y - s), egui::pos2(c.x + s, c.y + s)], stroke);
-            ui.painter()
-                .line_segment([egui::pos2(c.x + s, c.y - s), egui::pos2(c.x - s, c.y + s)], stroke);
+            ui.painter().line_segment(
+                [egui::pos2(c.x - s, c.y - s), egui::pos2(c.x + s, c.y + s)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [egui::pos2(c.x + s, c.y - s), egui::pos2(c.x - s, c.y + s)],
+                stroke,
+            );
         }
     }
 

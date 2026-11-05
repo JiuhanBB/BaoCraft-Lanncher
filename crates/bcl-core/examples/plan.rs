@@ -18,7 +18,11 @@ async fn main() -> anyhow::Result<()> {
     let cancel = CancelToken::new();
     let installer = Installer::new(client, DownloadOptions::default());
 
-    println!("平台：{} / {}\n", bcl_core::paths::os_name(), bcl_core::paths::os_arch());
+    println!(
+        "平台：{} / {}\n",
+        bcl_core::paths::os_name(),
+        bcl_core::paths::os_arch()
+    );
 
     for id in ["1.21.4", "1.20.1", "1.16.5", "1.12.2"] {
         match installer.plan_files(id, &cancel).await {

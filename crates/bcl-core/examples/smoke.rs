@@ -32,7 +32,10 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     let manifest: serde_json::Value = serde_json::from_str(&text)?;
     let latest = manifest["latest"]["release"].as_str().unwrap_or("?");
-    let count = manifest["versions"].as_array().map(|a| a.len()).unwrap_or(0);
+    let count = manifest["versions"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
     println!(
         "    ✓ 竞速成功，耗时 {:?}，最新正式版 {latest}，共 {count} 个版本\n",
         start.elapsed()

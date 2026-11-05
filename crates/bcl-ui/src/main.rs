@@ -25,7 +25,11 @@ fn main() -> eframe::Result {
             .with_min_inner_size([860.0, 540.0])
             .with_decorations(false)
             .with_transparent(false)
-            .with_title(format!("{} — {}", bcl_core::APP_NAME, bcl_core::APP_FULL_NAME))
+            .with_title(format!(
+                "{} — {}",
+                bcl_core::APP_NAME,
+                bcl_core::APP_FULL_NAME
+            ))
             .with_app_id("bcl"),
 
         ..Default::default()

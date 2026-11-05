@@ -10,7 +10,9 @@ use bcl_core::util;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let version = std::env::args().nth(1).unwrap_or_else(|| "1.12.2".to_string());
+    let version = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "1.12.2".to_string());
     let dir = std::env::temp_dir().join("bcl-install-test");
     std::fs::create_dir_all(&dir)?;
     std::env::set_var("BCL_GAME_DIR", &dir);
@@ -85,10 +87,7 @@ async fn main() -> anyhow::Result<()> {
             inst.load()?;
             println!("状态：{:?}，加载器：{}", inst.state, inst.loader.name());
 
-            let java = bcl_core::java::detect(vec![])
-                .await
-                .into_iter()
-                .next();
+            let java = bcl_core::java::detect(vec![]).await.into_iter().next();
             match java {
                 Some(java) => {
                     let auth = bcl_core::auth::offline("Steve");
@@ -97,9 +96,8 @@ async fn main() -> anyhow::Result<()> {
                         ram_mb: 2048,
                         ..Default::default()
                     };
-                    let plan = bcl_core::launch::build_plan(
-                        &inst, &json, &java.path, &auth, &params,
-                    )?;
+                    let plan =
+                        bcl_core::launch::build_plan(&inst, &json, &java.path, &auth, &params)?;
                     println!("Java：{}", java.display());
                     println!("主类：{}", plan.main_class);
                     println!("classpath：{} 项", plan.classpath.len());

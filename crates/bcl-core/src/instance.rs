@@ -90,10 +90,12 @@ impl Instance {
     pub fn scan_dir(versions_dir: &Path) -> Vec<Instance> {
         let mut list = Vec::new();
         for dir in util::list_dirs(versions_dir) {
-            let Some(name) = dir.file_name().and_then(|s| s.to_str()) else { continue };
+            let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
             list.push(Instance::new(name, &dir));
         }
-        list.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+        list.sort_by_key(|i| i.id.to_lowercase());
         list
     }
 
@@ -250,7 +252,12 @@ impl Instance {
         } else if self.loader_version.is_empty() {
             format!("{} · {}", self.id, self.loader.name())
         } else {
-            format!("{} · {} {}", self.id, self.loader.name(), self.loader_version)
+            format!(
+                "{} · {} {}",
+                self.id,
+                self.loader.name(),
+                self.loader_version
+            )
         }
     }
 

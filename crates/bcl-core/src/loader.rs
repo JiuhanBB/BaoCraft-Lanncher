@@ -31,7 +31,10 @@ pub enum LoadState {
 
 impl LoadState {
     pub fn is_done(self) -> bool {
-        matches!(self, LoadState::Finished | LoadState::Failed | LoadState::Canceled)
+        matches!(
+            self,
+            LoadState::Finished | LoadState::Failed | LoadState::Canceled
+        )
     }
 }
 
@@ -125,7 +128,11 @@ impl Progress {
     }
 
     pub fn set(&self, v: f64) {
-        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         self.value.store(v.to_bits(), Ordering::Relaxed);
     }
 
@@ -254,7 +261,9 @@ impl Task {
 
     pub fn elapsed(&self) -> Duration {
         let finished = *self.inner.finished_at.lock().unwrap();
-        finished.unwrap_or_else(Instant::now).saturating_duration_since(self.inner.started_at)
+        finished
+            .unwrap_or_else(Instant::now)
+            .saturating_duration_since(self.inner.started_at)
     }
 
     pub fn snapshot(&self) -> TaskSnapshot {
@@ -345,9 +354,9 @@ impl Task {
                 return match st {
                     LoadState::Finished => Ok(()),
                     LoadState::Canceled => Err(canceled()),
-                    _ => Err(anyhow::anyhow!(
-                        self.error().unwrap_or_else(|| "未知错误".into())
-                    )),
+                    _ => Err(anyhow::anyhow!(self
+                        .error()
+                        .unwrap_or_else(|| "未知错误".into()))),
                 };
             }
             // 用 10ms 轮询兜底，避免 Notify 丢唤醒（PCL 同样是 10ms 轮询）。
@@ -366,9 +375,9 @@ impl Task {
                 return match st {
                     LoadState::Finished => Ok(()),
                     LoadState::Canceled => Err(canceled()),
-                    _ => Err(anyhow::anyhow!(
-                        self.error().unwrap_or_else(|| "未知错误".into())
-                    )),
+                    _ => Err(anyhow::anyhow!(self
+                        .error()
+                        .unwrap_or_else(|| "未知错误".into()))),
                 };
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -394,7 +403,10 @@ pub struct TaskGroup {
 
 impl TaskGroup {
     pub fn new(name: impl Into<String>, tasks: Vec<Task>) -> Self {
-        TaskGroup { name: name.into(), tasks }
+        TaskGroup {
+            name: name.into(),
+            tasks,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -413,7 +425,14 @@ impl TaskGroup {
         let done: f64 = self
             .tasks
             .iter()
-            .map(|t| t.weight() * if t.state() == LoadState::Finished { 1.0 } else { t.progress() })
+            .map(|t| {
+                t.weight()
+                    * if t.state() == LoadState::Finished {
+                        1.0
+                    } else {
+                        t.progress()
+                    }
+            })
             .sum();
         (done / total).clamp(0.0, 1.0)
     }

@@ -125,7 +125,11 @@ pub async fn probe(java_path: &Path) -> Result<JavaInstall> {
         home,
         version,
         major,
-        vendor: if vendor.is_empty() { "Unknown".into() } else { vendor },
+        vendor: if vendor.is_empty() {
+            "Unknown".into()
+        } else {
+            vendor
+        },
         arch: if arch.is_empty() { "64".into() } else { arch },
     })
 }
@@ -135,9 +139,15 @@ pub fn parse_major(version: &str) -> i32 {
     let v = version.trim();
     if let Some(rest) = v.strip_prefix("1.") {
         // 1.8.0_392 → 8
-        rest.split(['.', '_']).next().and_then(|s| s.parse().ok()).unwrap_or(0)
+        rest.split(['.', '_'])
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
     } else {
-        v.split(['.', '-', '+']).next().and_then(|s| s.parse().ok()).unwrap_or(0)
+        v.split(['.', '-', '+'])
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
     }
 }
 
@@ -150,7 +160,17 @@ pub fn search_roots() -> Vec<PathBuf> {
         for env in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
             if let Ok(base) = std::env::var(env) {
                 let base = PathBuf::from(base);
-                for sub in ["Java", "Eclipse Adoptium", "Eclipse Foundation", "Microsoft", "Zulu", "BellSoft", "Amazon Corretto", "Semeru", "Programs"] {
+                for sub in [
+                    "Java",
+                    "Eclipse Adoptium",
+                    "Eclipse Foundation",
+                    "Microsoft",
+                    "Zulu",
+                    "BellSoft",
+                    "Amazon Corretto",
+                    "Semeru",
+                    "Programs",
+                ] {
                     roots.push(base.join(sub));
                 }
             }
@@ -164,7 +184,9 @@ pub fn search_roots() -> Vec<PathBuf> {
             roots.push(home.join("Library/Java/JavaVirtualMachines"));
             roots.push(home.join(".sdkman/candidates/java"));
         }
-        roots.push(PathBuf::from("/System/Volumes/Data/Library/Java/JavaVirtualMachines"));
+        roots.push(PathBuf::from(
+            "/System/Volumes/Data/Library/Java/JavaVirtualMachines",
+        ));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -213,7 +235,9 @@ fn scan_inner(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>
         out.push(candidate);
         return; // 不再往下钻
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -313,7 +337,11 @@ pub fn select_best(installs: &[JavaInstall], required_major: i32) -> Option<&Jav
 pub fn required_major_for(mc_version: &str) -> i32 {
     // 粗粒度判断，足够覆盖主流版本
     let v = mc_version.trim_start_matches("1.");
-    let minor: i32 = v.split('.').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor: i32 = v
+        .split('.')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
 
     if mc_version.starts_with("1.20.5") || mc_version.starts_with("1.21") {
         21

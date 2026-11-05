@@ -53,7 +53,11 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             .width(ui.available_width())
             .show_ui(ui, |ui| {
                 for (idx, inst) in app.instances.iter().enumerate() {
-                    let label = format!("{}  ·  {}", inst.display_name(), crate::pages::instance::state_text(inst.state));
+                    let label = format!(
+                        "{}  ·  {}",
+                        inst.display_name(),
+                        crate::pages::instance::state_text(inst.state)
+                    );
                     if ui
                         .selectable_label(app.selected == idx, RichText::new(label).size(13.0))
                         .clicked()
@@ -109,8 +113,8 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!("UUID {}", app.auth.uuid_dashed()))
-            .size(11.0)
-            .color(p.text_faint),
+                .size(11.0)
+                .color(p.text_faint),
         );
 
         ui.add_space(12.0);
@@ -129,9 +133,19 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.add_space(10.0);
 
         // ---- 服务器 ----
-        ui.label(RichText::new("自动进入服务器（可选）").size(12.5).color(p.text_faint));
+        ui.label(
+            RichText::new("自动进入服务器（可选）")
+                .size(12.5)
+                .color(p.text_faint),
+        );
         ui.add_space(2.0);
-        widgets::text_input(ui, p, &mut app.launch_server, "例如 play.example.com", 220.0);
+        widgets::text_input(
+            ui,
+            p,
+            &mut app.launch_server,
+            "例如 play.example.com",
+            220.0,
+        );
 
         ui.add_space(16.0);
 
@@ -142,7 +156,11 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             .unwrap_or(false);
         let running = app.game.is_some();
 
-        let label = if running { "游戏运行中…" } else { "启动 Minecraft" };
+        let label = if running {
+            "游戏运行中…"
+        } else {
+            "启动 Minecraft"
+        };
         if widgets::primary_button_enabled(ui, p, label, ready && !running).clicked() {
             app.launch_game();
         }

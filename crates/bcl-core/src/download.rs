@@ -10,8 +10,8 @@
 //! * **复用已有文件**：从其它 `.minecraft` 目录按相对路径 + SHA1 找同款文件直接复制；
 //! * **完整性校验**：下载完统一校验 SHA1。
 
-use crate::loader::CancelToken;
 use crate::http::HttpClient;
+use crate::loader::CancelToken;
 use crate::loader::Task;
 use crate::util;
 use anyhow::{Context, Result};
@@ -38,7 +38,12 @@ pub struct FileTask {
 
 impl FileTask {
     pub fn new(local: impl Into<PathBuf>, urls: Vec<String>) -> Self {
-        FileTask { local: local.into(), urls, size: None, sha1: String::new() }
+        FileTask {
+            local: local.into(),
+            urls,
+            size: None,
+            sha1: String::new(),
+        }
     }
 
     pub fn with_size(mut self, size: u64) -> Self {
@@ -251,8 +256,16 @@ impl Downloader {
             join_set.spawn(async move {
                 let _permit = permit;
                 let result = download_one(
-                    &this, &file, reuse, verify, retry, threads, threshold, &task_inner,
-                    &cancel_inner, &counter,
+                    &this,
+                    &file,
+                    reuse,
+                    verify,
+                    retry,
+                    threads,
+                    threshold,
+                    &task_inner,
+                    &cancel_inner,
+                    &counter,
                 )
                 .await;
                 if matches!(result, Ok(Outcome::Skipped)) {
@@ -261,9 +274,8 @@ impl Downloader {
                 let done = done_files.fetch_add(1, Ordering::Relaxed) + 1;
                 task_inner.set_message(format!("已完成 {done}/{file_count}"));
                 if total_bytes > 0 {
-                    task_inner.set_progress(
-                        counter.load(Ordering::Relaxed) as f64 / total_bytes as f64,
-                    );
+                    task_inner
+                        .set_progress(counter.load(Ordering::Relaxed) as f64 / total_bytes as f64);
                 } else {
                     task_inner.set_progress(done as f64 / file_count.max(1) as f64);
                 }
@@ -323,7 +335,9 @@ impl Downloader {
     }
 
     fn clone_for_chunk(&self) -> ChunkFetcher {
-        ChunkFetcher { client: self.client.clone() }
+        ChunkFetcher {
+            client: self.client.clone(),
+        }
     }
 }
 
@@ -347,11 +361,11 @@ async fn download_one(
     cancel.check()?;
 
     // 1. 目标已存在且校验通过 → 跳过
-    if file.local.exists() {
-        if file.sha1.is_empty() || !verify || util::verify_sha1(&file.local, &file.sha1) {
-            counter.fetch_add(file.size.unwrap_or(0), Ordering::Relaxed);
-            return Ok(Outcome::Skipped);
-        }
+    if file.local.exists()
+        && (file.sha1.is_empty() || !verify || util::verify_sha1(&file.local, &file.sha1))
+    {
+        counter.fetch_add(file.size.unwrap_or(0), Ordering::Relaxed);
+        return Ok(Outcome::Skipped);
     }
 
     // 2. 从其它游戏目录复用
@@ -362,7 +376,11 @@ async fn download_one(
                     util::create_dir_all(parent)?;
                 }
                 if std::fs::copy(source, &file.local).is_ok() {
-                    log::debug!("复用已有文件：{} → {}", source.display(), file.local.display());
+                    log::debug!(
+                        "复用已有文件：{} → {}",
+                        source.display(),
+                        file.local.display()
+                    );
                     counter.fetch_add(file.size.unwrap_or(0), Ordering::Relaxed);
                     return Ok(Outcome::Skipped);
                 }
@@ -383,8 +401,15 @@ async fn download_one(
 
     task.set_message(format!(
         "下载 {}（{}）",
-        file.local.file_name().and_then(|s| s.to_str()).unwrap_or("文件"),
-        if size > 0 { util::format_bytes(size) } else { "未知大小".into() }
+        file.local
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("文件"),
+        if size > 0 {
+            util::format_bytes(size)
+        } else {
+            "未知大小".into()
+        }
     ));
 
     // 4. 执行下载
@@ -454,7 +479,10 @@ impl ChunkFetcher {
             cancel.check()?;
             for url in &file.urls {
                 cancel.check()?;
-                match self.stream_to_file(url, &part, offset, cancel, counter).await {
+                match self
+                    .stream_to_file(url, &part, offset, cancel, counter)
+                    .await
+                {
                     Ok(()) => {
                         std::fs::rename(&part, &file.local)
                             .with_context(|| format!("重命名失败：{}", file.local.display()))?;
@@ -495,7 +523,10 @@ impl ChunkFetcher {
 
         let append = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
         let mut file = if append {
-            tokio::fs::OpenOptions::new().append(true).open(part).await?
+            tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(part)
+                .await?
         } else {
             tokio::fs::File::create(part).await?
         };
@@ -541,7 +572,11 @@ impl ChunkFetcher {
         };
         if meta.size != size {
             let _ = std::fs::remove_file(&part);
-            meta = PartMeta { size, sha1: file.sha1.clone(), done: Vec::new() };
+            meta = PartMeta {
+                size,
+                sha1: file.sha1.clone(),
+                done: Vec::new(),
+            };
         }
 
         // 预分配文件
@@ -549,6 +584,7 @@ impl ChunkFetcher {
             let f = std::fs::OpenOptions::new()
                 .create(true)
                 .write(true)
+                .truncate(false)
                 .open(&part)
                 .with_context(|| format!("创建临时文件失败：{}", part.display()))?;
             f.set_len(size)?;

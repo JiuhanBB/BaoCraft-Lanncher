@@ -55,7 +55,9 @@ pub fn scan(mods_dir: &Path) -> Vec<ModInfo> {
         if !path.is_file() {
             continue;
         }
-        let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
 
         let (is_mod, enabled) = classify(file_name);
         if !is_mod {
@@ -80,7 +82,7 @@ pub fn scan(mods_dir: &Path) -> Vec<ModInfo> {
         mods.push(info);
     }
 
-    mods.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    mods.sort_by_key(|m| m.name.to_lowercase());
     mods
 }
 
@@ -107,7 +109,10 @@ fn read_metadata(path: &Path) -> Option<ModInfo> {
     // Fabric
     if let Some(text) = read_entry(&mut archive, "fabric.mod.json") {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-            let name = json["name"].as_str().map(str::to_string).unwrap_or_else(|| file_name.clone());
+            let name = json["name"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| file_name.clone());
             let mod_id = json["id"].as_str().unwrap_or_default().to_string();
             let version = json["version"].as_str().unwrap_or_default().to_string();
             let description = json["description"].as_str().unwrap_or_default().to_string();
@@ -143,7 +148,10 @@ fn read_metadata(path: &Path) -> Option<ModInfo> {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
             let loader = &json["quilt_loader"];
             let meta = &loader["metadata"];
-            let name = meta["name"].as_str().map(str::to_string).unwrap_or_else(|| file_name.clone());
+            let name = meta["name"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| file_name.clone());
             return Some(ModInfo {
                 path: path.to_path_buf(),
                 file_name,

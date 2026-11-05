@@ -24,14 +24,20 @@ impl FileLogger {
     pub fn new(dir: impl Into<PathBuf>, level: LevelFilter) -> FileLogger {
         let dir = dir.into();
         let _ = std::fs::create_dir_all(&dir);
-        FileLogger { dir, current_day: Mutex::new(today()), level }
+        FileLogger {
+            dir,
+            current_day: Mutex::new(today()),
+            level,
+        }
     }
 
     /// 清理超过 `keep_days` 天的日志。
     pub fn cleanup(&self, keep_days: u64) {
         let cutoff = std::time::SystemTime::now()
             .checked_sub(std::time::Duration::from_secs(keep_days * 86400));
-        let Ok(entries) = std::fs::read_dir(&self.dir) else { return };
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("log") {
@@ -78,10 +84,7 @@ impl Log for FileLogger {
         };
         let timestamp = chrono::Local::now().format("%H:%M:%S%.3f");
         let target = record.target();
-        let line = format!(
-            "[{timestamp}] [{level}] {target}: {}\n",
-            record.args()
-        );
+        let line = format!("[{timestamp}] [{level}] {target}: {}\n", record.args());
 
         // stderr
         eprint!("{line}");
