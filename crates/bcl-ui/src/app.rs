@@ -166,6 +166,11 @@ pub struct App {
     // 日志
     pub log: Vec<String>,
     pub game: Option<GameProcess>,
+    /// 正在运行的实例 id（用于崩溃分析定位日志）
+    pub running_instance: Option<String>,
+    /// 最近一次崩溃分析结果
+    pub crash_report: Option<bcl_core::crash::CrashReport>,
+    pub show_crash: bool,
 
     // 下载页
     pub download_tab: DownloadTab,
@@ -252,6 +257,9 @@ impl App {
             task_title: String::new(),
             log: Vec::new(),
             game: None,
+            running_instance: None,
+            crash_report: None,
+            show_crash: false,
             download_tab: DownloadTab::Game,
             manifest: None,
             manifest_loading: false,
@@ -584,6 +592,40 @@ impl App {
         });
     }
 
+    /// 分析崩溃日志（异常退出时自动调用，也可以手动触发）。
+    pub fn analyze_crash(&mut self) {
+        let instance_dir = self
+            .running_instance
+            .clone()
+            .or_else(|| self.current_instance().map(|i| i.id.clone()))
+            .and_then(|id| {
+                self.instances
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|i| i.dir.clone())
+            });
+
+        let Some(dir) = instance_dir else {
+            self.hint_error("找不到实例目录，无法分析");
+            return;
+        };
+
+        let report = bcl_core::crash::collect_and_analyze(&dir, &self.log);
+        if report.is_crash {
+            self.hint(format!(
+                "崩溃分析完成：{}",
+                report
+                    .primary()
+                    .map(|f| f.kind.title())
+                    .unwrap_or("未知原因")
+            ));
+        } else {
+            self.hint("日志里没有发现崩溃迹象");
+        }
+        self.crash_report = Some(report);
+        self.show_crash = true;
+    }
+
     /// 在 Modrinth 上搜索 Mod（按当前实例的游戏版本与加载器筛选）。
     pub fn search_mods(&mut self) {
         if self.mod_searching {
@@ -895,6 +937,7 @@ impl App {
                 self.hint_success(format!("已启动，PID {pid}"));
                 self.log(format!("进程已启动，PID {pid}"));
                 self.game = Some(process);
+                self.running_instance = Some(inst.id.clone());
             }
             Err(e) => {
                 let text = bcl_core::error::display_error(&e);
@@ -938,6 +981,10 @@ impl App {
                 }
                 if self.page == Page::Instance {
                     self.refresh_mods();
+                }
+                // 截图 / 调试用
+                if std::env::var("BCL_CRASH").is_ok() {
+                    self.analyze_crash();
                 }
             }
             Msg::Java(list) => {
@@ -1040,9 +1087,11 @@ impl App {
                 if status.success() {
                     self.hint_success("游戏已正常退出");
                 } else {
-                    self.hint_error(format!("游戏异常退出：{status}"));
+                    self.hint_error(format!("游戏异常退出：{status}，正在分析日志"));
+                    self.analyze_crash();
                 }
                 self.log(format!("游戏进程结束：{status}"));
+                self.running_instance = None;
             }
         }
     }
@@ -1213,6 +1262,79 @@ impl App {
             });
     }
 
+    /// 崩溃分析窗口。
+    fn crash_window(&mut self, ctx: &egui::Context, p: Palette) {
+        if !self.show_crash {
+            return;
+        }
+        let Some(report) = self.crash_report.clone() else {
+            self.show_crash = false;
+            return;
+        };
+
+        let mut open = true;
+        egui::Window::new("崩溃分析")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([620.0, 420.0])
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(if report.is_crash {
+                        "检测到崩溃"
+                    } else {
+                        "没有发现崩溃"
+                    })
+                    .size(15.0)
+                    .strong()
+                    .color(if report.is_crash { p.danger } else { p.success }),
+                );
+                ui.add_space(8.0);
+
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let text = report.to_text();
+                        for line in text.lines() {
+                            let color = if line.starts_with("   建议") {
+                                p.primary
+                            } else if line.starts_with("   >") {
+                                p.text_faint
+                            } else {
+                                p.text
+                            };
+                            ui.label(RichText::new(line).size(12.5).color(color));
+                        }
+                    });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if widgets::ghost_button(ui, p, "复制报告").clicked() {
+                        bcl_core::util::copy_to_clipboard(&report.to_text());
+                        self.hint_success("报告已复制到剪贴板");
+                    }
+                    if widgets::ghost_button(ui, p, "保存到文件").clicked() {
+                        let path = bcl_core::paths::PATHS.logs.join(format!(
+                            "crash-{}.txt",
+                            chrono::Local::now().format("%Y%m%d-%H%M%S")
+                        ));
+                        match report.save(&path) {
+                            Ok(()) => self.hint_success(format!("已保存：{}", path.display())),
+                            Err(e) => self.hint_error(format!("保存失败：{e}")),
+                        }
+                    }
+                    if widgets::primary_button(ui, p, "关闭").clicked() {
+                        self.show_crash = false;
+                    }
+                });
+            });
+        if !open {
+            self.show_crash = false;
+        }
+    }
+
     fn draw_hints(&mut self, ctx: &egui::Context, p: Palette) {
         let now = ctx.input(|i| i.time);
         // 初始化时间戳
@@ -1285,6 +1407,7 @@ impl eframe::App for App {
             });
 
         let ctx = ui.ctx().clone();
+        self.crash_window(&ctx, p);
         self.draw_hints(&ctx, p);
 
         // 有任务或游戏在跑时保持重绘

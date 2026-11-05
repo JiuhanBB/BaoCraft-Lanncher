@@ -226,6 +226,9 @@ fn right_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                             {
                                 app.log.clear();
                             }
+                            if widgets::ghost_button(ui, p, "分析日志").clicked() {
+                                app.analyze_crash();
+                            }
                         });
                     });
                     ui.add_space(8.0);
