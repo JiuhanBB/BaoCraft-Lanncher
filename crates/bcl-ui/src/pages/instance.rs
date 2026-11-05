@@ -264,6 +264,17 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             if widgets::ghost_button(ui, p, "打开目录").clicked() {
                 let _ = util::open_folder(&inst.dir);
             }
+            if widgets::ghost_button(ui, p, "复制").clicked() {
+                app.instance_action = Some(crate::app::InstanceAction::Duplicate(inst.id.clone()));
+                app.instance_action_text = format!("{}-副本", inst.id);
+            }
+            if widgets::ghost_button(ui, p, "重命名").clicked() {
+                app.instance_action = Some(crate::app::InstanceAction::Rename(inst.id.clone()));
+                app.instance_action_text = inst.id.clone();
+            }
+            if widgets::ghost_button(ui, p, "导出").clicked() {
+                app.export_instance();
+            }
             if widgets::danger_button(ui, p, "删除").clicked() {
                 let path = inst.dir.clone();
                 std::fs::remove_dir_all(&path).ok();
@@ -272,6 +283,31 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         });
     });
+
+    // 重命名 / 复制 的输入框
+    if let Some(action) = app.instance_action.clone() {
+        ui.add_space(8.0);
+        widgets::card(ui, p, |ui| {
+            let label = match action {
+                crate::app::InstanceAction::Rename(_) => "重命名为",
+                crate::app::InstanceAction::Duplicate(_) => "复制为新版本，名字为",
+            };
+            ui.label(RichText::new(label).size(12.5).color(p.text_dim));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let resp =
+                    widgets::text_input(ui, p, &mut app.instance_action_text, "新名字", 320.0);
+                let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if widgets::primary_button(ui, p, "确定").clicked() || submit {
+                    app.run_instance_action();
+                }
+                if widgets::ghost_button(ui, p, "取消").clicked() {
+                    app.instance_action = None;
+                    app.instance_action_text.clear();
+                }
+            });
+        });
+    }
 
     ui.add_space(12.0);
 

@@ -49,7 +49,7 @@
 - [x] Modrinth 搜索与一键安装（含必需前置解析）
 - [ ] CurseForge 搜索（需要 API key）
 - [ ] Mod 更新检查（`version_files/update` 批量哈希比对）
-- [ ] 版本导出（打包为整合包）
+- [x] 版本复制 / 重命名 / 导出 zip
 - [ ] 多账号管理与快速切换
 - [x] 微软设备码登录 UI
 - [ ] 下载限速

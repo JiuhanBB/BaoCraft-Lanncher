@@ -9,7 +9,7 @@ use crate::config::InstanceSettings;
 use crate::meta::{self, VersionJson};
 use crate::paths::PATHS;
 use crate::util;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 /// 实例状态。
@@ -358,6 +358,87 @@ pub fn clone_instance(from_id: &str, to_id: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// 重命名一个实例（目录、json、jar 一起改）。
+pub fn rename_instance(old_id: &str, new_id: &str) -> Result<()> {
+    let old_dir = PATHS.version_dir(old_id);
+    let new_dir = PATHS.version_dir(new_id);
+
+    if old_id == new_id {
+        return Ok(());
+    }
+    if !old_dir.is_dir() {
+        anyhow::bail!("版本不存在：{old_id}");
+    }
+    if new_dir.exists() {
+        anyhow::bail!("目标版本已存在：{new_id}");
+    }
+
+    // 先改目录名
+    std::fs::rename(&old_dir, &new_dir)?;
+
+    // 再改 json / jar 文件名
+    let old_json = new_dir.join(format!("{old_id}.json"));
+    if old_json.is_file() {
+        let text = std::fs::read_to_string(&old_json)?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(&text).context("版本 JSON 解析失败")?;
+        value["id"] = serde_json::Value::String(new_id.to_string());
+        util::write_atomic(
+            &new_dir.join(format!("{new_id}.json")),
+            serde_json::to_string_pretty(&value)?.as_bytes(),
+        )?;
+        let _ = std::fs::remove_file(&old_json);
+    }
+
+    let old_jar = new_dir.join(format!("{old_id}.jar"));
+    if old_jar.is_file() {
+        std::fs::rename(&old_jar, new_dir.join(format!("{new_id}.jar")))?;
+    }
+
+    Ok(())
+}
+
+/// 把实例目录打包成 zip（用于「导出为压缩包」）。
+pub fn export_to_zip(id: &str, target: &Path) -> Result<u64> {
+    use std::io::Write;
+
+    let dir = PATHS.version_dir(id);
+    if !dir.is_dir() {
+        anyhow::bail!("版本不存在：{id}");
+    }
+    if let Some(parent) = target.parent() {
+        util::create_dir_all(parent)?;
+    }
+
+    let file = std::fs::File::create(target)
+        .with_context(|| format!("创建压缩包失败：{}", target.display()))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    let mut count = 0u64;
+    let mut stack = vec![dir.clone()];
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current)?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(&dir) else {
+                continue;
+            };
+            let name = rel.to_string_lossy().replace('\\', "/");
+            zip.start_file(name, options)?;
+            let data = std::fs::read(&path)?;
+            zip.write_all(&data)?;
+            count += 1;
+        }
+    }
+    zip.finish()?;
+    Ok(count)
 }
 
 /// 只读原始 JSON 里的 `inheritsFrom`，不做合并。

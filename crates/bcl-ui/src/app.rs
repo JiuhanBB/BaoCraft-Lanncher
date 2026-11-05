@@ -117,6 +117,13 @@ pub enum Msg {
     Log(String),
 }
 
+/// 版本页上的重命名 / 复制操作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstanceAction {
+    Rename(String),
+    Duplicate(String),
+}
+
 /// 一条浮动提示。
 pub struct Hint {
     pub text: String,
@@ -197,6 +204,8 @@ pub struct App {
     pub loader_pick: Option<String>,
 
     // 实例页
+    pub instance_action: Option<InstanceAction>,
+    pub instance_action_text: String,
     pub instance_tab: InstanceTab,
     pub mods: Vec<ModInfo>,
     pub mod_search: String,
@@ -281,6 +290,8 @@ impl App {
             loader_versions: Vec::new(),
             loader_versions_loading: false,
             loader_pick: None,
+            instance_action: None,
+            instance_action_text: String::new(),
             instance_tab: InstanceTab::Overview,
             mods: Vec::new(),
             mod_search: String::new(),
@@ -601,6 +612,62 @@ impl App {
             let _ = tx.send(msg);
             Ok(())
         });
+    }
+
+    /// 执行版本页上的重命名 / 复制。
+    pub fn run_instance_action(&mut self) {
+        let Some(action) = self.instance_action.clone() else {
+            return;
+        };
+        let new_name = self.instance_action_text.trim().to_string();
+        if new_name.is_empty() {
+            self.hint_error("名字不能为空");
+            return;
+        }
+        let new_id = bcl_core::paths::sanitize_file_name(&new_name);
+
+        let result = match &action {
+            InstanceAction::Rename(old) => {
+                if *old == new_id {
+                    self.hint("名字没有变化");
+                    return;
+                }
+                bcl_core::instance::rename_instance(old, &new_id)
+            }
+            InstanceAction::Duplicate(src) => bcl_core::instance::clone_instance(src, &new_id),
+        };
+
+        match result {
+            Ok(()) => {
+                self.instance_action = None;
+                self.instance_action_text.clear();
+                self.hint_success(match action {
+                    InstanceAction::Rename(_) => format!("已重命名为 {new_id}"),
+                    InstanceAction::Duplicate(_) => format!("已复制为 {new_id}"),
+                });
+                self.refresh_instances();
+            }
+            Err(e) => self.hint_error(bcl_core::error::display_error(&e)),
+        }
+    }
+
+    /// 把当前版本导出成 zip。
+    pub fn export_instance(&mut self) {
+        let Some(inst) = self.current_instance().cloned() else {
+            self.hint_error("请先选择一个版本");
+            return;
+        };
+        let target = bcl_core::paths::PATHS.base.join(format!(
+            "{}.zip",
+            bcl_core::paths::sanitize_file_name(&inst.id)
+        ));
+        match bcl_core::instance::export_to_zip(&inst.id, &target) {
+            Ok(count) => {
+                self.hint_success(format!("已导出 {count} 个文件到 {}", target.display()));
+                let _ = bcl_core::util::open_folder(&bcl_core::paths::PATHS.base);
+            }
+            Err(e) => self.hint_error(bcl_core::error::display_error(&e)),
+        }
     }
 
     /// 启动微软设备码登录。
