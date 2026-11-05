@@ -36,6 +36,7 @@ pub mod modpack;
 pub mod modrinth;
 pub mod mods;
 pub mod paths;
+pub mod skin;
 pub mod util;
 
 pub use error::Canceled;

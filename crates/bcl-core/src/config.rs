@@ -188,6 +188,7 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         // ---- 登录 ----
         def!("LoginType", json!("Legacy"), User, false, "登录方式"),
         def!("LoginLegacyName", json!(""), User, false, "离线用户名"),
+        def!("LoginLegacyHistory", json!([]), User, false, "离线账号历史"),
         def!("LoginMsJson", json!("{}"), User, true, "微软账号缓存"),
         def!("LoginMsRefresh", json!(""), User, true, "微软 RefreshToken"),
         def!("LoginMsAccess", json!(""), User, true, "微软 AccessToken"),

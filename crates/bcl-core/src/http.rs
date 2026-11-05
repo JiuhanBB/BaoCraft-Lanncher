@@ -285,6 +285,29 @@ impl HttpClient {
         })
     }
 
+    /// 发一个 JSON POST，返回响应体文本。
+    pub async fn post_json(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        cancel: &CancelToken,
+    ) -> Result<String> {
+        cancel.check()?;
+        let resp = self
+            .client
+            .post(url)
+            .json(body)
+            .send()
+            .await
+            .with_context(|| format!("请求失败：{url}"))?;
+        let status = resp.status();
+        let text = resp.text().await.context("读取响应失败")?;
+        if !status.is_success() {
+            anyhow::bail!("HTTP {status}：{}", util::truncate(text.trim(), 200));
+        }
+        Ok(text)
+    }
+
     /// 多源竞速：每个源错开 `stagger` 启动，第一个成功的结果胜出。
     ///
     /// 这是 PCL `DlSourceLoader` 的等价实现 —— 它能让"官方源很慢但没死"的场景

@@ -248,6 +248,85 @@ pub async fn install(
     Ok(installed)
 }
 
+/// 一条可用的更新。
+#[derive(Debug, Clone)]
+pub struct ModUpdate {
+    /// 本地文件名。
+    pub old_file: String,
+    /// 本地文件的 SHA1。
+    pub old_sha1: String,
+    /// 新版本号。
+    pub new_version: String,
+    /// 新文件名。
+    pub new_file: String,
+    /// 下载地址。
+    pub url: String,
+    /// 新文件 SHA1。
+    pub new_sha1: String,
+    /// 新文件大小。
+    pub size: u64,
+}
+
+/// 批量检查更新。
+///
+/// 把本地所有 jar 的 SHA1 一次性 POST 给 Modrinth，它会把"有更新"的那些
+/// 映射到新版本。这是 PCL「Mod 更新」功能的等价实现，只是不需要逐个请求。
+pub async fn check_updates(
+    client: &crate::http::HttpClient,
+    hashes: &[String],
+    mc_version: &str,
+    loader: LoaderKind,
+    cancel: &CancelToken,
+) -> Result<Vec<ModUpdate>> {
+    if hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut body = serde_json::json!({
+        "hashes": hashes,
+        "algorithm": "sha1",
+    });
+    if let Some(facet) = loader_facet(loader) {
+        body["loaders"] = serde_json::json!([facet]);
+    }
+    if !mc_version.is_empty() {
+        body["game_versions"] = serde_json::json!([mc_version]);
+    }
+
+    let url = format!("{API}/version_files/update");
+    let text = client.post_json(&url, &body, cancel).await?;
+
+    // 返回是 { "<旧 sha1>": { version... } }，Modrinth 不保证顺序
+    let map: std::collections::HashMap<String, Version> =
+        serde_json::from_str(&text).context("解析更新结果失败")?;
+
+    let mut updates = Vec::new();
+    for (old_sha1, version) in map {
+        let Some(file) = version.primary_file() else {
+            continue;
+        };
+        // 接口会把"已经是最新"的也返回回来（就是同一个文件），这里过滤掉
+        if file
+            .hashes
+            .get("sha1")
+            .map(|s| s == &old_sha1)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        updates.push(ModUpdate {
+            old_file: String::new(),
+            old_sha1,
+            new_version: version.version_number.clone(),
+            new_file: file.filename.clone(),
+            url: file.url.clone(),
+            new_sha1: version.sha1(),
+            size: file.size,
+        });
+    }
+    Ok(updates)
+}
+
 /// 极简 URL 编码（只处理会出现在查询参数里的字符）。
 fn urlencode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
