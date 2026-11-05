@@ -233,3 +233,22 @@ End Enum
 - 跨平台设置：[`crates/bcl-core/src/config.rs`](../crates/bcl-core/src/config.rs)
 - 跨平台 Java 探测：[`crates/bcl-core/src/java.rs`](../crates/bcl-core/src/java.rs)
 - 进程监视：[`crates/bcl-core/src/launch.rs`](../crates/bcl-core/src/launch.rs)
+
+
+---
+
+## 附：BCL 的跨平台验证边界
+
+诚实说明哪些经过真机验证、哪些只是"代码上跨平台"：
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| Linux 编译 / 运行 / 下载 / 安装 / 启动 | ✅ 真机验证 | 见 README「验证记录」，含 Minecraft 1.21.4 实机启动 |
+| Linux natives 选择（`rules` 求值） | ✅ 真机验证 | 1.16.5 解出 `liblwjgl.so` / `libopenal.so` / `libjinput-linux.so` |
+| Windows 专用 API 用法 | 🟡 交叉编译通过 | `x86_64-pc-windows-gnu` 目标下，`FileExt::seek_write`、`cmd /C start`、`cmd /C clip`、路径大小写归一化等均能编译 |
+| Windows 完整构建 | 🟡 由 CI 覆盖 | `.github/workflows/build.yml` 的 `windows-latest` 矩阵；本机缺 mingw + root，无法本地交叉编译（`ring` 需要 C 工具链） |
+| macOS / Android / iOS | 📋 仅代码路径 | `paths.rs` / `java.rs` 有对应 `#[cfg]` 分支，未真机验证 |
+
+> 本地交叉编译失败的原因记一下：`reqwest` 用 `rustls` → `ring`，`ring` 带 C 代码，
+> 交叉到 Windows 需要 `x86_64-w64-mingw32-gcc`；本机没装且无 root 权限装不了。
+> 这不是代码问题，是工具链问题。
