@@ -3,5 +3,6 @@
 pub mod download;
 pub mod instance;
 pub mod launch;
+pub mod link;
 pub mod other;
 pub mod setup;

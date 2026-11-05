@@ -30,8 +30,10 @@ BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套�
 | 皮肤 | ✅ | 头像自动获取（minotar → crafatar 回退），离线账号走首字母占位 |
 | 多账号 | ✅ | 保存最近 8 个离线账号，下拉即切 |
 | 崩溃分析 | ✅ | 异常退出自动分析 `crash-reports/` 与 `latest.log`，9 类规则 + 建议，可复制/存档 |
+| 联机 | ✅ | 服务器列表 + 官方 Server List Ping（纯 Rust），一键 `--server` 进服 |
 | 加载器安装 | ✅ | Fabric / Quilt 走 profile JSON；Forge / NeoForge 跑官方 installer |
 | 整合包 | ✅ | CurseForge / Modrinth / MultiMC / 通用压缩包，拖进窗口即导入 |
+| EasyTier 组网 | 📋 | PCL 的 P2P 联机要打包外部二进制，跨平台成本高，暂缓 |
 | macOS / Android / iOS | 📋 | 见 [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 ## 验证记录
@@ -100,9 +102,13 @@ Fabulously Optimized · Fabric   Ready        （41 个模组 + config/resourcep
 |---|---|
 | ![模组](docs/screenshots/mods.png) | ![设置](docs/screenshots/setup.png) |
 
-| 崩溃分析 | 其他 |
+| 联机 | 崩溃分析 |
 |---|---|
-| ![崩溃分析](docs/screenshots/crash.png) | ![其他](docs/screenshots/other.png) |
+| ![联机](docs/screenshots/link.png) | ![崩溃分析](docs/screenshots/crash.png) |
+
+| 其他 |
+|---|
+| ![其他](docs/screenshots/other.png) |
 
 ## 架构
 
