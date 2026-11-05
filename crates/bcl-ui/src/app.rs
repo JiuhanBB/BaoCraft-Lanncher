@@ -100,6 +100,12 @@ pub enum Msg {
     LoaderVersions(Vec<LoaderVersion>),
     /// Mod 搜索结果
     ModSearch(Vec<modrinth::SearchHit>),
+    /// 微软设备码
+    MsDevice(Box<bcl_core::auth::DeviceCodeInfo>),
+    /// 微软登录完成
+    MsAuth(Box<AuthInfo>),
+    /// 微软登录失败
+    MsFailed(String),
     /// 某个操作完成（成功/失败）
     Done {
         title: String,
@@ -158,6 +164,9 @@ pub struct App {
     // 登录
     pub auth: AuthInfo,
     pub login_name: String,
+    /// 微软设备码登录进行中的状态
+    pub ms_device: Option<bcl_core::auth::DeviceCodeInfo>,
+    pub ms_status: String,
 
     // 任务
     pub task: Option<Task>,
@@ -253,6 +262,8 @@ impl App {
             java_scanning: false,
             auth: auth::offline(&login_name),
             login_name,
+            ms_device: None,
+            ms_status: String::new(),
             task: None,
             task_title: String::new(),
             log: Vec::new(),
@@ -589,6 +600,51 @@ impl App {
             };
             let _ = tx.send(msg);
             Ok(())
+        });
+    }
+
+    /// 启动微软设备码登录。
+    pub fn start_ms_login(&mut self) {
+        if self.ms_device.is_some() {
+            return;
+        }
+        let client_id = std::env::var("BCL_MS_CLIENT_ID")
+            .unwrap_or_else(|_| self.settings.get_string("LoginMsClientId"));
+
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+
+        let tx = self.sender();
+        self.ms_status = "正在申请设备码…".into();
+        self.rt.spawn(async move {
+            let login = bcl_core::auth::MsLogin::new(client.clone(), client_id);
+            let device = match login.request_device_code().await {
+                Ok(d) => d,
+                Err(e) => {
+                    let _ = tx.send(Msg::MsFailed(bcl_core::error::display_error(&e)));
+                    return;
+                }
+            };
+            let _ = tx.send(Msg::MsDevice(Box::new(device.clone())));
+
+            // 轮询令牌 → 换 Minecraft 身份
+            let cancel = bcl_core::loader::CancelToken::new();
+            let result = async {
+                let (ms_token, _refresh) = login.poll_token(&device, &cancel).await?;
+                login.authenticate(&ms_token).await
+            }
+            .await;
+
+            let msg = match result {
+                Ok(info) => Msg::MsAuth(Box::new(info)),
+                Err(e) => Msg::MsFailed(bcl_core::error::display_error(&e)),
+            };
+            let _ = tx.send(msg);
         });
     }
 
@@ -1016,6 +1072,27 @@ impl App {
                     self.hint_success(format!("{} 有 {n} 个版本可选", self.loader_kind.name()));
                 }
             }
+            Msg::MsDevice(info) => {
+                self.ms_status = "请在弹出的窗口里完成授权".into();
+                self.ms_device = Some(*info);
+            }
+            Msg::MsAuth(info) => {
+                self.ms_device = None;
+                self.ms_status.clear();
+                let name = info.name.clone();
+                self.settings
+                    .set("LoginMsRefresh", info.access_token.clone());
+                self.settings.set("LoginMsUuid", info.uuid.clone());
+                self.settings.set("LoginMsName", name.clone());
+                let _ = self.settings.save();
+                self.auth = *info;
+                self.hint_success(format!("微软登录成功：{name}"));
+            }
+            Msg::MsFailed(e) => {
+                self.ms_device = None;
+                self.ms_status.clear();
+                self.hint_error(format!("微软登录失败：{e}"));
+            }
             Msg::ModSearch(list) => {
                 self.mod_searching = false;
                 let n = list.len();
@@ -1262,6 +1339,81 @@ impl App {
             });
     }
 
+    /// 微软设备码登录窗口。
+    fn ms_login_window(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(device) = self.ms_device.clone() else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("微软登录")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("在浏览器里输入下面的代码完成授权")
+                        .size(13.0)
+                        .color(p.text_dim),
+                );
+                ui.add_space(10.0);
+
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, theme::RADIUS_ITEM, p.primary_bg);
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    &device.user_code,
+                    egui::FontId::proportional(26.0),
+                    p.primary,
+                );
+
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(&device.verification_uri)
+                        .size(13.0)
+                        .color(p.primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("{} 秒内有效", device.expires_in))
+                        .size(11.5)
+                        .color(p.text_faint),
+                );
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if widgets::primary_button(ui, p, "打开授权页面").clicked() {
+                        let _ = bcl_core::util::open_url(&device.verification_uri);
+                    }
+                    if widgets::ghost_button(ui, p, "复制代码").clicked() {
+                        bcl_core::util::copy_to_clipboard(&device.user_code);
+                        self.hint_success("代码已复制");
+                    }
+                    if widgets::ghost_button(ui, p, "取消").clicked() {
+                        self.ms_device = None;
+                        self.ms_status.clear();
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(&self.ms_status)
+                            .size(11.5)
+                            .color(p.text_faint),
+                    );
+                });
+            });
+        if !open {
+            self.ms_device = None;
+        }
+    }
+
     /// 崩溃分析窗口。
     fn crash_window(&mut self, ctx: &egui::Context, p: Palette) {
         if !self.show_crash {
@@ -1408,6 +1560,7 @@ impl eframe::App for App {
 
         let ctx = ui.ctx().clone();
         self.crash_window(&ctx, p);
+        self.ms_login_window(&ctx, p);
         self.draw_hints(&ctx, p);
 
         // 有任务或游戏在跑时保持重绘
