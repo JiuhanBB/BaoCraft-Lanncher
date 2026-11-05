@@ -3,7 +3,9 @@
 //! 配色直接取自 PCL 的 `ModSecret.vb`（`Color1` ~ `Color8`），并补充一套深色方案。
 //! 圆角、阴影、间距也按 PCL 的风格来：8px 圆角、柔和投影、大量留白。
 
-use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
+use egui::{
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
+};
 
 /// 一组主题色。
 #[derive(Debug, Clone, Copy)]
@@ -149,9 +151,10 @@ fn install_fonts(ctx: &egui::Context) {
 
     if let Some((name, data)) = load_cjk_font() {
         log::info!("加载中文字体：{name}");
-        fonts
-            .font_data
-            .insert("cjk".to_owned(), std::sync::Arc::new(FontData::from_owned(data)));
+        fonts.font_data.insert(
+            "cjk".to_owned(),
+            std::sync::Arc::new(FontData::from_owned(data)),
+        );
 
         // 放在默认字体之后作为回退：拉丁字母用默认字体更好看，中文落到 CJK 字体
         fonts
@@ -300,7 +303,10 @@ pub fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: C
         Icon::Download => {
             // 向下箭头 + 托盘
             painter.line_segment(
-                [egui::pos2(c.x, c.y - s * 0.32), egui::pos2(c.x, c.y + s * 0.14)],
+                [
+                    egui::pos2(c.x, c.y - s * 0.32),
+                    egui::pos2(c.x, c.y + s * 0.14),
+                ],
                 stroke,
             );
             painter.add(egui::Shape::convex_polygon(
@@ -313,7 +319,10 @@ pub fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: C
                 Stroke::NONE,
             ));
             painter.line_segment(
-                [egui::pos2(c.x - s * 0.30, c.y + s * 0.32), egui::pos2(c.x + s * 0.30, c.y + s * 0.32)],
+                [
+                    egui::pos2(c.x - s * 0.30, c.y + s * 0.32),
+                    egui::pos2(c.x + s * 0.30, c.y + s * 0.32),
+                ],
                 stroke,
             );
         }
@@ -333,7 +342,10 @@ pub fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: C
             painter.circle_stroke(c, s * 0.32, stroke);
             painter.circle_filled(egui::pos2(c.x, c.y - s * 0.14), s * 0.045, color);
             painter.line_segment(
-                [egui::pos2(c.x, c.y - s * 0.02), egui::pos2(c.x, c.y + s * 0.18)],
+                [
+                    egui::pos2(c.x, c.y - s * 0.02),
+                    egui::pos2(c.x, c.y + s * 0.18),
+                ],
                 stroke,
             );
         }

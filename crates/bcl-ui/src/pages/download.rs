@@ -29,7 +29,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.add_space(8.0);
         let mut snapshots = app.show_snapshots;
         if ui
-            .checkbox(&mut snapshots, RichText::new("显示快照").size(12.5).color(p.text_dim))
+            .checkbox(
+                &mut snapshots,
+                RichText::new("显示快照").size(12.5).color(p.text_dim),
+            )
             .changed()
         {
             app.show_snapshots = snapshots;
@@ -44,7 +47,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 ui.vertical_centered(|ui| {
                     ui.spinner();
                     ui.add_space(8.0);
-                    ui.label(RichText::new("正在获取版本列表…").size(13.0).color(p.text_dim));
+                    ui.label(
+                        RichText::new("正在获取版本列表…")
+                            .size(13.0)
+                            .color(p.text_dim),
+                    );
                 });
                 ui.add_space(20.0);
             } else {
@@ -103,17 +110,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                             widgets::chip(
                                 ui,
                                 p,
-                                if vtype == "release" { "正式版" } else { "快照" },
-                                if vtype == "release" { p.success } else { p.warning },
+                                if vtype == "release" {
+                                    "正式版"
+                                } else {
+                                    "快照"
+                                },
+                                if vtype == "release" {
+                                    p.success
+                                } else {
+                                    p.warning
+                                },
                             );
                             ui.label(RichText::new(date).size(11.0).color(p.text_faint));
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let installed = app.instances.iter().any(|i| &i.id == id);
                                 if installed {
-                                    ui.label(
-                                        RichText::new("已安装").size(11.5).color(p.success),
-                                    );
+                                    ui.label(RichText::new("已安装").size(11.5).color(p.success));
                                 } else if ui
                                     .add(
                                         egui::Button::new(

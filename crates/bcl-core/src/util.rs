@@ -71,7 +71,9 @@ pub fn list_dirs(dir: &Path) -> Vec<PathBuf> {
 /// 递归复制目录。
 pub fn copy_dir_all(from: &Path, to: &Path) -> Result<()> {
     create_dir_all(to)?;
-    for entry in std::fs::read_dir(from).with_context(|| format!("读取目录失败：{}", from.display()))? {
+    for entry in
+        std::fs::read_dir(from).with_context(|| format!("读取目录失败：{}", from.display()))?
+    {
         let entry = entry?;
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
@@ -115,8 +117,8 @@ pub fn dir_size(dir: &Path) -> u64 {
 
 /// 计算文件 SHA1（小写十六进制）。
 pub fn sha1_file(path: &Path) -> Result<String> {
-    let file = std::fs::File::open(path)
-        .with_context(|| format!("打开文件失败：{}", path.display()))?;
+    let file =
+        std::fs::File::open(path).with_context(|| format!("打开文件失败：{}", path.display()))?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut hasher = Sha1::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -354,7 +356,11 @@ pub fn copy_to_clipboard(text: &str) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::io::Write as _;
-        for tool in [["wl-copy", ""], ["xclip", "-selection"], ["xsel", "--clipboard"]] {
+        for tool in [
+            ["wl-copy", ""],
+            ["xclip", "-selection"],
+            ["xsel", "--clipboard"],
+        ] {
             let mut cmd = std::process::Command::new(tool[0]);
             if !tool[1].is_empty() {
                 cmd.arg(tool[1]);
@@ -406,6 +412,9 @@ mod tests {
 
     #[test]
     fn sha1_matches_known_value() {
-        assert_eq!(sha1_bytes(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            sha1_bytes(b"abc"),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
     }
 }

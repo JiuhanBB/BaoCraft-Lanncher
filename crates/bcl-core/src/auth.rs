@@ -5,8 +5,8 @@
 //! * **微软**：设备码流程 → XBL → XSTS → Minecraft Services；
 //! * **第三方**：authlib-injector 兼容的 Yggdrasil 服务器。
 
-use crate::loader::CancelToken;
 use crate::http::HttpClient;
+use crate::loader::CancelToken;
 use crate::util;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -137,7 +137,10 @@ pub struct MsLogin {
 
 impl MsLogin {
     pub fn new(client: HttpClient, client_id: impl Into<String>) -> Self {
-        MsLogin { client, client_id: client_id.into() }
+        MsLogin {
+            client,
+            client_id: client_id.into(),
+        }
     }
 
     /// 申请设备码。
@@ -160,10 +163,15 @@ impl MsLogin {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("申请设备码失败（HTTP {status}）：{}", util::truncate(&text, 300));
+            anyhow::bail!(
+                "申请设备码失败（HTTP {status}）：{}",
+                util::truncate(&text, 300)
+            );
         }
 
-        resp.json::<DeviceCodeInfo>().await.context("解析设备码响应失败")
+        resp.json::<DeviceCodeInfo>()
+            .await
+            .context("解析设备码响应失败")
     }
 
     /// 轮询令牌，直到用户完成授权或超时。
@@ -280,7 +288,10 @@ impl MsLogin {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("Xbox Live 认证失败（HTTP {status}）：{}", util::truncate(&text, 300));
+            anyhow::bail!(
+                "Xbox Live 认证失败（HTTP {status}）：{}",
+                util::truncate(&text, 300)
+            );
         }
 
         let value: serde_json::Value = resp.json().await?;
@@ -317,7 +328,10 @@ impl MsLogin {
         }
 
         let value: serde_json::Value = resp.json().await?;
-        let token = value["Token"].as_str().context("XSTS 响应缺少 Token")?.to_string();
+        let token = value["Token"]
+            .as_str()
+            .context("XSTS 响应缺少 Token")?
+            .to_string();
         let uhs = value["DisplayClaims"]["xui"][0]["uhs"]
             .as_str()
             .context("XSTS 响应缺少 uhs")?
@@ -399,7 +413,10 @@ mod tests {
 
     #[test]
     fn uuid_is_dashed() {
-        let a = AuthInfo { uuid: "0123456789abcdef0123456789abcdef".into(), ..Default::default() };
+        let a = AuthInfo {
+            uuid: "0123456789abcdef0123456789abcdef".into(),
+            ..Default::default()
+        };
         assert_eq!(a.uuid_dashed(), "01234567-89ab-cdef-0123-456789abcdef");
     }
 

@@ -31,8 +31,8 @@ pub mod launch;
 pub mod loader;
 pub mod logger;
 pub mod meta;
-pub mod mods;
 pub mod modpack;
+pub mod mods;
 pub mod paths;
 pub mod util;
 

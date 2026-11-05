@@ -442,8 +442,7 @@ fn lib_key(name: &str) -> String {
 pub fn load_from_file(path: &std::path::Path) -> Result<VersionJson> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("读取版本 JSON 失败：{}", path.display()))?;
-    serde_json::from_str(&text)
-        .with_context(|| format!("解析版本 JSON 失败：{}", path.display()))
+    serde_json::from_str(&text).with_context(|| format!("解析版本 JSON 失败：{}", path.display()))
 }
 
 #[cfg(test)]
@@ -459,7 +458,10 @@ mod tests {
     #[test]
     fn last_matching_rule_wins() {
         let rules = vec![
-            Rule { action: "allow".into(), ..Default::default() },
+            Rule {
+                action: "allow".into(),
+                ..Default::default()
+            },
             Rule {
                 action: "disallow".into(),
                 os: Some(OsRule {
@@ -478,7 +480,10 @@ mod tests {
         let other = if cfg!(windows) { "linux" } else { "windows" };
         let rules = vec![Rule {
             action: "allow".into(),
-            os: Some(OsRule { name: Some(other.into()), ..Default::default() }),
+            os: Some(OsRule {
+                name: Some(other.into()),
+                ..Default::default()
+            }),
             ..Default::default()
         }];
         assert!(!rules_allow(Some(&rules)));
@@ -488,10 +493,16 @@ mod tests {
     fn catch_all_allow_then_disallow_one_os() {
         // 常见写法：先 allow 全部，再针对某个系统 disallow
         let rules = vec![
-            Rule { action: "allow".into(), ..Default::default() },
+            Rule {
+                action: "allow".into(),
+                ..Default::default()
+            },
             Rule {
                 action: "disallow".into(),
-                os: Some(OsRule { name: Some("osx".into()), ..Default::default() }),
+                os: Some(OsRule {
+                    name: Some("osx".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         ];
@@ -542,7 +553,10 @@ mod tests {
 
     #[test]
     fn maven_library_path_is_derived() {
-        let lib = Library { name: "org.lwjgl:lwjgl:3.3.1".into(), ..Default::default() };
+        let lib = Library {
+            name: "org.lwjgl:lwjgl:3.3.1".into(),
+            ..Default::default()
+        };
         let art = lib.artifact().unwrap();
         assert_eq!(art.path, "org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1.jar");
     }
@@ -552,21 +566,33 @@ mod tests {
         let parent = VersionJson {
             id: "parent".into(),
             main_class: Some("net.minecraft.client.main.Main".into()),
-            libraries: vec![Library { name: "a:b:1".into(), ..Default::default() }],
+            libraries: vec![Library {
+                name: "a:b:1".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let child = VersionJson {
             id: "child".into(),
             main_class: Some("net.minecraftforge.Main".into()),
             libraries: vec![
-                Library { name: "a:b:2".into(), ..Default::default() },
-                Library { name: "c:d:1".into(), ..Default::default() },
+                Library {
+                    name: "a:b:2".into(),
+                    ..Default::default()
+                },
+                Library {
+                    name: "c:d:1".into(),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
         let merged = merge(&parent, &child);
         assert_eq!(merged.id, "child");
-        assert_eq!(merged.main_class.as_deref(), Some("net.minecraftforge.Main"));
+        assert_eq!(
+            merged.main_class.as_deref(),
+            Some("net.minecraftforge.Main")
+        );
         assert_eq!(merged.libraries.len(), 2);
         assert!(merged.libraries.iter().any(|l| l.name == "a:b:2"));
         assert!(merged.libraries.iter().any(|l| l.name == "c:d:1"));

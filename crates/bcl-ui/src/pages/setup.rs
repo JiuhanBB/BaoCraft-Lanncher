@@ -29,7 +29,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .add(
                     egui::Button::new(RichText::new(label).size(13.5).color(color))
-                        .fill(if selected { p.primary_bg } else { egui::Color32::TRANSPARENT })
+                        .fill(if selected {
+                            p.primary_bg
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
                         .corner_radius(crate::theme::RADIUS_BUTTON)
                         .min_size(Vec2::new(64.0, 28.0)),
                 )
@@ -84,7 +88,10 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             .selected_text(RichText::new(current).size(12.5))
             .width(ui.available_width().min(460.0))
             .show_ui(ui, |ui| {
-                if ui.selectable_label(selected_java.is_empty(), "（自动选择）").clicked() {
+                if ui
+                    .selectable_label(selected_java.is_empty(), "（自动选择）")
+                    .clicked()
+                {
                     selected_java.clear();
                 }
                 for j in &app.java_list {
@@ -114,21 +121,32 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     widgets::card_titled(ui, p, "启动参数", |ui| {
         let mut gc = app.settings.get_bool("LaunchArgumentEnableGC");
         if ui
-            .checkbox(&mut gc, RichText::new("启用 GC 优化参数").size(13.0).color(p.text))
+            .checkbox(
+                &mut gc,
+                RichText::new("启用 GC 优化参数").size(13.0).color(p.text),
+            )
             .changed()
         {
             app.settings.set("LaunchArgumentEnableGC", gc);
         }
 
         ui.add_space(8.0);
-        ui.label(RichText::new("自定义 JVM 参数").size(12.5).color(p.text_faint));
+        ui.label(
+            RichText::new("自定义 JVM 参数")
+                .size(12.5)
+                .color(p.text_faint),
+        );
         let mut jvm = app.settings.get_string("LaunchArgumentJvm");
         if widgets::text_input(ui, p, &mut jvm, "-XX:+UseZGC …", 460.0).changed() {
             app.settings.set("LaunchArgumentJvm", jvm);
         }
 
         ui.add_space(8.0);
-        ui.label(RichText::new("自定义游戏参数").size(12.5).color(p.text_faint));
+        ui.label(
+            RichText::new("自定义游戏参数")
+                .size(12.5)
+                .color(p.text_faint),
+        );
         let mut game = app.settings.get_string("LaunchArgumentGame");
         if widgets::text_input(ui, p, &mut game, "--fullscreen …", 460.0).changed() {
             app.settings.set("LaunchArgumentGame", game);
@@ -179,7 +197,11 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 ("mirror", "仅镜像"),
             ] {
                 if ui
-                    .radio_value(&mut source, value.to_string(), RichText::new(label).size(13.0))
+                    .radio_value(
+                        &mut source,
+                        value.to_string(),
+                        RichText::new(label).size(13.0),
+                    )
                     .changed()
                 {
                     app.settings.set("DownloadSource", source.clone());
@@ -202,7 +224,9 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("最大并发文件数").size(13.0).color(p.text_dim));
             if ui
-                .add(egui::Slider::new(&mut threads, 1..=128).clamping(egui::SliderClamping::Always))
+                .add(
+                    egui::Slider::new(&mut threads, 1..=128).clamping(egui::SliderClamping::Always),
+                )
                 .changed()
             {
                 app.settings.set("DownloadThread", threads);
@@ -213,7 +237,9 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("单文件分片数").size(13.0).color(p.text_dim));
             if ui
-                .add(egui::Slider::new(&mut per_file, 1..=16).clamping(egui::SliderClamping::Always))
+                .add(
+                    egui::Slider::new(&mut per_file, 1..=16).clamping(egui::SliderClamping::Always),
+                )
                 .changed()
             {
                 app.settings.set("DownloadThreadPerFile", per_file);
@@ -234,7 +260,10 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.add_space(8.0);
         let mut verify = app.settings.get_bool("DownloadCheckFile");
         if ui
-            .checkbox(&mut verify, RichText::new("下载后校验 SHA1").size(13.0).color(p.text))
+            .checkbox(
+                &mut verify,
+                RichText::new("下载后校验 SHA1").size(13.0).color(p.text),
+            )
             .changed()
         {
             app.settings.set("DownloadCheckFile", verify);
@@ -244,7 +273,9 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         if ui
             .checkbox(
                 &mut reuse,
-                RichText::new("复用本机已有的相同文件").size(13.0).color(p.text),
+                RichText::new("复用本机已有的相同文件")
+                    .size(13.0)
+                    .color(p.text),
             )
             .changed()
         {
@@ -261,7 +292,10 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     widgets::card_titled(ui, p, "外观", |ui| {
         let mut dark = app.dark;
         if ui
-            .checkbox(&mut dark, RichText::new("深色模式").size(13.0).color(p.text))
+            .checkbox(
+                &mut dark,
+                RichText::new("深色模式").size(13.0).color(p.text),
+            )
             .changed()
         {
             app.dark = dark;
@@ -279,8 +313,11 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
-    widgets::card_titled(ui, p, "关于字体", |ui| {
-        match crate::theme::load_cjk_font() {
+    widgets::card_titled(
+        ui,
+        p,
+        "关于字体",
+        |ui| match crate::theme::load_cjk_font() {
             Some((path, _)) => {
                 ui.label(
                     RichText::new(format!("中文字体：{path}"))
@@ -290,13 +327,15 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
             None => {
                 ui.label(
-                    RichText::new("未找到中文字体，界面可能显示方块。可设置 BCL_FONT 指向字体文件。")
-                        .size(12.0)
-                        .color(p.warning),
+                    RichText::new(
+                        "未找到中文字体，界面可能显示方块。可设置 BCL_FONT 指向字体文件。",
+                    )
+                    .size(12.0)
+                    .color(p.warning),
                 );
             }
-        }
-    });
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +375,10 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     widgets::card_titled(ui, p, "调试", |ui| {
         let mut debug = app.settings.get_bool("SystemDebugMode");
         if ui
-            .checkbox(&mut debug, RichText::new("调试模式").size(13.0).color(p.text))
+            .checkbox(
+                &mut debug,
+                RichText::new("调试模式").size(13.0).color(p.text),
+            )
             .changed()
         {
             app.settings.set("SystemDebugMode", debug);
@@ -361,10 +403,19 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.add_space(12.0);
 
     widgets::card_titled(ui, p, "环境", |ui| {
-        widgets::kv_row(ui, p, "系统", &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
+        widgets::kv_row(
+            ui,
+            p,
+            "系统",
+            &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        );
         widgets::kv_row(ui, p, "Minecraft 平台名", bcl_core::paths::os_name());
         widgets::kv_row(ui, p, "BCL 版本", bcl_core::VERSION);
-        widgets::kv_row(ui, p, "程序目录", &bcl_core::paths::PATHS.base.to_string_lossy());
+        widgets::kv_row(
+            ui,
+            p,
+            "程序目录",
+            &bcl_core::paths::PATHS.base.to_string_lossy(),
+        );
     });
 }
-

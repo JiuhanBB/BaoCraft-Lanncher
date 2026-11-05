@@ -39,9 +39,7 @@ impl Paths {
 
         // 开发时从 target/debug 或 target/release 运行，回退到项目根目录，
         // 免得把 .minecraft 建到 target 里
-        let in_target = base
-            .components()
-            .any(|c| c.as_os_str() == "target");
+        let in_target = base.components().any(|c| c.as_os_str() == "target");
         if in_target {
             if let Ok(cwd) = std::env::current_dir() {
                 base = cwd;
@@ -62,7 +60,13 @@ impl Paths {
 
         let logs = appdata.join("logs");
 
-        Paths { base, game, temp, appdata, logs }
+        Paths {
+            base,
+            game,
+            temp,
+            appdata,
+            logs,
+        }
     }
 
     /// 确保所有目录存在。
@@ -235,7 +239,10 @@ mod tests {
 
     #[test]
     fn slash_helpers() {
-        assert_eq!(remove_slash_suffix(Path::new("/a/b/")), PathBuf::from("/a/b"));
+        assert_eq!(
+            remove_slash_suffix(Path::new("/a/b/")),
+            PathBuf::from("/a/b")
+        );
         assert_eq!(sanitize_file_name("a/b:c"), "a_b_c");
         assert_eq!(sanitize_file_name("   "), "unnamed");
     }

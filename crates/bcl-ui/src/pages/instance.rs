@@ -111,7 +111,8 @@ fn instance_row(
         egui::Color32::TRANSPARENT
     };
     if bg != egui::Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, crate::theme::RADIUS_ITEM, bg);
+        ui.painter()
+            .rect_filled(rect, crate::theme::RADIUS_ITEM, bg);
     }
 
     let text_color = if selected { p.primary } else { p.text };
@@ -131,14 +132,25 @@ fn instance_row(
     ui.painter().text(
         egui::pos2(rect.left() + 10.0, rect.center().y + 9.0),
         egui::Align2::LEFT_CENTER,
-        format!("{} · {}", state_text(inst.state), util::format_bytes(inst.size)),
+        format!(
+            "{} · {}",
+            state_text(inst.state),
+            util::format_bytes(inst.size)
+        ),
         egui::FontId::proportional(11.0),
-        if selected { p.primary.gamma_multiply(0.8) } else { p.text_faint },
+        if selected {
+            p.primary.gamma_multiply(0.8)
+        } else {
+            p.text_faint
+        },
     );
 
     // 状态小圆点
-    ui.painter()
-        .circle_filled(egui::pos2(rect.right() - 12.0, rect.center().y), 3.5, state_color);
+    ui.painter().circle_filled(
+        egui::pos2(rect.right() - 12.0, rect.center().y),
+        3.5,
+        state_color,
+    );
 
     resp
 }
@@ -155,7 +167,12 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     widgets::card(ui, p, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new(inst.display_name()).size(19.0).strong().color(p.text));
+                ui.label(
+                    RichText::new(inst.display_name())
+                        .size(19.0)
+                        .strong()
+                        .color(p.text),
+                );
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {
                     widgets::chip(ui, p, inst.loader.name(), p.primary);
@@ -216,15 +233,16 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     // 标签切换
     ui.horizontal(|ui| {
-        for (tab, label) in [
-            (InstanceTab::Overview, "概览"),
-            (InstanceTab::Mods, "模组"),
-        ] {
+        for (tab, label) in [(InstanceTab::Overview, "概览"), (InstanceTab::Mods, "模组")] {
             let selected = app.instance_tab == tab;
             let color = if selected { p.primary } else { p.text_dim };
             let resp = ui.add(
                 egui::Button::new(RichText::new(label).size(13.5).color(color))
-                    .fill(if selected { p.primary_bg } else { egui::Color32::TRANSPARENT })
+                    .fill(if selected {
+                        p.primary_bg
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
                     .corner_radius(crate::theme::RADIUS_BUTTON)
                     .min_size(Vec2::new(64.0, 28.0)),
             );
@@ -245,12 +263,7 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     }
 }
 
-fn overview(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    p: Palette,
-    inst: &bcl_core::instance::Instance,
-) {
+fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
     widgets::card_titled(ui, p, "版本信息", |ui| {
         widgets::kv_row(ui, p, "ID", &inst.id);
         widgets::kv_row(ui, p, "游戏版本", &inst.mc_version);
@@ -291,7 +304,10 @@ fn overview(
                 .selected_text(RichText::new(current).size(12.5))
                 .width(320.0)
                 .show_ui(ui, |ui| {
-                    if ui.selectable_label(java.is_empty(), "（跟随全局）").clicked() {
+                    if ui
+                        .selectable_label(java.is_empty(), "（跟随全局）")
+                        .clicked()
+                    {
                         java.clear();
                     }
                     for j in &app.java_list {
@@ -321,12 +337,7 @@ fn overview(
     });
 }
 
-fn mods_tab(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    p: Palette,
-    inst: &bcl_core::instance::Instance,
-) {
+fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
     if !inst.modable() {
         widgets::card(ui, p, |ui| {
             widgets::empty_state(ui, p, "该版本不支持模组（原版 / OptiFine）");
@@ -436,7 +447,11 @@ fn mods_tab(
         if let Some(m) = app.mods.get(idx).cloned() {
             match bcl_core::mods::set_enabled(&m, enabled) {
                 Ok(_) => {
-                    app.hint(format!("{} 已{}", m.name, if enabled { "启用" } else { "禁用" }));
+                    app.hint(format!(
+                        "{} 已{}",
+                        m.name,
+                        if enabled { "启用" } else { "禁用" }
+                    ));
                     app.refresh_mods();
                 }
                 Err(e) => app.hint_error(format!("操作失败：{e}")),

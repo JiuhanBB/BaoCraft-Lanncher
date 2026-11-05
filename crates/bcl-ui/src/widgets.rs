@@ -57,7 +57,13 @@ pub fn section(ui: &mut egui::Ui, p: Palette, text: &str) {
 }
 
 /// 侧栏导航项。
-pub fn nav_item(ui: &mut egui::Ui, p: Palette, icon: Icon, label: &str, selected: bool) -> egui::Response {
+pub fn nav_item(
+    ui: &mut egui::Ui,
+    p: Palette,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
     let height = 40.0;
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
@@ -82,7 +88,8 @@ pub fn nav_item(ui: &mut egui::Ui, p: Palette, icon: Icon, label: &str, selected
             egui::pos2(rect.left(), rect.center().y - 9.0),
             Vec2::new(3.0, 18.0),
         );
-        ui.painter().rect_filled(bar, CornerRadius::same(2), p.primary);
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(2), p.primary);
     }
 
     let icon_rect = egui::Rect::from_center_size(
@@ -104,17 +111,31 @@ pub fn nav_item(ui: &mut egui::Ui, p: Palette, icon: Icon, label: &str, selected
 
 /// 主按钮（实心主色）。
 pub fn primary_button(ui: &mut egui::Ui, p: Palette, text: &str) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(text).size(14.0).color(Color32::WHITE).strong())
-        .fill(p.primary)
-        .corner_radius(theme::RADIUS_BUTTON)
-        .min_size(Vec2::new(0.0, 32.0));
+    let btn = egui::Button::new(
+        RichText::new(text)
+            .size(14.0)
+            .color(Color32::WHITE)
+            .strong(),
+    )
+    .fill(p.primary)
+    .corner_radius(theme::RADIUS_BUTTON)
+    .min_size(Vec2::new(0.0, 32.0));
     ui.add(btn)
 }
 
 /// 主按钮（禁用态）。
-pub fn primary_button_enabled(ui: &mut egui::Ui, p: Palette, text: &str, enabled: bool) -> egui::Response {
+pub fn primary_button_enabled(
+    ui: &mut egui::Ui,
+    p: Palette,
+    text: &str,
+    enabled: bool,
+) -> egui::Response {
     let fill = if enabled { p.primary } else { p.border };
-    let fg = if enabled { Color32::WHITE } else { p.text_faint };
+    let fg = if enabled {
+        Color32::WHITE
+    } else {
+        p.text_faint
+    };
     let btn = egui::Button::new(RichText::new(text).size(14.0).color(fg).strong())
         .fill(fill)
         .corner_radius(theme::RADIUS_BUTTON)
@@ -160,21 +181,18 @@ pub fn progress_bar(ui: &mut egui::Ui, p: Palette, value: f32, height: f32) {
 
 /// 小标签（胶囊）。
 pub fn chip(ui: &mut egui::Ui, _p: Palette, text: &str, color: Color32) {
-    let galley = ui.painter().layout_no_wrap(
-        text.to_string(),
-        egui::FontId::proportional(11.5),
-        color,
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_string(), egui::FontId::proportional(11.5), color);
     let pad = Vec2::new(7.0, 3.0);
     let size = galley.size() + pad * 2.0;
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same((size.y / 2.0) as u8), color.gamma_multiply(0.12));
-    ui.painter().galley(
-        rect.min + pad,
-        galley,
-        color,
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same((size.y / 2.0) as u8),
+        color.gamma_multiply(0.12),
     );
+    ui.painter().galley(rect.min + pad, galley, color);
 }
 
 /// 一行"标签 : 值"。
@@ -202,7 +220,13 @@ pub fn separator(ui: &mut egui::Ui, p: Palette) {
 }
 
 /// 文本输入框（带占位符）。
-pub fn text_input(ui: &mut egui::Ui, p: Palette, value: &mut String, hint: &str, width: f32) -> egui::Response {
+pub fn text_input(
+    ui: &mut egui::Ui,
+    p: Palette,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
     let edit = egui::TextEdit::singleline(value)
         .hint_text(RichText::new(hint).color(p.text_faint))
         .desired_width(width)
@@ -237,12 +261,7 @@ pub fn log_view(ui: &mut egui::Ui, p: Palette, lines: &[String], max_height: f32
                 ui.label(RichText::new("（暂无输出）").size(12.0).color(p.text_faint));
             }
             for line in lines {
-                ui.label(
-                    RichText::new(line)
-                        .monospace()
-                        .size(11.5)
-                        .color(p.text_dim),
-                );
+                ui.label(RichText::new(line).monospace().size(11.5).color(p.text_dim));
             }
         });
 }

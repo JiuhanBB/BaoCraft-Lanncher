@@ -48,11 +48,15 @@ impl CrashKind {
 
     pub fn advice(self) -> &'static str {
         match self {
-            CrashKind::JavaVersion => "换用与游戏版本匹配的 Java（1.20.1 用 Java 17，1.21 用 Java 21）。",
+            CrashKind::JavaVersion => {
+                "换用与游戏版本匹配的 Java（1.20.1 用 Java 17，1.21 用 Java 21）。"
+            }
             CrashKind::OutOfMemory => "调大内存分配，或减少同时加载的模组。",
             CrashKind::MissingDependency => "安装日志里提示缺失的前置模组。",
             CrashKind::ModConflict => "逐个禁用可疑模组定位冲突项。",
-            CrashKind::Graphics => "更新显卡驱动；必要时加 -Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true。",
+            CrashKind::Graphics => {
+                "更新显卡驱动；必要时加 -Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true。"
+            }
             CrashKind::Mixin => "某个模组与当前加载器版本不兼容，检查其 Mixin 目标类是否存在。",
             CrashKind::ResourcePack => "移除最近添加的资源包或数据包。",
             CrashKind::CorruptedWorld => "备份后尝试修复存档，或新建世界。",
@@ -124,7 +128,11 @@ impl CrashReport {
             }
         }
         if !self.mods.is_empty() {
-            out.push_str(&format!("\n已加载模组（{} 个）：{}\n", self.mods.len(), self.mods.join(", ")));
+            out.push_str(&format!(
+                "\n已加载模组（{} 个）：{}\n",
+                self.mods.len(),
+                self.mods.join(", ")
+            ));
         }
         out
     }
@@ -294,7 +302,11 @@ pub fn analyze(text: &str) -> CrashReport {
         }
         if !evidence.is_empty() {
             let mods = related_mods(&evidence, &report.mods);
-            report.findings.push(Finding { kind: rule.kind, evidence, mods });
+            report.findings.push(Finding {
+                kind: rule.kind,
+                evidence,
+                mods,
+            });
         }
     }
 

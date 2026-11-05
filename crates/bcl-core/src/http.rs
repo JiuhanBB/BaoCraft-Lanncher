@@ -50,7 +50,10 @@ pub struct Sources {
 
 impl Default for Sources {
     fn default() -> Self {
-        Sources { preference: SourcePreference::Auto, mirror: MIRROR_BMCLAPI.to_string() }
+        Sources {
+            preference: SourcePreference::Auto,
+            mirror: MIRROR_BMCLAPI.to_string(),
+        }
     }
 }
 
@@ -106,7 +109,10 @@ impl Sources {
         let official = official_url.map(|u| u.to_string()).unwrap_or_else(|| {
             format!("https://launchermeta.mojang.com/v1/packages/{id}/{id}.json")
         });
-        self.order(vec![official], vec![format!("{}/version/{id}/json", self.mirror)])
+        self.order(
+            vec![official],
+            vec![format!("{}/version/{id}/json", self.mirror)],
+        )
     }
 
     /// 客户端 jar。
@@ -173,12 +179,16 @@ impl HttpClient {
             .tcp_nodelay(true);
 
         if let Some(proxy) = proxy.filter(|p| !p.trim().is_empty()) {
-            builder = builder
-                .proxy(reqwest::Proxy::all(proxy.trim()).with_context(|| "代理地址无效")?);
+            builder =
+                builder.proxy(reqwest::Proxy::all(proxy.trim()).with_context(|| "代理地址无效")?);
         }
 
         let client = builder.build().context("创建 HTTP 客户端失败")?;
-        Ok(HttpClient { client, sources, retry: retry.max(1) })
+        Ok(HttpClient {
+            client,
+            sources,
+            retry: retry.max(1),
+        })
     }
 
     pub fn from_settings(settings: &crate::config::Settings) -> Result<HttpClient> {
@@ -243,7 +253,10 @@ impl HttpClient {
     ) -> Result<T> {
         let text = self.get_text(urls, cancel).await?;
         serde_json::from_str(&text).with_context(|| {
-            format!("JSON 解析失败（前 200 字符）：{}", util::truncate(&text, 200))
+            format!(
+                "JSON 解析失败（前 200 字符）：{}",
+                util::truncate(&text, 200)
+            )
         })
     }
 
@@ -308,7 +321,10 @@ mod tests {
 
     #[test]
     fn auto_order_interleaves() {
-        let s = Sources { preference: SourcePreference::Auto, mirror: MIRROR_BMCLAPI.into() };
+        let s = Sources {
+            preference: SourcePreference::Auto,
+            mirror: MIRROR_BMCLAPI.into(),
+        };
         let urls = s.version_json("1.20.1", Some("https://official/x.json"));
         assert_eq!(urls[0], "https://official/x.json");
         assert!(urls[1].contains("bmclapi"));
@@ -316,14 +332,20 @@ mod tests {
 
     #[test]
     fn official_only_has_one_url() {
-        let s = Sources { preference: SourcePreference::Official, mirror: MIRROR_BMCLAPI.into() };
+        let s = Sources {
+            preference: SourcePreference::Official,
+            mirror: MIRROR_BMCLAPI.into(),
+        };
         let urls = s.version_json("1.20.1", Some("https://official/x.json"));
         assert_eq!(urls.len(), 1);
     }
 
     #[test]
     fn mirror_only_has_one_url() {
-        let s = Sources { preference: SourcePreference::Mirror, mirror: MIRROR_BMCLAPI.into() };
+        let s = Sources {
+            preference: SourcePreference::Mirror,
+            mirror: MIRROR_BMCLAPI.into(),
+        };
         let urls = s.client_jar("1.20.1", "https://official/client.jar");
         assert_eq!(urls.len(), 1);
         assert!(urls[0].starts_with("https://bmclapi"));

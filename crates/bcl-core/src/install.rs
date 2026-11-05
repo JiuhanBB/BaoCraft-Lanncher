@@ -8,9 +8,9 @@
 //! 4. 资源文件（`assets/objects/` + 索引）。
 
 use crate::download::{DownloadOptions, Downloader, FileTask};
-use crate::loader::CancelToken;
 use crate::http::HttpClient;
 use crate::instance::Instance;
+use crate::loader::CancelToken;
 use crate::loader::Task;
 use crate::meta::{self, AssetIndex, VersionEntry, VersionJson, VersionManifest};
 use crate::paths::PATHS;
@@ -67,7 +67,10 @@ impl Installer {
         entry: &VersionEntry,
         cancel: &CancelToken,
     ) -> Result<VersionJson> {
-        let urls = self.client.sources.version_json(&entry.id, Some(&entry.url));
+        let urls = self
+            .client
+            .sources
+            .version_json(&entry.id, Some(&entry.url));
         let text = self
             .client
             .race_text(&urls, std::time::Duration::from_millis(600), cancel)
@@ -144,7 +147,10 @@ impl Installer {
         let json = instance.resolve_json()?;
         let entry = VersionEntry {
             id: instance.id.clone(),
-            version_type: json.version_type.clone().unwrap_or_else(|| "release".into()),
+            version_type: json
+                .version_type
+                .clone()
+                .unwrap_or_else(|| "release".into()),
             url: String::new(),
             sha1: String::new(),
             release_time: String::new(),
@@ -191,12 +197,9 @@ impl Installer {
                         .version_dir(&entry.id)
                         .join(format!("{}.jar", entry.id));
                     files.push(
-                        FileTask::new(
-                            path,
-                            self.client.sources.client_jar(&entry.id, &client.url),
-                        )
-                        .with_size(client.size)
-                        .with_sha1(client.sha1.clone()),
+                        FileTask::new(path, self.client.sources.client_jar(&entry.id, &client.url))
+                            .with_size(client.size)
+                            .with_sha1(client.sha1.clone()),
                     );
                 }
             }
@@ -210,7 +213,9 @@ impl Installer {
             if let Some(art) = lib.artifact() {
                 let local = PATHS.libraries().join(&art.path);
                 let urls = if art.url.is_empty() {
-                    self.client.sources.library(&art.path, &default_library_url(&art.path))
+                    self.client
+                        .sources
+                        .library(&art.path, &default_library_url(&art.path))
                 } else {
                     vec![art.url.clone()]
                 };
@@ -260,7 +265,10 @@ impl Installer {
             } else {
                 let text = self
                     .client
-                    .get_text(&self.client.sources.asset_index(&index.id, &index.url), cancel)
+                    .get_text(
+                        &self.client.sources.asset_index(&index.id, &index.url),
+                        cancel,
+                    )
                     .await?;
                 util::write_atomic(&index_path, text.as_bytes())?;
                 parse_asset_objects(&text)?
@@ -309,7 +317,9 @@ pub fn extract_natives(json: &VersionJson, dest: &Path) -> Result<()> {
         if !lib.allowed() {
             continue;
         }
-        let Some(natives) = lib.natives_artifact() else { continue };
+        let Some(natives) = lib.natives_artifact() else {
+            continue;
+        };
         let jar = PATHS.libraries().join(&natives.path);
         if !jar.is_file() {
             log::warn!("natives 包缺失，跳过：{}", jar.display());
@@ -367,7 +377,10 @@ pub fn extract_natives(json: &VersionJson, dest: &Path) -> Result<()> {
 
 /// 资源索引路径辅助。
 pub fn asset_index_path(index: &AssetIndex) -> PathBuf {
-    PATHS.assets().join("indexes").join(format!("{}.json", index.id))
+    PATHS
+        .assets()
+        .join("indexes")
+        .join(format!("{}.json", index.id))
 }
 
 /// 统计某个版本还需要下载多少字节（用于 UI 预估）。
@@ -409,11 +422,16 @@ mod tests {
 
     #[test]
     fn estimates_size_from_downloads() {
-        let mut json = VersionJson::default();
-        json.downloads = Some(meta::Downloads {
-            client: Some(meta::DownloadArtifact { size: 1000, ..Default::default() }),
-            server: None,
-        });
+        let json = VersionJson {
+            downloads: Some(meta::Downloads {
+                client: Some(meta::DownloadArtifact {
+                    size: 1000,
+                    ..Default::default()
+                }),
+                server: None,
+            }),
+            ..Default::default()
+        };
         assert_eq!(estimate_install_size(&json), 1000);
     }
 }

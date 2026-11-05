@@ -60,7 +60,13 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("WindowHeight", json!(620), User, false, "窗口高度"),
         def!("UiDarkMode", json!(false), Normal, false, "深色模式"),
         def!("UiThemeColor", json!("blue"), Normal, false, "主题色"),
-        def!("UiLauncherLogo", json!(true), Normal, false, "启动时显示 Logo"),
+        def!(
+            "UiLauncherLogo",
+            json!(true),
+            Normal,
+            false,
+            "启动时显示 Logo"
+        ),
         def!("UiMusic", json!(true), Normal, false, "背景音乐"),
         def!("UiAnimation", json!(true), Normal, false, "界面动画"),
         def!("UiBlur", json!(true), Normal, false, "背景模糊"),
@@ -69,23 +75,113 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("UiLastPage", json!("Launch"), User, false, "上次停留的页面"),
         def!("UiWindowMaximized", json!(false), User, false, "窗口最大化"),
         // ---- 启动 ----
-        def!("LaunchArgumentRam", json!(true), Normal, false, "自动分配内存"),
+        def!(
+            "LaunchArgumentRam",
+            json!(true),
+            Normal,
+            false,
+            "自动分配内存"
+        ),
         def!("VersionRam", json!(4096), Instance, false, "内存分配（MB）"),
-        def!("LaunchArgumentJava", json!(""), Normal, false, "全局 Java 路径"),
-        def!("LaunchArgumentJavaSelect", json!(""), Instance, false, "实例指定的 Java"),
-        def!("LaunchArgumentWindowType", json!(0), Normal, false, "窗口模式"),
-        def!("LaunchArgumentWindowWidth", json!(854), Normal, false, "窗口宽度（游戏）"),
-        def!("LaunchArgumentWindowHeight", json!(480), Normal, false, "窗口高度（游戏）"),
+        def!(
+            "LaunchArgumentJava",
+            json!(""),
+            Normal,
+            false,
+            "全局 Java 路径"
+        ),
+        def!(
+            "LaunchArgumentJavaSelect",
+            json!(""),
+            Instance,
+            false,
+            "实例指定的 Java"
+        ),
+        def!(
+            "LaunchArgumentWindowType",
+            json!(0),
+            Normal,
+            false,
+            "窗口模式"
+        ),
+        def!(
+            "LaunchArgumentWindowWidth",
+            json!(854),
+            Normal,
+            false,
+            "窗口宽度（游戏）"
+        ),
+        def!(
+            "LaunchArgumentWindowHeight",
+            json!(480),
+            Normal,
+            false,
+            "窗口高度（游戏）"
+        ),
         def!("LaunchArgumentTitle", json!(""), Normal, false, "窗口标题"),
-        def!("LaunchArgumentAdvanced", json!(false), Normal, false, "高级启动参数"),
-        def!("LaunchArgumentJvm", json!(""), Normal, false, "自定义 JVM 参数"),
-        def!("LaunchArgumentGame", json!(""), Normal, false, "自定义游戏参数"),
-        def!("LaunchArgumentEnableGC", json!(true), Normal, false, "启用 GC 参数"),
-        def!("LaunchArgumentRunCommand", json!(""), Normal, false, "启动前命令"),
-        def!("LaunchArgumentRunCommandAfter", json!(""), Normal, false, "启动后命令"),
-        def!("LaunchAdvanceJvm", json!(""), Normal, false, "JVM 参数（原样）"),
-        def!("LaunchAdvanceGame", json!(""), Normal, false, "游戏参数（原样）"),
-        def!("LaunchAutoClose", json!(false), Normal, false, "游戏启动后关闭启动器"),
+        def!(
+            "LaunchArgumentAdvanced",
+            json!(false),
+            Normal,
+            false,
+            "高级启动参数"
+        ),
+        def!(
+            "LaunchArgumentJvm",
+            json!(""),
+            Normal,
+            false,
+            "自定义 JVM 参数"
+        ),
+        def!(
+            "LaunchArgumentGame",
+            json!(""),
+            Normal,
+            false,
+            "自定义游戏参数"
+        ),
+        def!(
+            "LaunchArgumentEnableGC",
+            json!(true),
+            Normal,
+            false,
+            "启用 GC 参数"
+        ),
+        def!(
+            "LaunchArgumentRunCommand",
+            json!(""),
+            Normal,
+            false,
+            "启动前命令"
+        ),
+        def!(
+            "LaunchArgumentRunCommandAfter",
+            json!(""),
+            Normal,
+            false,
+            "启动后命令"
+        ),
+        def!(
+            "LaunchAdvanceJvm",
+            json!(""),
+            Normal,
+            false,
+            "JVM 参数（原样）"
+        ),
+        def!(
+            "LaunchAdvanceGame",
+            json!(""),
+            Normal,
+            false,
+            "游戏参数（原样）"
+        ),
+        def!(
+            "LaunchAutoClose",
+            json!(false),
+            Normal,
+            false,
+            "游戏启动后关闭启动器"
+        ),
         def!("LaunchRamOptimize", json!(0), Instance, false, "内存优化"),
         def!("LaunchSkinType", json!(0), Normal, false, "皮肤类型"),
         def!("LaunchSkinName", json!(""), Normal, false, "皮肤名称"),
@@ -104,14 +200,56 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("LoginAuthServer", json!(""), User, true, "Authlib 服务器"),
         // ---- 下载 ----
         def!("DownloadThread", json!(64), Normal, false, "最大下载线程"),
-        def!("DownloadThreadPerFile", json!(8), Normal, false, "单文件并发线程"),
-        def!("DownloadSource", json!("auto"), Normal, false, "下载源（auto/official/mirror）"),
-        def!("DownloadSourceMirror", json!("bmclapi"), Normal, false, "镜像源"),
-        def!("DownloadCheckFile", json!(true), Normal, false, "校验文件完整性"),
-        def!("DownloadReuseFiles", json!(true), Normal, false, "复用已有文件"),
-        def!("DownloadSpeedLimit", json!(0), Normal, false, "限速（KB/s，0 为不限）"),
+        def!(
+            "DownloadThreadPerFile",
+            json!(8),
+            Normal,
+            false,
+            "单文件并发线程"
+        ),
+        def!(
+            "DownloadSource",
+            json!("auto"),
+            Normal,
+            false,
+            "下载源（auto/official/mirror）"
+        ),
+        def!(
+            "DownloadSourceMirror",
+            json!("bmclapi"),
+            Normal,
+            false,
+            "镜像源"
+        ),
+        def!(
+            "DownloadCheckFile",
+            json!(true),
+            Normal,
+            false,
+            "校验文件完整性"
+        ),
+        def!(
+            "DownloadReuseFiles",
+            json!(true),
+            Normal,
+            false,
+            "复用已有文件"
+        ),
+        def!(
+            "DownloadSpeedLimit",
+            json!(0),
+            Normal,
+            false,
+            "限速（KB/s，0 为不限）"
+        ),
         def!("DownloadRetry", json!(3), Normal, false, "失败重试次数"),
-        def!("DownloadTimeout", json!(15), Normal, false, "连接超时（秒）"),
+        def!(
+            "DownloadTimeout",
+            json!(15),
+            Normal,
+            false,
+            "连接超时（秒）"
+        ),
         // ---- 实例 ----
         def!("VersionSelect", json!(""), User, false, "当前选中的版本"),
         def!("VersionFavorites", json!([]), User, false, "收藏的版本"),
@@ -119,23 +257,58 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("VersionFilter", json!("all"), Normal, false, "版本筛选"),
         // ---- 系统 ----
         def!("SystemDebugMode", json!(false), Normal, false, "调试模式"),
-        def!("SystemDebugDelay", json!(false), Normal, false, "模拟加载延迟"),
+        def!(
+            "SystemDebugDelay",
+            json!(false),
+            Normal,
+            false,
+            "模拟加载延迟"
+        ),
         def!("SystemTelemetry", json!(false), Normal, false, "匿名统计"),
         def!("SystemUpdateCheck", json!(true), Normal, false, "检查更新"),
-        def!("SystemJavaAutoSearch", json!(true), Normal, false, "自动搜索 Java"),
-        def!("SystemJavaList", json!([]), User, false, "已发现的 Java 列表"),
-        def!("SystemJavaRemoved", json!([]), User, false, "已移除的 Java 列表"),
+        def!(
+            "SystemJavaAutoSearch",
+            json!(true),
+            Normal,
+            false,
+            "自动搜索 Java"
+        ),
+        def!(
+            "SystemJavaList",
+            json!([]),
+            User,
+            false,
+            "已发现的 Java 列表"
+        ),
+        def!(
+            "SystemJavaRemoved",
+            json!([]),
+            User,
+            false,
+            "已移除的 Java 列表"
+        ),
         def!("SystemCount", json!(0), User, false, "启动次数"),
-        def!("SystemLastVersion", json!(""), User, false, "上次运行的版本"),
-        def!("SystemCloseToTray", json!(false), Normal, false, "关闭到托盘"),
+        def!(
+            "SystemLastVersion",
+            json!(""),
+            User,
+            false,
+            "上次运行的版本"
+        ),
+        def!(
+            "SystemCloseToTray",
+            json!(false),
+            Normal,
+            false,
+            "关闭到托盘"
+        ),
         def!("SystemProxy", json!(""), Normal, false, "代理地址"),
     ]
 });
 
 fn def_map() -> &'static HashMap<&'static str, usize> {
-    static MAP: Lazy<HashMap<&'static str, usize>> = Lazy::new(|| {
-        DEFS.iter().enumerate().map(|(i, d)| (d.key, i)).collect()
-    });
+    static MAP: Lazy<HashMap<&'static str, usize>> =
+        Lazy::new(|| DEFS.iter().enumerate().map(|(i, d)| (d.key, i)).collect());
     &MAP
 }
 
@@ -174,7 +347,10 @@ impl Settings {
             }
         }
 
-        Ok(Settings { values: RwLock::new(map), path })
+        Ok(Settings {
+            values: RwLock::new(map),
+            path,
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -197,7 +373,10 @@ impl Settings {
 
     fn get_raw(&self, key: &str) -> Value {
         let values = self.values.read().unwrap();
-        values.get(key).cloned().unwrap_or_else(|| default_value(key))
+        values
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default_value(key))
     }
 
     pub fn get(&self, key: &str) -> Value {
@@ -300,7 +479,10 @@ impl InstanceSettings {
     pub fn get_i64(&self, key: &str, fallback: i64) -> i64 {
         self.values
             .get(key)
-            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            })
             .unwrap_or(fallback)
     }
 
@@ -315,7 +497,10 @@ impl InstanceSettings {
     }
 
     pub fn get_bool(&self, key: &str, fallback: bool) -> bool {
-        self.values.get(key).and_then(|v| v.as_bool()).unwrap_or(fallback)
+        self.values
+            .get(key)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(fallback)
     }
 
     pub fn set(&mut self, key: &str, value: impl Into<Value>) {
@@ -341,7 +526,7 @@ mod tests {
         let s = Settings::load(&dir).unwrap();
         s.set("WindowWidth", json!(1234));
         assert_eq!(s.get_i64("WindowWidth"), 1234);
-        assert!(s.get_bool("UiDarkMode") == false);
+        assert!(!s.get_bool("UiDarkMode"));
         s.set("UiDarkMode", json!(true));
         assert!(s.get_bool("UiDarkMode"));
         s.reset("WindowWidth");

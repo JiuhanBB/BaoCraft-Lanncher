@@ -169,7 +169,11 @@ pub fn build_plan(
             .unwrap_or_else(|| "release".to_string()),
         game_directory: instance.dir.to_string_lossy().to_string(),
         assets_root: PATHS.assets().to_string_lossy().to_string(),
-        game_assets: PATHS.assets().join("virtual/legacy").to_string_lossy().to_string(),
+        game_assets: PATHS
+            .assets()
+            .join("virtual/legacy")
+            .to_string_lossy()
+            .to_string(),
         assets_index_name: assets_index,
         natives_directory: natives_dir.to_string_lossy().to_string(),
         library_directory: PATHS.libraries().to_string_lossy().to_string(),
@@ -208,7 +212,10 @@ pub fn build_plan(
         );
     }
 
-    args.push(format!("-Djava.library.path={}", natives_dir.to_string_lossy()));
+    args.push(format!(
+        "-Djava.library.path={}",
+        natives_dir.to_string_lossy()
+    ));
     args.push(format!("-Dminecraft.launcher.brand={}", crate::APP_NAME));
     args.push(format!("-Dminecraft.launcher.version={}", crate::VERSION));
     // 修复部分系统上中文路径 / 编码问题
@@ -465,7 +472,6 @@ mod tests {
     use super::*;
     use crate::instance::{Instance, LoaderKind};
 
-
     #[test]
     fn substitution_replaces_known_variables() {
         let s = Substitution {
@@ -508,12 +514,21 @@ mod tests {
 
     #[test]
     fn plan_requires_main_class() {
-        let json = VersionJson { main_class: None, ..Default::default() };
+        let json = VersionJson {
+            main_class: None,
+            ..Default::default()
+        };
         let instance = Instance::new("x", Path::new("/tmp/nonexistent-bcl"));
         let mut i = instance;
         i.loader = LoaderKind::Vanilla;
         let auth = crate::auth::offline("Steve");
-        let err = build_plan(&i, &json, Path::new("/usr/bin/java"), &auth, &LaunchParams::default());
+        let err = build_plan(
+            &i,
+            &json,
+            Path::new("/usr/bin/java"),
+            &auth,
+            &LaunchParams::default(),
+        );
         assert!(err.is_err());
     }
 }
