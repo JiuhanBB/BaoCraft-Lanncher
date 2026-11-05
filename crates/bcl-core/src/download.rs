@@ -1,0 +1,714 @@
+//! 并发下载引擎 —— 对应 PCL 的 `NetFile` / `NetThread` / `NetManagerClass` / `LoaderDownload`。
+//!
+//! PCL 的下载器是它最复杂的一块：多文件并发、单文件分片、断点续传、
+//! 多源回退、已存在文件复用、动态加减线程。这里把这套能力重写一遍：
+//!
+//! * **多文件并发**：`Semaphore` 控制同时在下的文件数；
+//! * **单文件分片**：大于阈值的文件按 `Range` 切成 N 段并行拉取；
+//! * **断点续传**：分片进度记录在 `<文件>.bclpart.json` 里，中断后接着下；
+//! * **多源回退**：一个源失败自动换下一个；
+//! * **复用已有文件**：从其它 `.minecraft` 目录按相对路径 + SHA1 找同款文件直接复制；
+//! * **完整性校验**：下载完统一校验 SHA1。
+
+use crate::loader::CancelToken;
+use crate::http::HttpClient;
+use crate::loader::Task;
+use crate::util;
+use anyhow::{Context, Result};
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::Semaphore;
+
+/// 一个待下载文件。
+#[derive(Debug, Clone)]
+pub struct FileTask {
+    /// 目标路径（绝对路径）。
+    pub local: PathBuf,
+    /// 候选下载地址，按优先级排列。
+    pub urls: Vec<String>,
+    /// 期望大小，未知为 `None`。
+    pub size: Option<u64>,
+    /// 期望 SHA1，空串表示不校验。
+    pub sha1: String,
+}
+
+impl FileTask {
+    pub fn new(local: impl Into<PathBuf>, urls: Vec<String>) -> Self {
+        FileTask { local: local.into(), urls, size: None, sha1: String::new() }
+    }
+
+    pub fn with_size(mut self, size: u64) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    pub fn with_sha1(mut self, sha1: impl Into<String>) -> Self {
+        self.sha1 = sha1.into();
+        self
+    }
+}
+
+/// 下载行为配置。
+#[derive(Debug, Clone)]
+pub struct DownloadOptions {
+    /// 同时下载的文件数。
+    pub concurrency: usize,
+    /// 单文件分片数。
+    pub threads_per_file: usize,
+    /// 超过这个大小才分片。
+    pub chunk_threshold: u64,
+    /// 单文件失败重试次数。
+    pub retry: usize,
+    /// 是否尝试从其它目录复用已有文件。
+    pub reuse_existing: bool,
+    /// 下载完成后是否校验 SHA1。
+    pub verify: bool,
+    /// 用于复用的其它游戏根目录。
+    pub reuse_roots: Vec<PathBuf>,
+    /// 本游戏根目录（用于计算相对路径）。
+    pub game_root: PathBuf,
+}
+
+impl Default for DownloadOptions {
+    fn default() -> Self {
+        DownloadOptions {
+            concurrency: 8,
+            threads_per_file: 4,
+            chunk_threshold: 1024 * 1024,
+            retry: 3,
+            reuse_existing: true,
+            verify: true,
+            reuse_roots: Vec::new(),
+            game_root: PathBuf::new(),
+        }
+    }
+}
+
+impl DownloadOptions {
+    pub fn from_settings(settings: &crate::config::Settings) -> Self {
+        DownloadOptions {
+            concurrency: settings.get_i64("DownloadThread").clamp(1, 256) as usize,
+            threads_per_file: settings.get_i64("DownloadThreadPerFile").clamp(1, 32) as usize,
+            chunk_threshold: 1024 * 1024,
+            retry: settings.get_i64("DownloadRetry").clamp(1, 10) as usize,
+            reuse_existing: settings.get_bool("DownloadReuseFiles"),
+            verify: settings.get_bool("DownloadCheckFile"),
+            reuse_roots: Vec::new(),
+            game_root: PathBuf::new(),
+        }
+    }
+}
+
+/// 下载结果统计。
+#[derive(Debug, Default, Clone)]
+pub struct DownloadStats {
+    /// 实际从网络下载的文件数。
+    pub downloaded: usize,
+    /// 复用/已存在而跳过的文件数。
+    pub skipped: usize,
+    /// 总字节数。
+    pub bytes: u64,
+    /// 耗时。
+    pub elapsed: std::time::Duration,
+}
+
+impl DownloadStats {
+    pub fn speed(&self) -> f64 {
+        let secs = self.elapsed.as_secs_f64();
+        if secs > 0.0 {
+            self.bytes as f64 / secs
+        } else {
+            0.0
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 断点续传元数据
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PartMeta {
+    size: u64,
+    sha1: String,
+    /// 已完成的分片下标。
+    done: Vec<usize>,
+}
+
+fn part_path(local: &Path) -> PathBuf {
+    let mut s = local.as_os_str().to_os_string();
+    s.push(".bclpart");
+    PathBuf::from(s)
+}
+
+fn part_meta_path(local: &Path) -> PathBuf {
+    let mut s = local.as_os_str().to_os_string();
+    s.push(".bclpart.json");
+    PathBuf::from(s)
+}
+
+// ---------------------------------------------------------------------------
+// 定位写入
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+fn write_at(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn write_at(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    let mut written = 0usize;
+    while written < buf.len() {
+        let n = file.seek_write(&buf[written..], offset + written as u64)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "写入返回 0 字节",
+            ));
+        }
+        written += n;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_at(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = file;
+    f.seek(SeekFrom::Start(offset))?;
+    f.write_all(buf)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Downloaded,
+    Skipped,
+}
+
+// ---------------------------------------------------------------------------
+// 下载器
+// ---------------------------------------------------------------------------
+
+pub struct Downloader {
+    pub client: HttpClient,
+    pub options: DownloadOptions,
+}
+
+impl Downloader {
+    pub fn new(client: HttpClient, options: DownloadOptions) -> Self {
+        Downloader { client, options }
+    }
+
+    /// 批量下载。`task` 用于上报进度与状态文本。
+    pub async fn run(
+        &self,
+        files: Vec<FileTask>,
+        task: &Task,
+        cancel: &CancelToken,
+    ) -> Result<DownloadStats> {
+        let started = std::time::Instant::now();
+
+        // 去重（同一目标路径只下一次）
+        let mut seen = std::collections::HashSet::new();
+        let files: Vec<FileTask> = files
+            .into_iter()
+            .filter(|f| seen.insert(f.local.clone()))
+            .collect();
+
+        let total_bytes: u64 = files.iter().filter_map(|f| f.size).sum();
+        let downloaded_bytes = Arc::new(AtomicU64::new(0));
+        let done_files = Arc::new(AtomicU64::new(0));
+        let skipped = Arc::new(AtomicU64::new(0));
+        let file_count = files.len();
+
+        task.set_message(format!("共 {file_count} 个文件"));
+
+        let semaphore = Arc::new(Semaphore::new(self.options.concurrency.max(1)));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for file in files {
+            cancel.check()?;
+            let permit = semaphore.clone().acquire_owned().await?;
+            let this = self.clone_for_chunk();
+            let task_inner = task.clone();
+            let cancel_inner = cancel.clone();
+            let counter = downloaded_bytes.clone();
+            let done_files = done_files.clone();
+            let skipped_counter = skipped.clone();
+            let reuse = self.reuse_candidates(&file);
+            let verify = self.options.verify;
+            let retry = self.options.retry;
+            let threads = self.options.threads_per_file.max(1);
+            let threshold = self.options.chunk_threshold;
+
+            join_set.spawn(async move {
+                let _permit = permit;
+                let result = download_one(
+                    &this, &file, reuse, verify, retry, threads, threshold, &task_inner,
+                    &cancel_inner, &counter,
+                )
+                .await;
+                if matches!(result, Ok(Outcome::Skipped)) {
+                    skipped_counter.fetch_add(1, Ordering::Relaxed);
+                }
+                let done = done_files.fetch_add(1, Ordering::Relaxed) + 1;
+                task_inner.set_message(format!("已完成 {done}/{file_count}"));
+                if total_bytes > 0 {
+                    task_inner.set_progress(
+                        counter.load(Ordering::Relaxed) as f64 / total_bytes as f64,
+                    );
+                } else {
+                    task_inner.set_progress(done as f64 / file_count.max(1) as f64);
+                }
+                result
+            });
+        }
+
+        // 收集结果
+        let mut first_err: Option<anyhow::Error> = None;
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(anyhow::Error::new(e).context("下载任务崩溃"));
+                    }
+                }
+            }
+        }
+
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        cancel.check()?;
+
+        let bytes = downloaded_bytes.load(Ordering::Relaxed);
+        Ok(DownloadStats {
+            downloaded: file_count - skipped.load(Ordering::Relaxed) as usize,
+            skipped: skipped.load(Ordering::Relaxed) as usize,
+            bytes,
+            elapsed: started.elapsed(),
+        })
+    }
+
+    /// 按相对路径在其它游戏目录里找同款文件。
+    fn reuse_candidates(&self, file: &FileTask) -> Vec<PathBuf> {
+        if !self.options.reuse_existing || file.sha1.is_empty() {
+            return Vec::new();
+        }
+        if self.options.game_root.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        let Ok(rel) = file.local.strip_prefix(&self.options.game_root) else {
+            return Vec::new();
+        };
+        self.options
+            .reuse_roots
+            .iter()
+            .map(|root| root.join(rel))
+            .filter(|p| p.is_file())
+            .collect()
+    }
+
+    fn clone_for_chunk(&self) -> ChunkFetcher {
+        ChunkFetcher { client: self.client.clone() }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 单文件下载
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+async fn download_one(
+    fetcher: &ChunkFetcher,
+    file: &FileTask,
+    reuse: Vec<PathBuf>,
+    verify: bool,
+    retry: usize,
+    threads: usize,
+    threshold: u64,
+    task: &Task,
+    cancel: &CancelToken,
+    counter: &Arc<AtomicU64>,
+) -> Result<Outcome> {
+    cancel.check()?;
+
+    // 1. 目标已存在且校验通过 → 跳过
+    if file.local.exists() {
+        if file.sha1.is_empty() || !verify || util::verify_sha1(&file.local, &file.sha1) {
+            counter.fetch_add(file.size.unwrap_or(0), Ordering::Relaxed);
+            return Ok(Outcome::Skipped);
+        }
+    }
+
+    // 2. 从其它游戏目录复用
+    if !file.sha1.is_empty() {
+        for source in &reuse {
+            if util::verify_sha1(source, &file.sha1) {
+                if let Some(parent) = file.local.parent() {
+                    util::create_dir_all(parent)?;
+                }
+                if std::fs::copy(source, &file.local).is_ok() {
+                    log::debug!("复用已有文件：{} → {}", source.display(), file.local.display());
+                    counter.fetch_add(file.size.unwrap_or(0), Ordering::Relaxed);
+                    return Ok(Outcome::Skipped);
+                }
+            }
+        }
+    }
+
+    if let Some(parent) = file.local.parent() {
+        util::create_dir_all(parent)?;
+    }
+
+    // 3. 决定分片数
+    let size = match file.size {
+        Some(s) => s,
+        None => fetcher.probe_size(&file.urls).await.unwrap_or(0),
+    };
+    let threads = if size >= threshold { threads } else { 1 };
+
+    task.set_message(format!(
+        "下载 {}（{}）",
+        file.local.file_name().and_then(|s| s.to_str()).unwrap_or("文件"),
+        if size > 0 { util::format_bytes(size) } else { "未知大小".into() }
+    ));
+
+    // 4. 执行下载
+    if threads <= 1 {
+        fetcher
+            .download_single(file, size, retry, cancel, counter)
+            .await?;
+    } else {
+        fetcher
+            .download_chunked(file, size, threads, retry, cancel, counter)
+            .await?;
+    }
+
+    // 5. 校验
+    if verify && !file.sha1.is_empty() && !util::verify_sha1(&file.local, &file.sha1) {
+        let _ = std::fs::remove_file(&file.local);
+        anyhow::bail!(
+            "文件校验失败：{}（期望 SHA1 {}）",
+            file.local.display(),
+            file.sha1
+        );
+    }
+
+    Ok(Outcome::Downloaded)
+}
+
+// ---------------------------------------------------------------------------
+// 分片拉取器
+// ---------------------------------------------------------------------------
+
+struct ChunkFetcher {
+    client: HttpClient,
+}
+
+impl ChunkFetcher {
+    async fn probe_size(&self, urls: &[String]) -> Option<u64> {
+        for url in urls {
+            if let Some(size) = self.client.head_size(url).await {
+                return Some(size);
+            }
+        }
+        None
+    }
+
+    /// 单流下载（支持简单续传）。
+    async fn download_single(
+        &self,
+        file: &FileTask,
+        size: u64,
+        retry: usize,
+        cancel: &CancelToken,
+        counter: &Arc<AtomicU64>,
+    ) -> Result<()> {
+        let part = part_path(&file.local);
+        let _ = std::fs::remove_file(part_meta_path(&file.local));
+
+        let mut offset = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        if size > 0 && offset > size {
+            let _ = std::fs::remove_file(&part);
+            offset = 0;
+        }
+
+        let mut last_err: Option<anyhow::Error> = None;
+        for attempt in 0..retry {
+            cancel.check()?;
+            for url in &file.urls {
+                cancel.check()?;
+                match self.stream_to_file(url, &part, offset, cancel, counter).await {
+                    Ok(()) => {
+                        std::fs::rename(&part, &file.local)
+                            .with_context(|| format!("重命名失败：{}", file.local.display()))?;
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        if crate::error::is_canceled(&e) {
+                            return Err(e);
+                        }
+                        log::debug!("下载失败 {url}（第 {} 次）：{e}", attempt + 1);
+                        offset = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+                        last_err = Some(e);
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(400 * (attempt as u64 + 1))).await;
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("下载失败：{}", file.local.display())))
+    }
+
+    async fn stream_to_file(
+        &self,
+        url: &str,
+        part: &Path,
+        offset: u64,
+        cancel: &CancelToken,
+        counter: &Arc<AtomicU64>,
+    ) -> Result<()> {
+        let mut req = self.client.inner().get(url);
+        if offset > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        }
+        let resp = req.send().await.context("发起请求失败")?;
+        let status = resp.status();
+        if !status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
+            anyhow::bail!("HTTP {status}：{url}");
+        }
+
+        let append = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
+        let mut file = if append {
+            tokio::fs::OpenOptions::new().append(true).open(part).await?
+        } else {
+            tokio::fs::File::create(part).await?
+        };
+
+        let mut stream = resp.bytes_stream();
+        loop {
+            cancel.check()?;
+            match stream.next().await {
+                Some(Ok(chunk)) => {
+                    file.write_all(&chunk).await?;
+                    counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                }
+                Some(Err(e)) => return Err(anyhow::Error::new(e).context("读取数据流失败")),
+                None => break,
+            }
+        }
+        file.flush().await?;
+        Ok(())
+    }
+
+    /// 分片下载（支持断点续传）。
+    async fn download_chunked(
+        &self,
+        file: &FileTask,
+        size: u64,
+        threads: usize,
+        retry: usize,
+        cancel: &CancelToken,
+        counter: &Arc<AtomicU64>,
+    ) -> Result<()> {
+        let part = part_path(&file.local);
+        let meta_path = part_meta_path(&file.local);
+
+        // 读取或初始化断点信息
+        let mut meta = if meta_path.exists() {
+            std::fs::read_to_string(&meta_path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<PartMeta>(&t).ok())
+                .filter(|m| m.size == size && m.sha1 == file.sha1)
+                .unwrap_or_default()
+        } else {
+            PartMeta::default()
+        };
+        if meta.size != size {
+            let _ = std::fs::remove_file(&part);
+            meta = PartMeta { size, sha1: file.sha1.clone(), done: Vec::new() };
+        }
+
+        // 预分配文件
+        {
+            let f = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .open(&part)
+                .with_context(|| format!("创建临时文件失败：{}", part.display()))?;
+            f.set_len(size)?;
+        }
+
+        let chunk_size = size.div_ceil(threads as u64).max(1);
+        let ranges: Vec<(usize, u64, u64)> = (0..threads)
+            .map(|i| {
+                let start = i as u64 * chunk_size;
+                let end = ((i as u64 + 1) * chunk_size).min(size);
+                (i, start, end)
+            })
+            .filter(|(_, s, e)| e > s)
+            .collect();
+
+        // 已完成的分片直接计入
+        for &(i, s, e) in &ranges {
+            if meta.done.contains(&i) {
+                counter.fetch_add(e - s, Ordering::Relaxed);
+            }
+        }
+
+        let mut join_set = tokio::task::JoinSet::new();
+        for (index, start, end) in ranges {
+            if meta.done.contains(&index) {
+                continue;
+            }
+            let client = self.client.clone();
+            let part = part.clone();
+            let cancel = cancel.clone();
+            let counter = counter.clone();
+            let urls = file.urls.clone();
+            join_set.spawn(async move {
+                fetch_range(&client, retry, &urls, &part, start, end, &cancel, &counter)
+                    .await
+                    .map(|_| index)
+            });
+        }
+
+        let mut first_err: Option<anyhow::Error> = None;
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(Ok(index)) => {
+                    meta.done.push(index);
+                    if let Ok(text) = serde_json::to_string(&meta) {
+                        let _ = std::fs::write(&meta_path, text);
+                    }
+                }
+                Ok(Err(e)) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(anyhow::Error::new(e).context("分片任务崩溃"));
+                    }
+                }
+            }
+        }
+
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+
+        std::fs::rename(&part, &file.local)
+            .with_context(|| format!("重命名失败：{}", file.local.display()))?;
+        let _ = std::fs::remove_file(&meta_path);
+        Ok(())
+    }
+}
+
+/// 拉取 `[start, end)` 区间，带多源回退与重试。
+#[allow(clippy::too_many_arguments)]
+async fn fetch_range(
+    client: &HttpClient,
+    retry: usize,
+    urls: &[String],
+    part: &Path,
+    start: u64,
+    end: u64,
+    cancel: &CancelToken,
+    counter: &Arc<AtomicU64>,
+) -> Result<()> {
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 0..retry {
+        for url in urls {
+            cancel.check()?;
+            match fetch_range_once(client, url, part, start, end, cancel, counter).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    if crate::error::is_canceled(&e) {
+                        return Err(e);
+                    }
+                    last_err = Some(e);
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300 * (attempt as u64 + 1))).await;
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("分片下载失败")))
+}
+
+async fn fetch_range_once(
+    client: &HttpClient,
+    url: &str,
+    part: &Path,
+    start: u64,
+    end: u64,
+    cancel: &CancelToken,
+    counter: &Arc<AtomicU64>,
+) -> Result<()> {
+    let resp = client
+        .inner()
+        .get(url)
+        .header(reqwest::header::RANGE, format!("bytes={start}-{}", end - 1))
+        .send()
+        .await
+        .context("发起分片请求失败")?;
+
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        anyhow::bail!("服务端不支持分片下载（HTTP {}）", resp.status());
+    }
+
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(part)
+        .with_context(|| format!("打开临时文件失败：{}", part.display()))?;
+
+    let mut offset = start;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        cancel.check()?;
+        let chunk = chunk.context("读取分片数据失败")?;
+        write_at(&file, &chunk, offset)?;
+        offset += chunk.len() as u64;
+        counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_paths_are_derived() {
+        let p = Path::new("/tmp/a.jar");
+        assert_eq!(part_path(p), PathBuf::from("/tmp/a.jar.bclpart"));
+        assert_eq!(part_meta_path(p), PathBuf::from("/tmp/a.jar.bclpart.json"));
+    }
+
+    #[test]
+    fn default_options_are_sane() {
+        let o = DownloadOptions::default();
+        assert!(o.concurrency >= 1);
+        assert!(o.threads_per_file >= 1);
+    }
+
+    #[test]
+    fn stats_speed_is_zero_safe() {
+        let s = DownloadStats::default();
+        assert_eq!(s.speed(), 0.0);
+    }
+}

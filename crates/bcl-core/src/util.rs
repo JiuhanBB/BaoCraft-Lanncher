@@ -1,0 +1,411 @@
+//! 杂项工具：文件、哈希、时间、格式化、模糊搜索、打开外部程序。
+//!
+//! 对应 PCL 的 `ModBase.vb` 里散落的那堆静态方法，以及 MeloongCore 的
+//! `FileUtils` / `StringUtils` / `GeneralUtils`。
+
+use anyhow::{Context, Result};
+use sha1::{Digest, Sha1};
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// ---------------------------------------------------------------------------
+// 文件
+// ---------------------------------------------------------------------------
+
+/// 递归创建目录（已存在不算错）。
+pub fn create_dir_all(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path).with_context(|| format!("创建目录失败：{}", path.display()))
+}
+
+/// 原子写入：先写 `.tmp` 再改名，避免写一半崩溃把原文件弄坏。
+pub fn write_atomic(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!(
+        "{}.bcltmp",
+        path.extension().and_then(|e| e.to_str()).unwrap_or("")
+    ));
+    std::fs::write(&tmp, data.as_ref())
+        .with_context(|| format!("写入临时文件失败：{}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("重命名失败：{}", path.display()))?;
+    Ok(())
+}
+
+/// 读取文本，不存在时返回 `None`。
+pub fn read_text(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+/// 列出目录下的文件（忽略错误）。
+pub fn list_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 列出目录下的子目录（忽略错误）。
+pub fn list_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 递归复制目录。
+pub fn copy_dir_all(from: &Path, to: &Path) -> Result<()> {
+    create_dir_all(to)?;
+    for entry in std::fs::read_dir(from).with_context(|| format!("读取目录失败：{}", from.display()))? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)
+                .with_context(|| format!("复制文件失败：{}", entry.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 删除文件或目录（忽略错误）。
+pub fn remove_all(path: &Path) {
+    if path.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// 目录占用大小（字节）。
+pub fn dir_size(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                total += dir_size(&p);
+            } else if let Ok(meta) = e.metadata() {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+// ---------------------------------------------------------------------------
+// 哈希
+// ---------------------------------------------------------------------------
+
+/// 计算文件 SHA1（小写十六进制）。
+pub fn sha1_file(path: &Path) -> Result<String> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("打开文件失败：{}", path.display()))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut hasher = Sha1::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// 计算字节串 SHA1。
+pub fn sha1_bytes(data: &[u8]) -> String {
+    let mut hasher = Sha1::new();
+    hasher.update(data);
+    hex::encode(hasher.finalize())
+}
+
+/// 计算字节串 MD5。
+pub fn md5_bytes(data: &[u8]) -> String {
+    format!("{:x}", md5::compute(data))
+}
+
+/// 校验文件 SHA1；`expect` 为空时视为通过。
+pub fn verify_sha1(path: &Path, expect: &str) -> bool {
+    if expect.is_empty() {
+        return path.exists();
+    }
+    match sha1_file(path) {
+        Ok(actual) => actual.eq_ignore_ascii_case(expect),
+        Err(_) => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 时间
+// ---------------------------------------------------------------------------
+
+/// 当前 Unix 毫秒时间戳。
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 格式化时长，例如 `1:23` / `1:02:03`。
+pub fn format_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 格式化
+// ---------------------------------------------------------------------------
+
+/// 人类可读的字节数。
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// 人类可读的速度。
+pub fn format_speed(bytes_per_sec: f64) -> String {
+    if bytes_per_sec <= 0.0 {
+        "0 B/s".to_string()
+    } else {
+        format!("{}/s", format_bytes(bytes_per_sec as u64))
+    }
+}
+
+/// 截断过长的文本。
+pub fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let s: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{s}…")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 模糊搜索（对应 PCL 的 SearchSimilarity）
+// ---------------------------------------------------------------------------
+
+/// 计算查询串与目标串的相似度（0.0 ~ 1.0）。
+///
+/// 规则与 PCL 一致：
+/// * 完全相等 → 1.0
+/// * 前缀匹配 → 0.9 起步
+/// * 子串匹配 → 0.8 起步
+/// * 子序列匹配 → 按命中比例给分
+pub fn similarity(target: &str, query: &str) -> f64 {
+    if query.is_empty() {
+        return 1.0;
+    }
+    let t = target.to_lowercase();
+    let q = query.to_lowercase();
+
+    if t == q {
+        return 1.0;
+    }
+    if t.starts_with(&q) {
+        return 0.9 + 0.1 * (q.chars().count() as f64 / t.chars().count().max(1) as f64);
+    }
+    if t.contains(&q) {
+        return 0.75 + 0.1 * (q.chars().count() as f64 / t.chars().count().max(1) as f64);
+    }
+
+    // 子序列匹配
+    let t_chars: Vec<char> = t.chars().collect();
+    let mut idx = 0usize;
+    let mut hit = 0usize;
+    for qc in q.chars() {
+        while idx < t_chars.len() {
+            if t_chars[idx] == qc {
+                hit += 1;
+                idx += 1;
+                break;
+            }
+            idx += 1;
+        }
+    }
+    if hit == 0 {
+        return 0.0;
+    }
+    let coverage = hit as f64 / q.chars().count() as f64;
+    // 命中越分散分越低
+    0.5 * coverage * (q.chars().count() as f64 / t.chars().count().max(1) as f64).sqrt()
+}
+
+/// 按相似度过滤并排序。
+pub fn fuzzy_filter<'a, T, F>(items: &'a [T], query: &str, key: F, min: f64) -> Vec<&'a T>
+where
+    F: Fn(&T) -> &str,
+{
+    if query.trim().is_empty() {
+        return items.iter().collect();
+    }
+    let mut scored: Vec<(f64, &T)> = items
+        .iter()
+        .map(|item| (similarity(key(item), query), item))
+        .filter(|(s, _)| *s >= min)
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.into_iter().map(|(_, i)| i).collect()
+}
+
+// ---------------------------------------------------------------------------
+// 外部程序
+// ---------------------------------------------------------------------------
+
+/// 用系统默认程序打开 URL。
+pub fn open_url(url: &str) -> Result<()> {
+    open_target(url)
+}
+
+/// 用系统文件管理器打开目录。
+pub fn open_folder(path: &Path) -> Result<()> {
+    open_target(&path.to_string_lossy())
+}
+
+fn open_target(target: &str) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", target]);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(target);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(target);
+        c
+    };
+
+    cmd.spawn().with_context(|| format!("打开失败：{target}"))?;
+    Ok(())
+}
+
+/// 把文本写进系统剪贴板（尽力而为，失败只记日志）。
+pub fn copy_to_clipboard(text: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::Write as _;
+        if let Ok(mut child) = std::process::Command::new("cmd")
+            .args(["/C", "clip"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(stdin) = child.stdin.as_mut() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+            return;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write as _;
+        if let Ok(mut child) = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(stdin) = child.stdin.as_mut() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+            return;
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::io::Write as _;
+        for tool in [["wl-copy", ""], ["xclip", "-selection"], ["xsel", "--clipboard"]] {
+            let mut cmd = std::process::Command::new(tool[0]);
+            if !tool[1].is_empty() {
+                cmd.arg(tool[1]);
+            }
+            if let Ok(mut child) = cmd.stdin(std::process::Stdio::piped()).spawn() {
+                if let Some(stdin) = child.stdin.as_mut() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+    log::warn!("未能写入剪贴板");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_bytes() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(1024 * 1024 * 3), "3.0 MB");
+    }
+
+    #[test]
+    fn formats_duration() {
+        assert_eq!(format_duration(Duration::from_secs(83)), "1:23");
+        assert_eq!(format_duration(Duration::from_secs(3723)), "1:02:03");
+    }
+
+    #[test]
+    fn similarity_ranks_exact_first() {
+        assert_eq!(similarity("abc", "abc"), 1.0);
+        assert!(similarity("abcdef", "abc") > 0.9);
+        assert!(similarity("xxabcxx", "abc") > 0.7);
+        assert_eq!(similarity("xyz", "abc"), 0.0);
+    }
+
+    #[test]
+    fn fuzzy_filter_orders_by_score() {
+        let items = vec!["Sodium", "Sodium Extra", "Iris", "Lithium"];
+        let result = fuzzy_filter(&items, "sod", |s| s, 0.1);
+        assert_eq!(*result[0], "Sodium");
+        assert!(result.len() >= 2);
+    }
+
+    #[test]
+    fn sha1_matches_known_value() {
+        assert_eq!(sha1_bytes(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    }
+}

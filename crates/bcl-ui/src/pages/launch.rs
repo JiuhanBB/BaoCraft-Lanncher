@@ -1,0 +1,222 @@
+//! 启动页 —— 对应 PCL 的 `PageLaunchLeft` / `PageLaunchRight`。
+
+use crate::app::App;
+use crate::theme::Palette;
+use crate::widgets;
+use bcl_core::instance::InstanceState;
+use bcl_core::util;
+use egui::{Align, Layout, RichText, Vec2};
+
+pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    let total_w = ui.available_width();
+    let total_h = ui.available_height();
+    let left_w = (total_w * 0.40).clamp(280.0, 420.0);
+
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(left_w, total_h),
+            Layout::top_down(Align::Min),
+            |ui| left_panel(app, ui, p),
+        );
+        ui.add_space(14.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), total_h),
+            Layout::top_down(Align::Min),
+            |ui| right_panel(app, ui, p),
+        );
+    });
+}
+
+fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    widgets::card(ui, p, |ui| {
+        ui.label(RichText::new("启动游戏").size(19.0).strong().color(p.text));
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("选择一个版本，然后开始")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        ui.add_space(12.0);
+
+        // ---- 版本选择 ----
+        ui.label(RichText::new("版本").size(12.5).color(p.text_faint));
+        ui.add_space(2.0);
+
+        let current = app
+            .current_instance()
+            .map(|i| i.display_name())
+            .unwrap_or_else(|| "（没有可用的版本）".to_string());
+
+        let mut picked: Option<usize> = None;
+        egui::ComboBox::from_id_salt("instance-select")
+            .selected_text(RichText::new(current).size(13.5).color(p.text))
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for (idx, inst) in app.instances.iter().enumerate() {
+                    let label = format!("{}  ·  {}", inst.display_name(), crate::pages::instance::state_text(inst.state));
+                    if ui
+                        .selectable_label(app.selected == idx, RichText::new(label).size(13.0))
+                        .clicked()
+                    {
+                        picked = Some(idx);
+                    }
+                }
+            });
+        if let Some(idx) = picked {
+            app.selected = idx;
+            app.refresh_mods();
+        }
+
+        if app.instances.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("还没有任何版本，去「下载」页装一个吧")
+                    .size(12.0)
+                    .color(p.text_faint),
+            );
+        }
+
+        ui.add_space(12.0);
+
+        // ---- 账号 ----
+        ui.label(RichText::new("玩家名").size(12.5).color(p.text_faint));
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let resp = widgets::text_input(ui, p, &mut app.login_name, "输入玩家名", 150.0);
+            let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("离线登录").size(12.5).color(p.primary))
+                        .fill(p.primary_bg)
+                        .corner_radius(crate::theme::RADIUS_BUTTON)
+                        .min_size(Vec2::new(0.0, 28.0)),
+                )
+                .clicked()
+                || submit
+            {
+                let name = app.login_name.trim().to_string();
+                if name.is_empty() {
+                    app.hint_error("玩家名不能为空");
+                } else {
+                    app.auth = bcl_core::auth::offline(&name);
+                    app.settings.set("LoginLegacyName", name.clone());
+                    let _ = app.settings.save();
+                    app.hint_success(format!("已切换到离线账号 {name}"));
+                }
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("UUID {}", app.auth.uuid_dashed()))
+            .size(11.0)
+            .color(p.text_faint),
+        );
+
+        ui.add_space(12.0);
+
+        // ---- 内存 ----
+        ui.label(RichText::new("内存分配").size(12.5).color(p.text_faint));
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Slider::new(&mut app.launch_ram, 512..=32768)
+                    .suffix(" MB")
+                    .clamping(egui::SliderClamping::Always),
+            );
+        });
+
+        ui.add_space(10.0);
+
+        // ---- 服务器 ----
+        ui.label(RichText::new("自动进入服务器（可选）").size(12.5).color(p.text_faint));
+        ui.add_space(2.0);
+        widgets::text_input(ui, p, &mut app.launch_server, "例如 play.example.com", 220.0);
+
+        ui.add_space(16.0);
+
+        // ---- 启动按钮 ----
+        let ready = app
+            .current_instance()
+            .map(|i| i.state == InstanceState::Ready)
+            .unwrap_or(false);
+        let running = app.game.is_some();
+
+        let label = if running { "游戏运行中…" } else { "启动 Minecraft" };
+        if widgets::primary_button_enabled(ui, p, label, ready && !running).clicked() {
+            app.launch_game();
+        }
+
+        if !ready && app.current_instance().is_some() {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("该版本尚未就绪，可到「版本」页补全文件")
+                    .size(11.5)
+                    .color(p.warning),
+            );
+        }
+
+        // ---- 状态摘要 ----
+        ui.add_space(14.0);
+        widgets::separator(ui, p);
+        ui.add_space(8.0);
+
+        let java_text = match bcl_core::java::select_best(&app.java_list, 17) {
+            Some(j) => j.display(),
+            None => "未找到".to_string(),
+        };
+        widgets::kv_row(ui, p, "Java", &java_text);
+
+        if let Some(inst) = app.current_instance() {
+            widgets::kv_row(ui, p, "目录大小", &util::format_bytes(inst.size));
+            widgets::kv_row(ui, p, "加载器", inst.loader.name());
+            if !inst.loader_version.is_empty() {
+                widgets::kv_row(ui, p, "加载器版本", &inst.loader_version);
+            }
+        }
+
+        if let Some(game) = &app.game {
+            widgets::kv_row(ui, p, "运行时长", &util::format_duration(game.elapsed()));
+        }
+    });
+}
+
+fn right_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    let height = ui.available_height();
+    egui::Frame::NONE
+        .fill(p.card)
+        .corner_radius(crate::theme::RADIUS_CARD)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), height - 28.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("运行日志").size(15.0).strong().color(p.text));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("清空").size(11.5).color(p.text_dim),
+                                    )
+                                    .fill(egui::Color32::TRANSPARENT)
+                                    .corner_radius(crate::theme::RADIUS_SMALL),
+                                )
+                                .clicked()
+                            {
+                                app.log.clear();
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    widgets::separator(ui, p);
+                    ui.add_space(6.0);
+
+                    let avail = ui.available_height();
+                    widgets::log_view(ui, p, &app.log, avail);
+                },
+            );
+        });
+}

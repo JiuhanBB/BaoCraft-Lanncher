@@ -1,0 +1,363 @@
+//! Java 探测 —— 对应 PCL 的 `ModJava.vb` + `PCLCS/Java.cs`。
+//!
+//! PCL 只认 Windows 的注册表与固定安装路径；这里改成：
+//! * 先看用户配置 / 实例配置里指定的路径；
+//! * 再看 `JAVA_HOME`；
+//! * 再看 `PATH` 里的 `java`；
+//! * 最后扫描各平台常见的 JDK 安装目录（Linux 的 `/usr/lib/jvm`、macOS 的
+//!   `/Library/Java/JavaVirtualMachines`、Windows 的 `Program Files` 等）。
+//!
+//! 版本信息通过 `java -XshowSettings:properties -version` 解析，比 `-version`
+//! 稳定得多（输出是 `key = value` 形式）。
+
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+/// 一个可用的 Java 安装。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JavaInstall {
+    /// `java` 可执行文件路径。
+    pub path: PathBuf,
+    /// JDK/JRE 根目录（`java.home`）。
+    pub home: PathBuf,
+    /// 完整版本号，例如 `17.0.2`。
+    pub version: String,
+    /// 主版本号，例如 `17`。
+    pub major: i32,
+    /// 厂商，例如 `Eclipse Adoptium`。
+    pub vendor: String,
+    /// 位数，`64` 或 `32`。
+    pub arch: String,
+}
+
+impl JavaInstall {
+    /// 用于显示的名字。
+    pub fn display(&self) -> String {
+        format!("Java {} ({})", self.version, self.vendor)
+    }
+
+    /// 该 Java 是否满足某个最低主版本要求。
+    pub fn satisfies(&self, min_major: i32) -> bool {
+        self.major >= min_major
+    }
+}
+
+/// Java 可执行文件名。
+pub fn java_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "java.exe"
+    } else {
+        "java"
+    }
+}
+
+/// 探测一个具体的 `java` 可执行文件。
+pub async fn probe(java_path: &Path) -> Result<JavaInstall> {
+    if !java_path.is_file() {
+        anyhow::bail!("Java 不存在：{}", java_path.display());
+    }
+
+    let output = tokio::process::Command::new(java_path)
+        .args(["-XshowSettings:properties", "-version"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .with_context(|| format!("执行 Java 失败：{}", java_path.display()))?;
+
+    // -version 的信息走 stderr，properties 走 stdout，合并解析
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let text = format!("{stdout}\n{stderr}");
+
+    let mut version = String::new();
+    let mut vendor = String::new();
+    let mut home = String::new();
+    let mut arch = String::new();
+
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            let value = value.trim();
+            match key {
+                "java.version" => version = value.to_string(),
+                "java.vendor" => vendor = value.to_string(),
+                "java.home" => home = value.to_string(),
+                "sun.arch.data.model" => arch = value.to_string(),
+                _ => {}
+            }
+        }
+    }
+
+    // 老版本 / 精简 JRE 可能不输出 properties，退回解析 `version "1.8.0_392"`
+    if version.is_empty() {
+        for line in text.lines() {
+            if let Some(idx) = line.find("version \"") {
+                let rest = &line[idx + 9..];
+                if let Some(end) = rest.find('"') {
+                    version = rest[..end].to_string();
+                    break;
+                }
+            }
+        }
+    }
+
+    if version.is_empty() {
+        anyhow::bail!("无法解析 Java 版本：{}", java_path.display());
+    }
+
+    let major = parse_major(&version);
+    let home = if home.is_empty() {
+        java_path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| java_path.to_path_buf())
+    } else {
+        PathBuf::from(home)
+    };
+
+    Ok(JavaInstall {
+        path: java_path.to_path_buf(),
+        home,
+        version,
+        major,
+        vendor: if vendor.is_empty() { "Unknown".into() } else { vendor },
+        arch: if arch.is_empty() { "64".into() } else { arch },
+    })
+}
+
+/// 从 `1.8.0_392` / `17.0.2` / `21` 里提取主版本号。
+pub fn parse_major(version: &str) -> i32 {
+    let v = version.trim();
+    if let Some(rest) = v.strip_prefix("1.") {
+        // 1.8.0_392 → 8
+        rest.split(['.', '_']).next().and_then(|s| s.parse().ok()).unwrap_or(0)
+    } else {
+        v.split(['.', '-', '+']).next().and_then(|s| s.parse().ok()).unwrap_or(0)
+    }
+}
+
+/// 各平台常见的 JDK 搜索根目录。
+pub fn search_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        for env in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(env) {
+                let base = PathBuf::from(base);
+                for sub in ["Java", "Eclipse Adoptium", "Eclipse Foundation", "Microsoft", "Zulu", "BellSoft", "Amazon Corretto", "Semeru", "Programs"] {
+                    roots.push(base.join(sub));
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        roots.push(PathBuf::from("/Library/Java/JavaVirtualMachines"));
+        if let Some(home) = dirs::home_dir() {
+            roots.push(home.join("Library/Java/JavaVirtualMachines"));
+            roots.push(home.join(".sdkman/candidates/java"));
+        }
+        roots.push(PathBuf::from("/System/Volumes/Data/Library/Java/JavaVirtualMachines"));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for p in [
+            "/usr/lib/jvm",
+            "/usr/lib64/jvm",
+            "/usr/java",
+            "/usr/local/java",
+            "/opt/java",
+            "/opt/jdk",
+            "/opt/jdks",
+            "/snap/jdk/current",
+            "/usr/share/java",
+        ] {
+            roots.push(PathBuf::from(p));
+        }
+        if let Some(home) = dirs::home_dir() {
+            roots.push(home.join(".sdkman/candidates/java"));
+            roots.push(home.join(".jdks"));
+            roots.push(home.join(".gradle/jdks"));
+            roots.push(home.join(".local/share/jvm"));
+        }
+    }
+
+    // 去重 + 只保留存在的
+    roots.sort();
+    roots.dedup();
+    roots.into_iter().filter(|p| p.is_dir()).collect()
+}
+
+/// 在给定根目录下递归找 `bin/java`。
+pub fn scan_root(root: &Path, max_depth: usize) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    scan_inner(root, 0, max_depth, &mut found);
+    found
+}
+
+fn scan_inner(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > max_depth {
+        return;
+    }
+    // 当前目录本身就是 JDK 根
+    let candidate = dir.join("bin").join(java_exe_name());
+    if candidate.is_file() {
+        out.push(candidate);
+        return; // 不再往下钻
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            scan_inner(&path, depth + 1, max_depth, out);
+        }
+    }
+}
+
+/// 从 `JAVA_HOME` 与 `PATH` 里找 Java。
+pub fn from_environment() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+
+    if let Ok(home) = std::env::var("JAVA_HOME") {
+        let p = PathBuf::from(home).join("bin").join(java_exe_name());
+        if p.is_file() {
+            out.push(p);
+        }
+    }
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let p = dir.join(java_exe_name());
+            if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+
+    out
+}
+
+/// 完整探测流程：环境变量 → 指定路径 → 扫描常见目录。
+///
+/// 返回去重后的可用 Java 列表，按主版本号从高到低排序。
+pub async fn detect(configured: Vec<PathBuf>) -> Vec<JavaInstall> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    // 1. 用户显式配置
+    for p in configured {
+        if p.is_file() {
+            candidates.push(p);
+        } else if p.is_dir() {
+            let exe = p.join("bin").join(java_exe_name());
+            if exe.is_file() {
+                candidates.push(exe);
+            } else {
+                candidates.extend(scan_root(&p, 3));
+            }
+        }
+    }
+
+    // 2. 环境变量
+    candidates.extend(from_environment());
+
+    // 3. 常见目录
+    for root in search_roots() {
+        candidates.extend(scan_root(&root, 3));
+    }
+
+    // 去重（按规范化路径）
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|p| {
+        let key = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        seen.insert(key)
+    });
+
+    // 并发探测
+    let mut set = tokio::task::JoinSet::new();
+    for path in candidates {
+        set.spawn(async move { probe(&path).await.ok() });
+    }
+
+    let mut installs: Vec<JavaInstall> = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        if let Ok(Some(java)) = joined {
+            if !installs.iter().any(|j| j.home == java.home) {
+                installs.push(java);
+            }
+        }
+    }
+
+    installs.sort_by(|a, b| b.major.cmp(&a.major).then_with(|| a.path.cmp(&b.path)));
+    installs
+}
+
+/// 根据 Minecraft 版本需要的 Java 主版本，挑一个最合适的。
+pub fn select_best(installs: &[JavaInstall], required_major: i32) -> Option<&JavaInstall> {
+    // 优先选"刚好够用"的最低版本，避免用 Java 21 跑 1.16
+    installs
+        .iter()
+        .filter(|j| j.satisfies(required_major))
+        .min_by_key(|j| j.major)
+        .or_else(|| installs.iter().max_by_key(|j| j.major))
+}
+
+/// 某个 Minecraft 版本推荐的 Java 主版本。
+pub fn required_major_for(mc_version: &str) -> i32 {
+    // 粗粒度判断，足够覆盖主流版本
+    let v = mc_version.trim_start_matches("1.");
+    let minor: i32 = v.split('.').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+
+    if mc_version.starts_with("1.20.5") || mc_version.starts_with("1.21") {
+        21
+    } else if minor >= 18 {
+        17
+    } else if minor >= 17 {
+        16
+    } else {
+        8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_legacy_and_modern_versions() {
+        assert_eq!(parse_major("1.8.0_392"), 8);
+        assert_eq!(parse_major("17.0.2"), 17);
+        assert_eq!(parse_major("21"), 21);
+        assert_eq!(parse_major("21.0.1+12-LTS"), 21);
+    }
+
+    #[test]
+    fn picks_java_for_mc_version() {
+        assert_eq!(required_major_for("1.16.5"), 8);
+        assert_eq!(required_major_for("1.17.1"), 16);
+        assert_eq!(required_major_for("1.20.1"), 17);
+        assert_eq!(required_major_for("1.21.1"), 21);
+    }
+
+    #[test]
+    fn selects_minimal_satisfying_java() {
+        let mk = |major: i32| JavaInstall {
+            path: PathBuf::from(format!("/jdk{major}/bin/java")),
+            home: PathBuf::from(format!("/jdk{major}")),
+            version: format!("{major}.0.1"),
+            major,
+            vendor: "Test".into(),
+            arch: "64".into(),
+        };
+        let list = vec![mk(8), mk(17), mk(21)];
+        assert_eq!(select_best(&list, 17).unwrap().major, 17);
+        assert_eq!(select_best(&list, 8).unwrap().major, 8);
+    }
+}

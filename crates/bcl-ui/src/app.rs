@@ -1,0 +1,983 @@
+//! 主程序外壳 —— 对应 PCL 的 `FormMain` + `PageType` / `PageStack`。
+//!
+//! 布局与 PCL 一致：顶部自绘标题栏、左侧导航、右侧内容区、左下角浮动提示。
+//! 后台任务通过 `tokio` 跑，结果经 `mpsc` 回到 UI 线程。
+
+use crate::pages;
+use crate::theme::{self, Palette};
+use crate::widgets;
+use bcl_core::auth::{self, AuthInfo};
+use bcl_core::config::Settings;
+use bcl_core::download::DownloadOptions;
+use bcl_core::http::HttpClient;
+use bcl_core::install::Installer;
+use bcl_core::instance::Instance;
+use bcl_core::java::JavaInstall;
+use bcl_core::launch::{self, GameProcess, LaunchParams};
+use bcl_core::loader::Task;
+use bcl_core::meta::VersionManifest;
+use bcl_core::mods::ModInfo;
+use bcl_core::paths::PATHS;
+use egui::{Color32, RichText, Sense, Vec2};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+/// 顶层页面。对应 PCL 的 `FormMain.PageType`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Launch,
+    Instance,
+    Download,
+    Setup,
+    Other,
+}
+
+impl Page {
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Launch => "启动",
+            Page::Instance => "版本",
+            Page::Download => "下载",
+            Page::Setup => "设置",
+            Page::Other => "其他",
+        }
+    }
+
+    pub fn icon(self) -> theme::Icon {
+        match self {
+            Page::Launch => theme::Icon::Play,
+            Page::Instance => theme::Icon::Layers,
+            Page::Download => theme::Icon::Download,
+            Page::Setup => theme::Icon::Sliders,
+            Page::Other => theme::Icon::Info,
+        }
+    }
+
+    pub const ALL: [Page; 5] = [Page::Launch, Page::Instance, Page::Download, Page::Setup, Page::Other];
+}
+
+/// 实例页的子标签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceTab {
+    Overview,
+    Mods,
+}
+
+/// 设置页的子标签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupTab {
+    Launch,
+    Download,
+    Interface,
+    System,
+}
+
+/// 后台线程发回 UI 的消息。
+pub enum Msg {
+    Instances(Vec<Instance>),
+    Java(Vec<JavaInstall>),
+    Manifest(Box<VersionManifest>),
+    Mods(Vec<ModInfo>),
+    /// 某个操作完成（成功/失败）
+    Done { title: String, result: Result<String, String> },
+    /// 普通提示
+    Hint(String),
+    /// 后台追加一行日志
+    Log(String),
+}
+
+/// 一条浮动提示。
+pub struct Hint {
+    pub text: String,
+    pub kind: HintKind,
+    pub born: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintKind {
+    Info,
+    Success,
+    Error,
+}
+
+impl Hint {
+    fn color(&self, p: Palette) -> Color32 {
+        match self.kind {
+            HintKind::Info => p.primary,
+            HintKind::Success => p.success,
+            HintKind::Error => p.danger,
+        }
+    }
+}
+
+/// 应用主体。
+pub struct App {
+    pub rt: tokio::runtime::Runtime,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+
+    pub settings: Arc<Settings>,
+    pub dark: bool,
+
+    pub page: Page,
+    pub hints: Vec<Hint>,
+
+    // 实例
+    pub instances: Vec<Instance>,
+    pub selected: usize,
+
+    // Java
+    pub java_list: Vec<JavaInstall>,
+    pub java_scanning: bool,
+
+    // 登录
+    pub auth: AuthInfo,
+    pub login_name: String,
+
+    // 任务
+    pub task: Option<Task>,
+    pub task_title: String,
+
+    // 日志
+    pub log: Vec<String>,
+    pub game: Option<GameProcess>,
+
+    // 下载页
+    pub manifest: Option<VersionManifest>,
+    pub manifest_loading: bool,
+    pub show_snapshots: bool,
+    pub search: String,
+
+    // 实例页
+    pub instance_tab: InstanceTab,
+    pub mods: Vec<ModInfo>,
+
+    // 设置页
+    pub setup_tab: SetupTab,
+
+    // 启动页的附加选项
+    pub launch_ram: u32,
+    pub launch_server: String,
+
+    // 截图模式（BCL_SCREENSHOT=/path/x.png），仅用于开发验证与文档
+    screenshot_path: Option<String>,
+    frame_count: u32,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("创建 tokio 运行时失败");
+
+        let settings = Arc::new(Settings::load(&PATHS.appdata).unwrap_or_else(|e| {
+            log::error!("读取设置失败：{e}");
+            Settings::load(&std::env::temp_dir()).expect("无法创建设置")
+        }));
+
+        let dark = settings.get_bool("UiDarkMode");
+        theme::install(&cc.egui_ctx, dark);
+
+        let login_name = {
+            let saved = settings.get_string("LoginLegacyName");
+            if saved.is_empty() {
+                "Steve".to_string()
+            } else {
+                saved
+            }
+        };
+
+        let ram = settings.get_i64("VersionRam").clamp(512, 65536) as u32;
+
+        let (tx, rx) = channel();
+
+        let mut app = App {
+            rt,
+            tx,
+            rx,
+            settings,
+            dark,
+            page: Page::Launch,
+            hints: Vec::new(),
+            instances: Vec::new(),
+            selected: 0,
+            java_list: Vec::new(),
+            java_scanning: false,
+            auth: auth::offline(&login_name),
+            login_name,
+            task: None,
+            task_title: String::new(),
+            log: Vec::new(),
+            game: None,
+            manifest: None,
+            manifest_loading: false,
+            show_snapshots: false,
+            search: String::new(),
+            instance_tab: InstanceTab::Overview,
+            mods: Vec::new(),
+            setup_tab: SetupTab::Launch,
+            launch_ram: ram,
+            launch_server: String::new(),
+            screenshot_path: std::env::var("BCL_SCREENSHOT").ok(),
+            frame_count: 0,
+        };
+
+        // 初始页面（截图 / 自动化时用）
+        if let Ok(page) = std::env::var("BCL_PAGE") {
+            app.page = match page.to_lowercase().as_str() {
+                "instance" | "version" => Page::Instance,
+                "download" => Page::Download,
+                "setup" | "settings" => Page::Setup,
+                "other" | "about" => Page::Other,
+                _ => Page::Launch,
+            };
+        }
+
+        // 初始扫描
+        app.refresh_instances();
+        app.refresh_java();
+        app
+    }
+
+    // -----------------------------------------------------------------------
+    // 后台任务辅助
+    // -----------------------------------------------------------------------
+
+    fn sender(&self) -> Sender<Msg> {
+        self.tx.clone()
+    }
+
+    fn http(&self) -> anyhow::Result<HttpClient> {
+        HttpClient::from_settings(&self.settings)
+    }
+
+    // -----------------------------------------------------------------------
+    // 数据刷新
+    // -----------------------------------------------------------------------
+
+    pub fn refresh_instances(&mut self) {
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let list = tokio::task::spawn_blocking(|| {
+                let mut list = Instance::scan_all();
+                for inst in &mut list {
+                    let _ = inst.load();
+                }
+                list
+            })
+            .await
+            .unwrap_or_default();
+            let _ = tx.send(Msg::Instances(list));
+        });
+    }
+
+    pub fn refresh_java(&mut self) {
+        if self.java_scanning {
+            return;
+        }
+        self.java_scanning = true;
+        let tx = self.sender();
+        let configured = {
+            let mut v = Vec::new();
+            let global = self.settings.get_string("LaunchArgumentJava");
+            if !global.is_empty() {
+                v.push(std::path::PathBuf::from(global));
+            }
+            v
+        };
+        self.rt.spawn(async move {
+            let list = bcl_core::java::detect(configured).await;
+            let _ = tx.send(Msg::Java(list));
+        });
+    }
+
+    pub fn load_manifest(&mut self) {
+        if self.manifest_loading {
+            return;
+        }
+        self.manifest_loading = true;
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let cancel = bcl_core::loader::CancelToken::new();
+            let installer = Installer::new(client, DownloadOptions::default());
+            match installer.fetch_manifest(&cancel).await {
+                Ok(m) => {
+                    let _ = tx.send(Msg::Manifest(Box::new(m)));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Done {
+                        title: "获取版本列表".into(),
+                        result: Err(bcl_core::error::display_error(&e)),
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn refresh_mods(&mut self) {
+        let Some(inst) = self.instances.get(self.selected) else { return };
+        let dir = inst.mods_dir();
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let mods = tokio::task::spawn_blocking(move || bcl_core::mods::scan(&dir))
+                .await
+                .unwrap_or_default();
+            let _ = tx.send(Msg::Mods(mods));
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // 提示
+    // -----------------------------------------------------------------------
+
+    pub fn hint(&mut self, text: impl Into<String>) {
+        self.hints.push(Hint {
+            text: text.into(),
+            kind: HintKind::Info,
+            born: 0.0,
+        });
+        if self.hints.len() > 6 {
+            self.hints.remove(0);
+        }
+    }
+
+    pub fn hint_success(&mut self, text: impl Into<String>) {
+        self.hints.push(Hint { text: text.into(), kind: HintKind::Success, born: 0.0 });
+        if self.hints.len() > 6 {
+            self.hints.remove(0);
+        }
+    }
+
+    pub fn hint_error(&mut self, text: impl Into<String>) {
+        self.hints.push(Hint { text: text.into(), kind: HintKind::Error, born: 0.0 });
+        if self.hints.len() > 6 {
+            self.hints.remove(0);
+        }
+    }
+
+    pub fn log(&mut self, line: impl Into<String>) {
+        self.log.push(line.into());
+        if self.log.len() > 1000 {
+            self.log.remove(0);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 操作
+    // -----------------------------------------------------------------------
+
+    pub fn current_instance(&self) -> Option<&Instance> {
+        self.instances.get(self.selected)
+    }
+
+    /// 安装一个原版版本。
+    pub fn install_version(&mut self, id: String) {
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+        let opts = DownloadOptions::from_settings(&self.settings);
+        let tx = self.sender();
+        let task = Task::new(format!("安装 {id}"));
+        self.task = Some(task.clone());
+        self.task_title = format!("安装 {id}");
+
+        let _guard = self.rt.enter();
+        let task_inner = task.clone();
+        task.spawn(async move {
+            let cancel = task_inner.cancel_token();
+            let installer = Installer::new(client, opts);
+            let result = installer.install_version(&id, &task_inner, &cancel).await;
+            let msg = match result {
+                Ok(()) => Msg::Done { title: format!("安装 {id}"), result: Ok("安装完成".into()) },
+                Err(e) => Msg::Done {
+                    title: format!("安装 {id}"),
+                    result: Err(bcl_core::error::display_error(&e)),
+                },
+            };
+            let _ = tx.send(msg);
+            Ok(())
+        });
+    }
+
+    /// 补全当前实例。
+    pub fn repair_instance(&mut self) {
+        let Some(inst) = self.current_instance().cloned() else {
+            self.hint_error("请先选择一个版本");
+            return;
+        };
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+        let opts = DownloadOptions::from_settings(&self.settings);
+        let tx = self.sender();
+        let task = Task::new("补全文件");
+        self.task = Some(task.clone());
+        self.task_title = "补全文件".into();
+
+        let _guard = self.rt.enter();
+        let task_inner = task.clone();
+        task.spawn(async move {
+            let cancel = task_inner.cancel_token();
+            let installer = Installer::new(client, opts);
+            let result = installer.repair_instance(&inst, &task_inner, &cancel).await;
+            let msg = match result {
+                Ok(()) => Msg::Done { title: "补全文件".into(), result: Ok("补全完成".into()) },
+                Err(e) => Msg::Done {
+                    title: "补全文件".into(),
+                    result: Err(bcl_core::error::display_error(&e)),
+                },
+            };
+            let _ = tx.send(msg);
+            Ok(())
+        });
+    }
+
+    /// 启动游戏。
+    pub fn launch_game(&mut self) {
+        if self.game.is_some() {
+            self.hint("游戏已经在运行了");
+            return;
+        }
+        let Some(inst) = self.current_instance().cloned() else {
+            self.hint_error("请先选择一个版本");
+            return;
+        };
+        if inst.state != bcl_core::instance::InstanceState::Ready {
+            self.hint_error(format!("{} 尚未就绪：{}", inst.id, inst.info));
+            return;
+        }
+
+        // 挑 Java
+        let java = if let Some(explicit) = self
+            .java_list
+            .iter()
+            .find(|j| j.path.to_string_lossy() == self.settings.get_string("LaunchArgumentJava"))
+        {
+            explicit.clone()
+        } else {
+            match bcl_core::java::select_best(&self.java_list, inst.java_major) {
+                Some(j) => j.clone(),
+                None => {
+                    self.hint_error("没有可用的 Java，请先在设置页配置");
+                    return;
+                }
+            }
+        };
+
+        let params = LaunchParams {
+            ram_mb: self.launch_ram.max(512),
+            server: if self.launch_server.trim().is_empty() {
+                None
+            } else {
+                Some(self.launch_server.trim().to_string())
+            },
+            extra_jvm: split_args(&self.settings.get_string("LaunchArgumentJvm")),
+            extra_game: split_args(&self.settings.get_string("LaunchArgumentGame")),
+            enable_gc: self.settings.get_bool("LaunchArgumentEnableGC"),
+            title: None,
+            window_width: self.settings.get_i64("LaunchArgumentWindowWidth").max(320) as u32,
+            window_height: self.settings.get_i64("LaunchArgumentWindowHeight").max(240) as u32,
+        };
+
+        let auth = self.auth.clone();
+        self.log(format!("准备启动 {}", inst.id));
+        self.log(format!("使用 {}  ({})", java.display(), java.path.display()));
+
+        // 拼参数是纯计算，直接在 UI 线程做
+        let plan = (|| -> anyhow::Result<launch::LaunchPlan> {
+            let json = inst.resolve_json()?;
+            launch::build_plan(&inst, &json, &java.path, &auth, &params)
+        })();
+        let plan = match plan {
+            Ok(p) => p,
+            Err(e) => {
+                self.hint_error(format!(
+                    "构造启动参数失败：{}",
+                    bcl_core::error::display_error(&e)
+                ));
+                return;
+            }
+        };
+
+        // 拉起进程（毫秒级，同步等待可接受）
+        match self.rt.block_on(launch::launch(&plan)) {
+            Ok(process) => {
+                let pid = process.pid().unwrap_or(0);
+                self.hint_success(format!("已启动，PID {pid}"));
+                self.log(format!("进程已启动，PID {pid}"));
+                self.game = Some(process);
+            }
+            Err(e) => {
+                let text = bcl_core::error::display_error(&e);
+                self.hint_error(format!("启动失败：{text}"));
+                self.log(format!("启动失败：{text}"));
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 消息处理
+    // -----------------------------------------------------------------------
+
+    fn handle_msg(&mut self, msg: Msg) {
+        match msg {
+            Msg::Instances(list) => {
+                let prev = self.current_instance().map(|i| i.id.clone());
+                self.instances = list;
+                if let Some(prev) = prev {
+                    if let Some(idx) = self.instances.iter().position(|i| i.id == prev) {
+                        self.selected = idx;
+                    }
+                }
+                if self.selected >= self.instances.len() {
+                    self.selected = 0;
+                }
+                if self.page == Page::Instance {
+                    self.refresh_mods();
+                }
+            }
+            Msg::Java(list) => {
+                self.java_scanning = false;
+                let n = list.len();
+                self.java_list = list;
+                if n == 0 {
+                    self.hint_error("没有找到可用的 Java");
+                } else {
+                    self.hint_success(format!("已找到 {n} 个 Java"));
+                }
+            }
+            Msg::Manifest(m) => {
+                self.manifest_loading = false;
+                self.manifest = Some(*m);
+            }
+            Msg::Mods(list) => {
+                let n = list.len();
+                self.mods = list;
+                self.hint(format!("已加载 {n} 个模组"));
+            }
+            Msg::Done { title, result } => {
+                self.task = None;
+                match result {
+                    Ok(text) => {
+                        self.hint_success(format!("{title}：{text}"));
+                        self.log(format!("[{title}] {text}"));
+                        self.refresh_instances();
+                    }
+                    Err(e) => {
+                        self.hint_error(format!("{title} 失败：{e}"));
+                        self.log(format!("[{title}] 失败：{e}"));
+                    }
+                }
+            }
+            Msg::Hint(text) => self.hint(text),
+            Msg::Log(line) => self.log(line),
+        }
+    }
+
+    fn poll_background(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            self.handle_msg(msg);
+        }
+
+        // 任务结束后清除
+        if let Some(task) = &self.task {
+            if task.state().is_done() {
+                if task.state() == bcl_core::loader::LoadState::Failed {
+                    if let Some(err) = task.error() {
+                        self.hint_error(format!("{} 失败：{err}", self.task_title));
+                    }
+                }
+                self.task = None;
+            }
+        }
+
+        // 游戏进程
+        if self.game.is_some() {
+            let (lines, exited) = {
+                let game = self.game.as_mut().unwrap();
+                let lines = game.drain_log();
+                let exited = game.child.try_wait().ok().flatten();
+                (lines, exited)
+            };
+
+            for l in lines {
+                self.log.push(l);
+            }
+            if self.log.len() > 1000 {
+                let excess = self.log.len() - 1000;
+                self.log.drain(..excess);
+            }
+
+            if let Some(status) = exited {
+                self.game = None;
+                if status.success() {
+                    self.hint_success("游戏已正常退出");
+                } else {
+                    self.hint_error(format!("游戏异常退出：{status}"));
+                }
+                self.log(format!("游戏进程结束：{status}"));
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 绘制
+    // -----------------------------------------------------------------------
+
+    fn title_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let height = 38.0;
+        egui::Panel::top("titlebar")
+            .exact_size(height)
+            .frame(egui::Frame::NONE.fill(p.panel))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                let response = ui.interact(rect, ui.scope_id().with("titlebar-drag"), Sense::click_and_drag());
+                if response.drag_started() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if response.double_clicked() {
+                    let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(14.0);
+                    // 小 logo
+                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    theme::draw_icon(ui.painter(), logo_rect, theme::Icon::Play, p.primary);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("BCL").size(13.5).strong().color(p.text));
+                    ui.label(
+                        RichText::new("BaoCraft Lanncher")
+                            .size(11.5)
+                            .color(p.text_faint),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        if window_button(ui, p, WindowButton::Close) {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if window_button(ui, p, WindowButton::Maximize) {
+                            let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        }
+                        if window_button(ui, p, WindowButton::Minimize) {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                    });
+                });
+            });
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui, p: Palette) {
+        egui::Panel::left("nav")
+            .exact_size(184.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(10, 14)),
+            )
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                for page in Page::ALL {
+                    let selected = self.page == page;
+                    if widgets::nav_item(ui, p, page.icon(), page.title(), selected).clicked() {
+                        self.page = page;
+                        if page == Page::Instance {
+                            self.refresh_mods();
+                        }
+                        if page == Page::Download && self.manifest.is_none() {
+                            self.load_manifest();
+                        }
+                    }
+                    ui.add_space(2.0);
+                }
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("v{} · {}", bcl_core::VERSION, std::env::consts::OS))
+                            .size(11.0)
+                            .color(p.text_faint),
+                    );
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        let label = if self.dark { "切换到浅色" } else { "切换到深色" };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(label).size(11.5).color(p.text_dim),
+                                )
+                                .fill(egui::Color32::TRANSPARENT)
+                                .corner_radius(theme::RADIUS_SMALL),
+                            )
+                            .clicked()
+                        {
+                            self.dark = !self.dark;
+                            self.settings.set("UiDarkMode", self.dark);
+                            let _ = self.settings.save();
+                            theme::install(ui.ctx(), self.dark);
+                        }
+                    });
+                });
+            });
+    }
+
+    fn bottom_status(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let Some(task) = self.task.clone() else { return };
+        egui::Panel::bottom("statusbar")
+            .exact_size(34.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(14, 6)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{}：{}", self.task_title, task.message()))
+                            .size(12.0)
+                            .color(p.text_dim),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{:.0}%", task.progress() * 100.0))
+                                .size(12.0)
+                                .color(p.primary),
+                        );
+                        let width = (ui.available_width() - 70.0).max(80.0);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+                        let radius = egui::CornerRadius::same(3);
+                        ui.painter().rect_filled(rect, radius, p.border);
+                        let filled = egui::Rect::from_min_size(
+                            rect.min,
+                            Vec2::new(rect.width() * task.progress() as f32, 6.0),
+                        );
+                        ui.painter().rect_filled(filled, radius, p.primary);
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("取消").size(11.5).color(p.danger))
+                                    .fill(Color32::TRANSPARENT)
+                                    .corner_radius(theme::RADIUS_SMALL),
+                            )
+                            .clicked()
+                        {
+                            task.cancel();
+                        }
+                    });
+                });
+            });
+    }
+
+    fn draw_hints(&mut self, ctx: &egui::Context, p: Palette) {
+        let now = ctx.input(|i| i.time);
+        // 初始化时间戳
+        for h in &mut self.hints {
+            if h.born == 0.0 {
+                h.born = now;
+            }
+        }
+        // 超过 3.5 秒的移除
+        self.hints.retain(|h| now - h.born < 3.5);
+
+        if self.hints.is_empty() {
+            return;
+        }
+
+        egui::Area::new(egui::Id::unique("hints"))
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(196.0, -14.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                for hint in &self.hints {
+                    let color = hint.color(p);
+                    egui::Frame::NONE
+                        .fill(p.card)
+                        .corner_radius(theme::RADIUS_ITEM)
+                        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.4)))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                ui.painter().circle_filled(r.center(), 3.5, color);
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(&hint.text).size(12.5).color(p.text));
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_background();
+
+        let p = theme::palette(self.dark);
+
+        self.title_bar(ui, p);
+        self.sidebar(ui, p);
+        self.bottom_status(ui, p);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin::same(18)))
+            .show(ui, |ui| match self.page {
+                Page::Launch => pages::launch::show(self, ui, p),
+                Page::Instance => pages::instance::show(self, ui, p),
+                Page::Download => pages::download::show(self, ui, p),
+                Page::Setup => pages::setup::show(self, ui, p),
+                Page::Other => pages::other::show(self, ui, p),
+            });
+
+        let ctx = ui.ctx().clone();
+        self.draw_hints(&ctx, p);
+
+        // 有任务或游戏在跑时保持重绘
+        if self.task.is_some() || self.game.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+
+        // 截图模式
+        if let Some(path) = self.screenshot_path.clone() {
+            self.frame_count += 1;
+            if self.frame_count == 20 {
+                let target = path.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                    egui::ScreenshotCallback::new(move |image| {
+                        save_png(&target, &image);
+                    }),
+                ));
+                ctx.request_repaint();
+            } else if self.frame_count == 34 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self.settings.save();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 小部件
+// ---------------------------------------------------------------------------
+
+enum WindowButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+fn window_button(ui: &mut egui::Ui, p: Palette, kind: WindowButton) -> bool {
+    let size = Vec2::splat(22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hover = resp.hovered();
+
+    let bg = if hover {
+        match kind {
+            WindowButton::Close => p.danger,
+            _ => p.card_hover,
+        }
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, theme::RADIUS_SMALL, bg);
+    }
+
+    let color = if hover && matches!(kind, WindowButton::Close) {
+        Color32::WHITE
+    } else {
+        p.text_dim
+    };
+    let stroke = egui::Stroke::new(1.3, color);
+    let c = rect.center();
+    let s = 4.5;
+
+    match kind {
+        WindowButton::Minimize => {
+            ui.painter().line_segment(
+                [egui::pos2(c.x - s, c.y + 3.0), egui::pos2(c.x + s, c.y + 3.0)],
+                stroke,
+            );
+        }
+        WindowButton::Maximize => {
+            ui.painter().rect_stroke(
+                egui::Rect::from_center_size(c, Vec2::splat(s * 1.8)),
+                egui::CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+        }
+        WindowButton::Close => {
+            ui.painter()
+                .line_segment([egui::pos2(c.x - s, c.y - s), egui::pos2(c.x + s, c.y + s)], stroke);
+            ui.painter()
+                .line_segment([egui::pos2(c.x + s, c.y - s), egui::pos2(c.x - s, c.y + s)], stroke);
+        }
+    }
+
+    resp.clicked()
+}
+
+/// 按空格拆分参数（支持引号）。
+pub fn split_args(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_quote = false;
+    for ch in text.chars() {
+        match ch {
+            '"' => in_quote = !in_quote,
+            c if c.is_whitespace() && !in_quote => {
+                if !current.is_empty() {
+                    out.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// 把 egui 的截图写成 PNG（仅在 BCL_SCREENSHOT 模式下使用）。
+fn save_png(path: &str, image: &egui::ColorImage) {
+    let [w, h] = image.size;
+    let mut buffer = Vec::with_capacity(w * h * 4);
+    for pixel in &image.pixels {
+        buffer.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b(), pixel.a()]);
+    }
+    match image::RgbaImage::from_raw(w as u32, h as u32, buffer) {
+        Some(img) => match img.save(path) {
+            Ok(()) => log::info!("截图已保存：{path}"),
+            Err(e) => log::error!("保存截图失败：{e}"),
+        },
+        None => log::error!("构造图像失败"),
+    }
+}

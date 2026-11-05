@@ -1,0 +1,155 @@
+# BCL · BaoCraft Lanncher
+
+一个用 **Rust** 重写的跨平台 Minecraft 启动器，参考 [PCL（Plain Craft Launcher）](https://github.com/Meloong-Git/PCL) 的设计与交互，界面与游戏功能保持一致，同时补上 PCL 缺少的跨平台能力。
+
+```
+Windows ✅   Linux ✅   macOS 🚧   Android 📋   iOS 📋
+```
+
+![启动页](docs/screenshots/launch.png)
+
+## 为什么会有这个项目
+
+PCL 是 VB.NET + WPF 写的，这套技术栈被牢牢钉在 Windows 上：注册表、`user32.dll`、`shell32.dll`、MSDelta 补丁、`My.Computer`…… 详见 [docs/LINUX.md](docs/LINUX.md)（里面逐条列出了 12 类硬依赖，附 PCL 源码行号）。
+
+BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套多源下载、同一套启动流水线、同一套设置系统，但底层换成跨平台的实现。
+
+## 功能状态
+
+| 模块 | 状态 | 说明 |
+|---|---|---|
+| 下载引擎 | ✅ | 多文件并发 + 单文件分片 + 断点续传 + 多源竞速 + 已存在文件复用 + SHA1 校验 |
+| 原版安装 | ✅ | jar / 依赖库 / natives / 资源索引 / 资源对象，全部 SHA1 校验 |
+| 启动 | ✅ | `arguments` 与 `minecraftArguments` 双支持、变量替换、实时日志、进程监视 |
+| 实例管理 | ✅ | 扫描、状态判定、`inheritsFrom` 继承、独立设置（内存 / Java） |
+| Java 探测 | ✅ | 环境变量 + PATH + 各平台常见目录递归扫描，解析 `java -version` |
+| 账号 | ✅ | 离线（`OfflinePlayer:` MD5）、微软设备码链路（XBL→XSTS→MC） |
+| Mod 管理 | ✅ | Fabric / Quilt / Forge / NeoForge 元数据解析、启用禁用、删除 |
+| 崩溃分析 | ✅ | 9 类规则匹配，输出原因 + 建议 + 相关模组 |
+| 整合包 | 🟡 | CurseForge / Modrinth / MultiMC 解析已实现，UI 入口待接 |
+| Fabric / Forge 安装器 | 📋 | 计划中 |
+| macOS / Android / iOS | 📋 | 见 [docs/ROADMAP.md](docs/ROADMAP.md) |
+
+## 界面
+
+| 版本管理 | 下载 |
+|---|---|
+| ![版本](docs/screenshots/instance.png) | ![下载](docs/screenshots/download.png) |
+
+| 设置 | 其他 |
+|---|---|
+| ![设置](docs/screenshots/setup.png) | ![其他](docs/screenshots/other.png) |
+
+## 架构
+
+工作区分两个 crate，**核心库完全不依赖 UI**，这是能跨到移动端的前提：
+
+```
+crates/
+  bcl-core/          平台无关的核心库
+    src/loader.rs      ★ 加载器框架（对标 PCL 的 LoaderBase / LoaderTask / LoaderCombo）
+    src/download.rs    ★ 下载引擎（对标 NetFile / NetThread / NetManager）
+    src/http.rs        源改写与多源竞速（对标 DlSourceOrder / DlSourceLoader）
+    src/meta.rs        版本 JSON、rules 求值、inheritsFrom 合并
+    src/install.rs     安装与补全（对标 DlClientFix）
+    src/launch.rs      参数拼装与进程管理（对标 McLaunchArgumentsJVM / McLaunchRun）
+    src/auth.rs        离线 / 微软 / 第三方登录
+    src/java.rs        跨平台 Java 探测
+    src/instance.rs    实例模型（对标 McInstance）
+    src/mods.rs        Mod 扫描与启停
+    src/crash.rs       崩溃分析（对标 CrashAnalyzer）
+    src/modpack.rs     整合包解析
+    src/config.rs      设置系统（对标 Settings.vb）
+    src/paths.rs       跨平台目录布局
+  bcl-ui/            桌面界面（egui / eframe）
+    src/app.rs         主壳：标题栏、导航、页面栈、后台任务
+    src/theme.rs       配色与字体（配色取自 PCL 的 Color2 ~ Color8）
+    src/widgets.rs     基础控件（对标 Controls/）
+    src/pages/         各功能页面（对标 Pages/）
+```
+
+PCL 模块到 BCL 模块的完整映射见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+### 关键设计：加载器抽象
+
+PCL 最核心的设计是把「任何耗时操作」统一成一个有状态机、有进度、可取消的对象。BCL 用 tokio 重写了同一套语义：
+
+```rust
+let task = Task::new("安装 1.20.1");
+task.spawn(async move {
+    let cancel = task.cancel_token();
+    installer.install_version("1.20.1", &task, &cancel).await
+});
+// UI 只需要读 task.state() / task.progress()
+```
+
+五个状态 `Waiting → Loading → Finished / Failed / Canceled`，与 PCL 的 `LoadState` 一一对应。
+
+### 关键设计：下载源
+
+```
+官方源 ──┐
+         ├─ 错峰启动，谁先返回用谁（race_text）
+镜像源 ──┘
+```
+
+`DlSourceLoader` 的 Rust 版：多个源按 `stagger` 错开启动，第一个成功的结果胜出，其余自动丢弃。这解决了「官方源很慢但没死」时一直干等的问题。
+
+## 构建
+
+```bash
+# 需要 Rust 1.80+
+cargo build --release
+
+# 运行（开发）
+cargo run -p bcl-ui
+
+# 测试
+cargo test
+
+# 真实网络冒烟测试（下载引擎）
+cargo run -p bcl-core --example smoke
+
+# 打印各版本的安装计划（不下载）
+cargo run -p bcl-core --example plan
+```
+
+产物：`target/release/bcl`
+
+### 目录约定
+
+程序默认是**绿色便携**的（和 PCL 一致）：
+
+```
+<程序目录>/.minecraft/     游戏目录
+~/.local/share/BCL/        配置目录（Windows: %APPDATA%\BCL，macOS: ~/Library/Application Support/BCL）
+```
+
+可用环境变量覆盖：
+
+| 变量 | 作用 |
+|---|---|
+| `BCL_GAME_DIR` | 指定游戏目录 |
+| `BCL_FONT` | 指定中文字体文件 |
+| `BCL_MS_CLIENT_ID` | 微软登录的 Azure 应用 ID |
+| `BCL_SCREENSHOT` | 截图模式（开发用） |
+| `BCL_PAGE` | 启动时打开的页面（开发用） |
+
+## 与 PCL 的差异
+
+保留的：界面布局、配色、交互习惯、启动流程、下载策略、设置项语义。
+
+改变的：
+
+| PCL | BCL | 原因 |
+|---|---|---|
+| 设置写注册表 | 写 JSON 文件 | Linux/macOS 没有注册表 |
+| `\` 硬编码路径（63 处） | `PathBuf` | 跨平台 |
+| `Thread.Interrupt()` 取消 | `CancelToken` | tokio 下不可用 |
+| DES 加密敏感设置 | 明文 + 日志打码 | 避免伪安全 |
+| MSDelta 增量更新 | 暂不实现 | 需要 Windows API |
+| GBK 编码特判 | UTF-8 | 现代 JVM 默认 UTF-8 |
+
+## 许可
+
+MIT

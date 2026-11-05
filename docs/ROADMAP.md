@@ -1,0 +1,99 @@
+# BCL 路线图
+
+## 目标平台
+
+| 平台 | 状态 | 说明 |
+|---|---|---|
+| **Windows** | ✅ 可用 | 主目标平台，与 PCL 功能对齐 |
+| **Linux** | ✅ 可用 | 当前开发环境，已验证编译/运行/下载 |
+| **macOS** | 🚧 待验证 | 代码路径已跨平台（`paths.rs` / `java.rs` 都有 macOS 分支），缺真机测试与打包 |
+| **Android** | 📋 计划 | egui 有 `eframe` + `android-activity` 后端，核心库无系统依赖，可行性高 |
+| **iOS** | 📋 计划 | 同上，但 App Store 政策与 JVM 沙箱限制是主要障碍 |
+
+> 核心库 `bcl-core` 完全不依赖 UI，也不直接调用任何平台 API——
+> 所有平台相关逻辑都收敛在 `paths.rs` / `java.rs` / `launch.rs` 三个文件的 `#[cfg]` 分支里。
+> 这是后续能扩到移动端的前提。
+
+---
+
+## 阶段
+
+### Phase 1 · 桌面可用（已完成）
+
+- [x] 加载器框架（`Task` / `TaskGroup` / `CancelToken`）
+- [x] 设置系统（68 个设置项，JSON 持久化，实例级覆盖）
+- [x] 多源下载引擎
+  - [x] 多文件并发（`Semaphore`）
+  - [x] 单文件分片（`Range` 请求 + 定位写入）
+  - [x] 断点续传（`.bclpart.json` 记录分片进度）
+  - [x] 多源回退与竞速
+  - [x] 已存在文件复用（跨 `.minecraft` 目录按相对路径 + SHA1 匹配）
+  - [x] SHA1 校验
+- [x] 原版安装（jar / libraries / natives / assets）
+- [x] 版本 JSON 解析、`rules` 求值、`inheritsFrom` 合并
+- [x] 启动参数拼装（`arguments` 与 `minecraftArguments`）
+- [x] 进程启动、日志流式读取、退出检测
+- [x] 跨平台 Java 探测
+- [x] 离线 / 微软登录
+- [x] 实例扫描与状态判定
+- [x] Mod 扫描（Fabric / Quilt / Forge / NeoForge）、启停、删除
+- [x] 崩溃分析（9 类规则）
+- [x] egui 界面：启动 / 版本 / 下载 / 设置 / 其他
+
+### Phase 2 · 功能补齐
+
+- [ ] Fabric 安装器（走 meta 官方 profile，自动继承父版本）
+- [ ] Forge / NeoForge 安装器（调用官方 installer `--installClient`）
+- [ ] Quilt 安装器
+- [ ] 整合包导入 UI（解析已实现，缺入口）
+- [ ] Modrinth / CurseForge 搜索与一键安装
+- [ ] Mod 更新检查（`version_files/update` 批量哈希比对）
+- [ ] 版本导出（打包为整合包）
+- [ ] 多账号管理与快速切换
+- [ ] 下载限速
+- [ ] 增量更新（替代 MSDelta，考虑 bsdiff 或 zstd 字典）
+
+### Phase 3 · macOS
+
+- [ ] 在 macOS 上编译验证
+- [ ] `paths.rs` 的 macOS 分支核对（`~/Library/Application Support`）
+- [ ] Java 探测路径核对（`/Library/Java/JavaVirtualMachines`）
+- [ ] natives 分类器核对（`natives-osx`，注意 Apple Silicon 的 `natives-macos-arm64`）
+- [ ] `.app` 打包与签名
+- [ ] Retina 缩放适配
+
+### Phase 4 · Android
+
+- [ ] 接入 `android-activity` + `eframe` 的 Android 后端
+- [ ] 触摸交互适配（点击热区、滚动手势）
+- [ ] 窄屏布局（底部导航替代左侧栏）
+- [ ] 内置中文字体（系统字体不一定有 CJK）
+- [ ] 存储权限与 Scoped Storage（`Android/data` 访问限制）
+- [ ] JRE 分发（Android 不能依赖系统 Java，需要打包 JVM 或改用其他方案）
+- [ ] 后台保活与通知
+
+> Android 最大的不确定性是 **JVM**：Minecraft Java 版需要真正的 HotSpot 兼容运行时。
+> 可行路径是把 PojavLauncher 那套 JRE 打包方案接进来，工作量不小。
+
+### Phase 5 · iOS
+
+- [ ] 评估可行性（App Store 禁止下载并执行代码，JIT 受限）
+- [ ] 侧载 / 自签方案
+- [ ] 与 Android 共享 JRE 方案
+
+> iOS 是五个平台里最不确定的。即使技术可行，也很难通过 App Store 审核。
+> 计划里保留，但不作为近期目标。
+
+---
+
+## 已知技术债
+
+| 位置 | 问题 | 计划 |
+|---|---|---|
+| `download.rs` | 单文件分片固定切 N 份，没有按实时速度动态加线程（PCL 有） | Phase 2 |
+| `download.rs` | 没有限速 | Phase 2 |
+| `launch.rs` | 没有窗口模式（全屏/窗口化）参数处理 | Phase 2 |
+| `meta.rs` | `rules.features` 全部按 `false` 处理 | 低优先级 |
+| `install.rs` | 资源文件走 `objects/`，没有处理 `virtual/legacy` 映射 | 影响 1.6 以前版本 |
+| `config.rs` | 敏感项明文存储（仅在日志里打码） | 考虑接系统钥匙串 |
+| `modpack.rs` | CurseForge 的 CDN 路径只拼了目录，缺文件名 | Phase 2 |
