@@ -80,8 +80,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.add_space(12.0);
 
         // ---- 右：详情 ----
+        // 减去一点宽度，给滚动条留位置，避免卡片右边框被裁掉
         ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), total_h),
+            Vec2::new((ui.available_width() - 10.0).max(0.0), total_h),
             Layout::top_down(Align::Min),
             |ui| {
                 egui::ScrollArea::vertical()
@@ -157,7 +158,9 @@ fn instance_row(
 
 fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     let Some(inst) = app.current_instance().cloned() else {
+        let height = ui.available_height();
         widgets::card(ui, p, |ui| {
+            ui.set_min_height((height - 30.0).max(0.0));
             widgets::empty_state(ui, p, "左侧选择一个版本");
         });
         return;
