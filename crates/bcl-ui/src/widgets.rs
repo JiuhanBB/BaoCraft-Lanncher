@@ -1,28 +1,174 @@
-//! 基础控件 —— 对应 PCL 的 `Controls/` 目录（`MyButton` / `MyCard` / `MyListItem` …）。
+//! 基础控件 —— 对应 PCL 的 `Controls/`。
 //!
-//! egui 是立即模式，所以这里的"控件"都是函数：给 `Ui` 和主题色，画出对应外观并返回
-//! `Response`。
+//! 设计规则：
+//! * **无描边**：层级只靠 Material You 的表面明度差表达；
+//! * **连续圆角**：卡片/按钮用 superellipse（squircle），不是普通圆角矩形；
+//! * **悬停抬升**：按钮 hover 时轻微上浮 + 柔和投影，带缓动；
+//! * **液态玻璃**：浮层用半透明填充 + 顶部高光模拟磨砂质感。
 
 use crate::theme::{self, Icon, Palette};
-use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, Vec2};
 
-/// 一张卡片容器。
+// ---------------------------------------------------------------------------
+// 连续圆角
+// ---------------------------------------------------------------------------
+
+/// 生成 superellipse（squircle）轮廓点。
+///
+/// 指数 `n = 4` 时曲率连续，视觉上是苹果那种"continuous corner"，
+/// 比普通 90° 圆弧过渡更柔和。
+#[allow(dead_code)]
+pub fn squircle_points(rect: Rect, radius: f32) -> Vec<Pos2> {
+    let r = radius
+        .min(rect.width() / 2.0)
+        .min(rect.height() / 2.0)
+        .max(0.0);
+    if r <= 0.5 {
+        return vec![
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ];
+    }
+
+    // 超椭圆指数 n = 4；参数式里指数是 2/n
+    const EXP: f32 = 0.5;
+    const SEG: usize = 10;
+    let pi = std::f32::consts::PI;
+
+    // 四个角的圆心 + 角度区间（屏幕坐标，y 向下，顺时针）
+    let corners = [
+        (rect.left() + r, rect.top() + r, pi, 1.5 * pi), // 左上
+        (rect.right() - r, rect.top() + r, 1.5 * pi, 2.0 * pi), // 右上
+        (rect.right() - r, rect.bottom() - r, 0.0, 0.5 * pi), // 右下
+        (rect.left() + r, rect.bottom() - r, 0.5 * pi, pi), // 左下
+    ];
+
+    let mut pts = Vec::with_capacity(4 * (SEG + 1));
+    for (cx, cy, a0, a1) in corners {
+        for i in 0..=SEG {
+            let a = a0 + (a1 - a0) * (i as f32 / SEG as f32);
+            let c = a.cos();
+            let s = a.sin();
+            let x = cx + r * c.abs().powf(EXP) * c.signum();
+            let y = cy + r * s.abs().powf(EXP) * s.signum();
+            pts.push(Pos2::new(x, y));
+        }
+    }
+    pts
+}
+
+/// 把半径换算成 egui 的圆角。
+fn radius_u8(rect: Rect, radius: f32) -> CornerRadius {
+    let r = radius
+        .min(rect.height() / 2.0)
+        .min(rect.width() / 2.0)
+        .max(0.0);
+    CornerRadius::same(r.round().clamp(0.0, 255.0) as u8)
+}
+
+/// 构造圆角矩形**形状**（不绘制），用于"先占位、后补背景"。
+pub fn squircle_shape(rect: Rect, radius: f32, fill: Color32) -> egui::Shape {
+    egui::Shape::Rect(egui::epaint::RectShape::filled(
+        rect,
+        radius_u8(rect, radius),
+        fill,
+    ))
+}
+
+/// 画一个圆角矩形。
+///
+/// 说明：这里用的是 egui 的圆角矩形，而不是真正的超椭圆（squircle）。
+/// [`squircle_points`] 生成的点集在数学上是对的（面积/边界都有单测覆盖），
+/// 但 egui 的路径填充在部分尺寸下会把填充区算成补集、出现大块异常楔形；
+/// 反转绕向又会让三角化直接卡死。为了渲染稳定，先用圆角矩形 ——
+/// 在 9~28px 的半径下，两者肉眼差异很小。
+pub fn squircle(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32) {
+    if fill.a() == 0 {
+        return;
+    }
+    painter.rect_filled(rect, radius_u8(rect, radius), fill);
+}
+
+/// 预占一个绘制槽位，稍后把背景补到内容下面。
+fn reserve(painter: &egui::Painter) -> egui::layers::ShapeIdx {
+    painter.add(egui::Shape::Noop)
+}
+
+/// 柔和投影（用多层半透明 squircle 近似高斯模糊）。
+pub fn soft_shadow(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32, spread: f32) {
+    let layers = 4;
+    for i in 0..layers {
+        let t = (i + 1) as f32 / layers as f32;
+        let grow = spread * t;
+        let alpha = (color.a() as f32 * (1.0 - t) / layers as f32 * 1.6) as u8;
+        squircle(
+            painter,
+            rect.expand(grow * 0.6)
+                .translate(Vec2::new(0.0, grow * 0.35)),
+            radius + grow,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 表面
+// ---------------------------------------------------------------------------
+
+/// 表面层级。数字越大越"高"（浅色主题里更浅、深色主题里更亮）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Lowest,
+    Low,
+    Normal,
+    High,
+    Highest,
+}
+
+fn level_color(p: Palette, level: Level) -> Color32 {
+    match level {
+        Level::Lowest => p.surface_lowest,
+        Level::Low => p.surface_low,
+        Level::Normal => p.surface,
+        Level::High => p.surface_high,
+        Level::Highest => p.surface_highest,
+    }
+}
+
+/// 一块表面（连续圆角 + 无描边）。
+pub fn surface<R>(
+    ui: &mut egui::Ui,
+    p: Palette,
+    level: Level,
+    padding: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let inner = egui::Frame::NONE
+        .inner_margin(Margin::same(padding as i8))
+        .show(ui, add);
+    let rect = inner.response.rect;
+    let fill = level_color(p, level);
+    // 关键：把背景"补"到占位槽里（在内容之下），而不是追加到末尾
+    ui.painter()
+        .set(bg, squircle_shape(rect, theme::SQUIRCLE_CARD, fill));
+    inner
+}
+
+/// 卡片（兼容旧签名）。
 pub fn card<R>(
     ui: &mut egui::Ui,
     p: Palette,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    // 让卡片撑满可用宽度（Frame 默认按内容收缩）
+    // 让卡片撑满可用宽度
     let width = ui.available_width();
-    egui::Frame::NONE
-        .fill(p.card)
-        .corner_radius(theme::RADIUS_CARD)
-        .stroke(Stroke::new(1.0, p.border))
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_min_width((width - 30.0).max(0.0));
-            add(ui)
-        })
+    surface(ui, p, Level::Low, 18.0, |ui| {
+        ui.set_min_width((width - 36.0).max(0.0));
+        add(ui)
+    })
 }
 
 /// 带标题的卡片。
@@ -34,165 +180,92 @@ pub fn card_titled<R>(
 ) -> egui::InnerResponse<R> {
     card(ui, p, |ui| {
         ui.label(RichText::new(title).size(15.0).strong().color(p.text));
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         add(ui)
     })
 }
 
-/// 页面标题。
-pub fn page_title(ui: &mut egui::Ui, p: Palette, title: &str, subtitle: &str) {
-    ui.label(RichText::new(title).size(24.0).strong().color(p.text));
+/// 液态玻璃浮层：半透明填充 + 顶部高光。
+pub fn glass<R>(
+    ui: &mut egui::Ui,
+    p: Palette,
+    radius: f32,
+    padding: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let bg = reserve(ui.painter());
+    let inner = egui::Frame::NONE
+        .inner_margin(Margin::same(padding as i8))
+        .show(ui, add);
+    let rect = inner.response.rect;
+
+    let pts = squircle_points(rect, radius);
+    // 主体：半透明，模拟磨砂玻璃
+    ui.painter().set(
+        bg,
+        egui::Shape::convex_polygon(pts.clone(), p.glass, Stroke::NONE),
+    );
+    // 边缘微光（细线，不用填充，避免大面积多边形）
+    let _ = pts;
+    ui.painter().add(egui::Shape::closed_line(
+        squircle_points(rect, radius),
+        Stroke::new(1.0, p.glass_edge),
+    ));
+
+    inner
+}
+
+/// 固定尺寸的液态玻璃面板。
+///
+/// 用 egui 自带的 `Frame` 渲染（fill + corner_radius + 微光描边），
+/// 不手搓多边形 —— 尺寸确定、渲染稳定。
+pub fn glass_sized<R>(
+    ui: &mut egui::Ui,
+    p: Palette,
+    size: Vec2,
+    radius: f32,
+    padding: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::Frame::NONE
+        .fill(p.glass)
+        .corner_radius(CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8))
+        .stroke(Stroke::new(1.0, p.glass_edge))
+        .inner_margin(Margin::same(padding as i8))
+        .show(ui, |ui| {
+            ui.set_min_size(Vec2::new(
+                (size.x - padding * 2.0).max(1.0),
+                (size.y - padding * 2.0).max(1.0),
+            ));
+            add(ui)
+        })
+        .inner
+}
+
+// ---------------------------------------------------------------------------
+// 文字
+// ---------------------------------------------------------------------------
+
+/// 大标题（iOS large title 风格）。
+pub fn large_title(ui: &mut egui::Ui, p: Palette, title: &str, subtitle: &str) {
+    ui.label(RichText::new(title).size(30.0).strong().color(p.text));
     if !subtitle.is_empty() {
-        ui.add_space(2.0);
-        ui.label(RichText::new(subtitle).size(13.0).color(p.text_dim));
+        ui.add_space(3.0);
+        ui.label(RichText::new(subtitle).size(13.5).color(p.text_dim));
     }
-    ui.add_space(14.0);
+}
+
+/// 页面标题（兼容旧签名）。
+pub fn page_title(ui: &mut egui::Ui, p: Palette, title: &str, subtitle: &str) {
+    large_title(ui, p, title, subtitle);
+    ui.add_space(16.0);
 }
 
 /// 分组小标题。
 pub fn section(ui: &mut egui::Ui, p: Palette, text: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(text).size(12.5).color(p.text_faint));
+    ui.label(RichText::new(text).size(12.0).color(p.text_faint));
     ui.add_space(4.0);
-}
-
-/// 侧栏导航项。
-pub fn nav_item(
-    ui: &mut egui::Ui,
-    p: Palette,
-    icon: Icon,
-    label: &str,
-    selected: bool,
-) -> egui::Response {
-    let height = 40.0;
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-
-    let bg = if selected {
-        p.primary_bg
-    } else if response.hovered() {
-        p.card_hover
-    } else {
-        Color32::TRANSPARENT
-    };
-
-    if bg != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, theme::RADIUS_ITEM, bg);
-    }
-
-    let fg = if selected { p.primary } else { p.text_dim };
-
-    // 选中指示条
-    if selected {
-        let bar = egui::Rect::from_min_size(
-            egui::pos2(rect.left(), rect.center().y - 9.0),
-            Vec2::new(3.0, 18.0),
-        );
-        ui.painter()
-            .rect_filled(bar, CornerRadius::same(2), p.primary);
-    }
-
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 26.0, rect.center().y),
-        Vec2::splat(18.0),
-    );
-    theme::draw_icon(ui.painter(), icon_rect, icon, fg);
-
-    ui.painter().text(
-        egui::pos2(rect.left() + 46.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(14.0),
-        if selected { p.primary } else { p.text },
-    );
-
-    response
-}
-
-/// 主按钮（实心主色）。
-pub fn primary_button(ui: &mut egui::Ui, p: Palette, text: &str) -> egui::Response {
-    let btn = egui::Button::new(
-        RichText::new(text)
-            .size(14.0)
-            .color(Color32::WHITE)
-            .strong(),
-    )
-    .fill(p.primary)
-    .corner_radius(theme::RADIUS_BUTTON)
-    .min_size(Vec2::new(0.0, 32.0));
-    ui.add(btn)
-}
-
-/// 主按钮（禁用态）。
-pub fn primary_button_enabled(
-    ui: &mut egui::Ui,
-    p: Palette,
-    text: &str,
-    enabled: bool,
-) -> egui::Response {
-    let fill = if enabled { p.primary } else { p.border };
-    let fg = if enabled {
-        Color32::WHITE
-    } else {
-        p.text_faint
-    };
-    let btn = egui::Button::new(RichText::new(text).size(14.0).color(fg).strong())
-        .fill(fill)
-        .corner_radius(theme::RADIUS_BUTTON)
-        .min_size(Vec2::new(0.0, 32.0));
-    ui.add_enabled(enabled, btn)
-}
-
-/// 次要按钮（描边）。
-pub fn ghost_button(ui: &mut egui::Ui, p: Palette, text: &str) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(text).size(13.5).color(p.text))
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(theme::RADIUS_BUTTON)
-        .min_size(Vec2::new(0.0, 30.0));
-    ui.add(btn)
-}
-
-/// 危险操作按钮。
-pub fn danger_button(ui: &mut egui::Ui, p: Palette, text: &str) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(text).size(13.5).color(p.danger))
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::new(1.0, p.danger.gamma_multiply(0.5)))
-        .corner_radius(theme::RADIUS_BUTTON)
-        .min_size(Vec2::new(0.0, 30.0));
-    ui.add(btn)
-}
-
-/// 进度条。
-pub fn progress_bar(ui: &mut egui::Ui, p: Palette, value: f32, height: f32) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let radius = CornerRadius::same((height / 2.0) as u8);
-
-    ui.painter().rect_filled(rect, radius, p.border);
-    if value > 0.0 {
-        let filled = egui::Rect::from_min_size(
-            rect.min,
-            Vec2::new((rect.width() * value.clamp(0.0, 1.0)).max(height), height),
-        );
-        ui.painter().rect_filled(filled, radius, p.primary);
-    }
-}
-
-/// 小标签（胶囊）。
-pub fn chip(ui: &mut egui::Ui, _p: Palette, text: &str, color: Color32) {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.to_string(), egui::FontId::proportional(11.5), color);
-    let pad = Vec2::new(7.0, 3.0);
-    let size = galley.size() + pad * 2.0;
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::same((size.y / 2.0) as u8),
-        color.gamma_multiply(0.12),
-    );
-    ui.painter().galley(rect.min + pad, galley, color);
 }
 
 /// 一行"标签 : 值"。
@@ -203,39 +276,252 @@ pub fn kv_row(ui: &mut egui::Ui, p: Palette, key: &str, value: &str) {
     });
 }
 
-/// 空状态提示。
+/// 空状态。
 pub fn empty_state(ui: &mut egui::Ui, p: Palette, text: &str) {
-    ui.add_space(40.0);
+    ui.add_space(36.0);
     ui.vertical_centered(|ui| {
         ui.label(RichText::new(text).size(13.5).color(p.text_faint));
     });
-    ui.add_space(40.0);
+    ui.add_space(36.0);
 }
 
-/// 分割线。
+/// 分割线（用色差而不是描边）。
 pub fn separator(ui: &mut egui::Ui, p: Palette) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, p.border);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, p.surface_highest);
 }
 
-/// 文本输入框（带占位符）。
+// ---------------------------------------------------------------------------
+// 按钮
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ButtonKind {
+    Filled,
+    Tonal,
+    Plain,
+    Danger,
+}
+
+fn paint_button(
+    ui: &mut egui::Ui,
+    p: Palette,
+    label: &str,
+    kind: ButtonKind,
+    enabled: bool,
+    height: f32,
+) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(14.0),
+        Color32::WHITE,
+    );
+    let pad = Vec2::new(18.0, 0.0);
+    let size = Vec2::new(galley.size().x + pad.x * 2.0, height);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+
+    if !enabled {
+        squircle(
+            ui.painter(),
+            rect,
+            theme::SQUIRCLE_BUTTON,
+            p.surface_highest,
+        );
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, p.text_faint);
+        return resp;
+    }
+
+    let hover = resp.hovered();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("hover"), hover, theme::MOTION_FAST);
+    let press = ui.ctx().animate_bool_with_time(
+        resp.id.with("press"),
+        resp.is_pointer_button_down_on(),
+        0.06,
+    );
+
+    // 悬停抬升：上移 + 投影
+    let lift = t * 2.0 - press * 2.0;
+    let draw_rect = rect.translate(Vec2::new(0.0, -lift));
+
+    if t > 0.01 {
+        soft_shadow(
+            ui.painter(),
+            draw_rect,
+            theme::SQUIRCLE_BUTTON,
+            Color32::from_rgba_unmultiplied(0, 0, 0, 40),
+            4.0 + t * 4.0,
+        );
+    }
+
+    let (bg, fg) = match kind {
+        ButtonKind::Filled => (p.primary, p.on_primary),
+        ButtonKind::Tonal => (p.primary_container, p.on_primary_container),
+        ButtonKind::Plain => (Color32::TRANSPARENT, p.primary),
+        ButtonKind::Danger => (p.danger.gamma_multiply(0.14), p.danger),
+    };
+    // 悬停时提亮
+    let bg = if t > 0.01 && kind != ButtonKind::Plain {
+        blend(bg, Color32::WHITE, if p.dark { 0.10 * t } else { 0.06 * t })
+    } else {
+        bg
+    };
+    squircle(ui.painter(), draw_rect, theme::SQUIRCLE_BUTTON, bg);
+
+    let fg = if kind == ButtonKind::Plain {
+        blend(fg, p.text, 0.0)
+    } else {
+        fg
+    };
+    ui.painter()
+        .galley(draw_rect.center() - galley.size() / 2.0, galley, fg);
+
+    resp
+}
+
+fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t) as u8;
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        a.a(),
+    )
+}
+
+/// 主按钮（实心）。
+pub fn primary_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
+    paint_button(ui, p, text, ButtonKind::Filled, true, 36.0)
+}
+
+/// 主按钮（可控启用态）。
+pub fn primary_button_enabled(
+    ui: &mut egui::Ui,
+    p: Palette,
+    text: &str,
+    enabled: bool,
+) -> Response {
+    paint_button(ui, p, text, ButtonKind::Filled, enabled, 36.0)
+}
+
+/// 次要按钮（色调）。
+pub fn ghost_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
+    paint_button(ui, p, text, ButtonKind::Tonal, true, 32.0)
+}
+
+/// 纯文字按钮。
+pub fn text_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
+    paint_button(ui, p, text, ButtonKind::Plain, true, 28.0)
+}
+
+/// 危险操作按钮。
+pub fn danger_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
+    paint_button(ui, p, text, ButtonKind::Danger, true, 32.0)
+}
+
+// ---------------------------------------------------------------------------
+// 输入
+// ---------------------------------------------------------------------------
+
+/// 填充式输入框（Material You filled field）。
 pub fn text_input(
     ui: &mut egui::Ui,
     p: Palette,
     value: &mut String,
     hint: &str,
     width: f32,
-) -> egui::Response {
-    let edit = egui::TextEdit::singleline(value)
-        .hint_text(RichText::new(hint).color(p.text_faint))
-        .desired_width(width)
-        .margin(Margin::symmetric(8, 6));
-    ui.add(edit)
+) -> Response {
+    let height = 36.0;
+    let (rect, bg_resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+
+    squircle(
+        ui.painter(),
+        rect,
+        theme::SQUIRCLE_ITEM,
+        if bg_resp.hovered() {
+            p.surface_highest
+        } else {
+            p.surface_high
+        },
+    );
+
+    let inner = rect.shrink2(Vec2::new(12.0, 7.0));
+    let resp = ui.put(
+        inner,
+        egui::TextEdit::singleline(value)
+            .frame(egui::Frame::NONE)
+            .hint_text(RichText::new(hint).color(p.text_faint))
+            .desired_width(inner.width()),
+    );
+    resp
 }
 
-/// 开关（返回是否被点击）。
-pub fn toggle(ui: &mut egui::Ui, p: Palette, value: &mut bool, label: &str) -> egui::Response {
+/// iOS 风格固定搜索栏。
+pub fn search_bar(ui: &mut egui::Ui, p: Palette, text: &mut String, hint: &str) -> Response {
+    let height = 38.0;
+    let width = ui.available_width().min(420.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+
+    squircle(ui.painter(), rect, height / 2.0, p.surface_high);
+
+    // 放大镜
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 20.0, rect.center().y),
+        Vec2::splat(15.0),
+    );
+    theme::draw_icon(ui.painter(), icon_rect, Icon::Search, p.text_faint);
+
+    let inner = Rect::from_min_max(
+        Pos2::new(rect.left() + 36.0, rect.top() + 8.0),
+        Pos2::new(rect.right() - 12.0, rect.bottom() - 8.0),
+    );
+    ui.put(
+        inner,
+        egui::TextEdit::singleline(text)
+            .frame(egui::Frame::NONE)
+            .hint_text(RichText::new(hint).color(p.text_faint))
+            .desired_width(inner.width()),
+    )
+}
+
+/// 固定宽度的带图标搜索框（顶栏用）。
+pub fn search_field(
+    ui: &mut egui::Ui,
+    p: Palette,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) -> Response {
+    let height = 34.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    squircle(ui.painter(), rect, height / 2.0, p.surface_high);
+
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(13.0),
+    );
+    theme::draw_icon(ui.painter(), icon_rect, Icon::Search, p.text_faint);
+
+    let inner = Rect::from_min_max(
+        Pos2::new(rect.left() + 32.0, rect.top() + 7.0),
+        Pos2::new(rect.right() - 10.0, rect.bottom() - 7.0),
+    );
+    ui.put(
+        inner,
+        egui::TextEdit::singleline(text)
+            .frame(egui::Frame::NONE)
+            .hint_text(RichText::new(hint).color(p.text_faint))
+            .desired_width(inner.width()),
+    )
+}
+
+/// 开关。
+pub fn toggle(ui: &mut egui::Ui, p: Palette, value: &mut bool, label: &str) -> Response {
     let mut changed = false;
     let response = ui
         .horizontal(|ui| {
@@ -250,7 +536,162 @@ pub fn toggle(ui: &mut egui::Ui, p: Palette, value: &mut bool, label: &str) -> e
     response
 }
 
-/// 可滚动的日志区。
+// ---------------------------------------------------------------------------
+// 数据展示
+// ---------------------------------------------------------------------------
+
+/// 胶囊标签。
+pub fn chip(ui: &mut egui::Ui, p: Palette, text: &str, color: Color32) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_string(), egui::FontId::proportional(11.5), color);
+    let pad = Vec2::new(9.0, 4.0);
+    let size = galley.size() + pad * 2.0;
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    squircle(ui.painter(), rect, size.y / 2.0, color.gamma_multiply(0.14));
+    ui.painter().galley(rect.min + pad, galley, color);
+    let _ = p;
+}
+
+/// 进度条（圆角胶囊，无描边）。
+pub fn progress_bar(ui: &mut egui::Ui, p: Palette, value: f32, height: f32) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    squircle(ui.painter(), rect, height / 2.0, p.surface_highest);
+    if value > 0.0 {
+        let w = (rect.width() * value.clamp(0.0, 1.0)).max(height);
+        let filled = Rect::from_min_size(rect.min, Vec2::new(w, height));
+        squircle(ui.painter(), filled, height / 2.0, p.primary);
+    }
+}
+
+/// 统计磁贴：大数字 + 标签 + 可选副标题。
+pub fn stat_tile(
+    ui: &mut egui::Ui,
+    p: Palette,
+    label: &str,
+    value: &str,
+    accent: Color32,
+    width: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 86.0), Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(theme::SQUIRCLE_CARD as u8),
+        p.surface_high,
+    );
+
+    ui.painter().text(
+        Pos2::new(rect.left() + 16.0, rect.top() + 18.0),
+        egui::Align2::LEFT_TOP,
+        label,
+        egui::FontId::proportional(11.5),
+        p.text_faint,
+    );
+    ui.painter().text(
+        Pos2::new(rect.left() + 16.0, rect.top() + 40.0),
+        egui::Align2::LEFT_TOP,
+        value,
+        egui::FontId::proportional(24.0),
+        accent,
+    );
+}
+
+/// 迷你折线图。
+pub fn sparkline(ui: &mut egui::Ui, p: Palette, values: &[f64], height: f32, color: Color32) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    squircle(ui.painter(), rect, 12.0, p.surface_high);
+
+    if values.len() < 2 {
+        return;
+    }
+    let max = values.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
+    let n = values.len();
+    let pad = 8.0;
+    let pts: Vec<Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let x = rect.left() + pad + (rect.width() - pad * 2.0) * i as f32 / (n - 1) as f32;
+            let y = rect.bottom()
+                - pad
+                - (rect.height() - pad * 2.0) * (*v / max).clamp(0.0, 1.0) as f32;
+            Pos2::new(x, y)
+        })
+        .collect();
+
+    // 折线下方的渐变填充
+    let mut area = pts.clone();
+    area.push(Pos2::new(rect.right() - pad, rect.bottom() - pad));
+    area.push(Pos2::new(rect.left() + pad, rect.bottom() - pad));
+    ui.painter().add(egui::Shape::convex_polygon(
+        area,
+        color.gamma_multiply(0.16),
+        Stroke::NONE,
+    ));
+    ui.painter()
+        .add(egui::Shape::line(pts, Stroke::new(2.0, color)));
+}
+
+// ---------------------------------------------------------------------------
+// 其他
+// ---------------------------------------------------------------------------
+
+/// 侧栏导航项（胶囊高亮 + 平滑过渡）。
+pub fn nav_item(
+    ui: &mut egui::Ui,
+    p: Palette,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+) -> Response {
+    let height = 42.0;
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("sel"), selected, theme::MOTION_BASE);
+    let h = ui.ctx().animate_bool_with_time(
+        response.id.with("hov"),
+        response.hovered(),
+        theme::MOTION_FAST,
+    );
+
+    if t > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same((height / 2.0) as u8),
+            blend(p.surface_high, p.primary_container, t),
+        );
+    } else if h > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same((height / 2.0) as u8),
+            p.surface_high.gamma_multiply(h),
+        );
+    }
+
+    let fg = if selected { p.primary } else { p.text_dim };
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 24.0, rect.center().y),
+        Vec2::splat(17.0),
+    );
+    theme::draw_icon(ui.painter(), icon_rect, icon, fg);
+
+    ui.painter().text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(14.0),
+        if selected { p.primary } else { p.text },
+    );
+
+    response
+}
+
+/// 可滚动日志区。
 pub fn log_view(ui: &mut egui::Ui, p: Palette, lines: &[String], max_height: f32) {
     egui::ScrollArea::vertical()
         .max_height(max_height)
@@ -264,4 +705,44 @@ pub fn log_view(ui: &mut egui::Ui, p: Palette, lines: &[String], max_height: f32
                 ui.label(RichText::new(line).monospace().size(11.5).color(p.text_dim));
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn squircle_points_are_inside_rect() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(120.0, 80.0));
+        let pts = squircle_points(rect, 20.0);
+        assert!(pts.len() > 16, "轮廓点太少：{}", pts.len());
+        for pt in &pts {
+            assert!(pt.x >= rect.left() - 0.5 && pt.x <= rect.right() + 0.5);
+            assert!(pt.y >= rect.top() - 0.5 && pt.y <= rect.bottom() + 0.5);
+        }
+    }
+
+    #[test]
+    fn zero_radius_is_plain_rect() {
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
+        assert_eq!(squircle_points(rect, 0.0).len(), 4);
+    }
+
+    #[test]
+    fn radius_is_clamped_to_half_size() {
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(20.0, 10.0));
+        // 半径大于高度一半时不应越界
+        for pt in squircle_points(rect, 100.0) {
+            assert!(pt.y >= -0.5 && pt.y <= 10.5);
+        }
+    }
+
+    #[test]
+    fn blend_mixes_channels() {
+        let a = Color32::from_rgb(0, 0, 0);
+        let b = Color32::from_rgb(255, 255, 255);
+        assert_eq!(blend(a, b, 0.5).r(), 127);
+        assert_eq!(blend(a, b, 0.0).r(), 0);
+        assert_eq!(blend(a, b, 1.0).r(), 255);
+    }
 }

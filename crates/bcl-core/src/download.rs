@@ -277,6 +277,7 @@ impl Downloader {
                 if matches!(result, Ok(Outcome::Skipped)) {
                     skipped_counter.fetch_add(1, Ordering::Relaxed);
                 }
+                crate::stats::DOWNLOAD.add_file();
                 let done = done_files.fetch_add(1, Ordering::Relaxed) + 1;
                 task_inner.set_message(format!("已完成 {done}/{file_count}"));
                 if total_bytes > 0 {
@@ -550,6 +551,7 @@ impl ChunkFetcher {
                 Some(Ok(chunk)) => {
                     file.write_all(&chunk).await?;
                     counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                    crate::stats::DOWNLOAD.add_bytes(chunk.len() as u64);
                 }
                 Some(Err(e)) => return Err(anyhow::Error::new(e).context("读取数据流失败")),
                 None => break,
@@ -737,6 +739,7 @@ async fn fetch_range_once(
         write_at(&file, &chunk, offset)?;
         offset += chunk.len() as u64;
         counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        crate::stats::DOWNLOAD.add_bytes(chunk.len() as u64);
     }
     Ok(())
 }

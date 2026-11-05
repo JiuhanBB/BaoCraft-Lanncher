@@ -22,13 +22,14 @@ use bcl_core::modrinth;
 use bcl_core::mods::ModInfo;
 use bcl_core::paths::PATHS;
 use bcl_core::server::{ServerEntry, ServerStatus};
-use egui::{Color32, RichText, Sense, Vec2};
+use egui::{Align, Color32, Layout, Pos2, Rect, RichText, Sense, Vec2};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 /// 顶层页面。对应 PCL 的 `FormMain.PageType`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
+    Dashboard,
     Launch,
     Instance,
     Download,
@@ -40,6 +41,7 @@ pub enum Page {
 impl Page {
     pub fn title(self) -> &'static str {
         match self {
+            Page::Dashboard => "概览",
             Page::Launch => "启动",
             Page::Instance => "版本",
             Page::Download => "下载",
@@ -51,6 +53,7 @@ impl Page {
 
     pub fn icon(self) -> theme::Icon {
         match self {
+            Page::Dashboard => theme::Icon::Dashboard,
             Page::Launch => theme::Icon::Play,
             Page::Instance => theme::Icon::Layers,
             Page::Download => theme::Icon::Download,
@@ -60,7 +63,8 @@ impl Page {
         }
     }
 
-    pub const ALL: [Page; 6] = [
+    pub const ALL: [Page; 7] = [
+        Page::Dashboard,
         Page::Launch,
         Page::Instance,
         Page::Download,
@@ -214,6 +218,20 @@ pub struct App {
     pub show_snapshots: bool,
     pub search: String,
 
+    // 外壳
+    /// 底部面板目标高度（吸附值）
+    pub sheet_target: f32,
+    /// 底部面板当前高度
+    pub sheet_height: f32,
+    /// 顶栏搜索框
+    pub palette_query: String,
+    /// 搜索下拉是否展开
+    pub palette_open: bool,
+    /// 下载速度采样器
+    pub speed: bcl_core::stats::SpeedSampler,
+    /// 本次运行起点
+    pub started_at: std::time::Instant,
+
     // 联机
     pub servers: Vec<ServerEntry>,
     pub server_selected: usize,
@@ -274,6 +292,10 @@ impl App {
         }));
 
         let dark = settings.get_bool("UiDarkMode");
+        let seed = settings.get_string("UiSeed");
+        if !seed.is_empty() {
+            theme::set_seed(&seed);
+        }
         theme::install(&cc.egui_ctx, dark);
 
         let login_name = {
@@ -295,7 +317,7 @@ impl App {
             rx,
             settings,
             dark,
-            page: Page::Launch,
+            page: Page::Dashboard,
             hints: Vec::new(),
             instances: Vec::new(),
             selected: 0,
@@ -321,6 +343,12 @@ impl App {
             manifest_loading: false,
             show_snapshots: false,
             search: String::new(),
+            sheet_target: 0.0,
+            sheet_height: 0.0,
+            palette_query: String::new(),
+            palette_open: false,
+            speed: bcl_core::stats::SpeedSampler::default(),
+            started_at: std::time::Instant::now(),
             servers: Vec::new(),
             server_selected: 0,
             server_states: std::collections::HashMap::new(),
@@ -384,7 +412,8 @@ impl App {
                 "link" | "server" => Page::Link,
                 "setup" | "settings" => Page::Setup,
                 "other" | "about" => Page::Other,
-                _ => Page::Launch,
+                "launch" => Page::Launch,
+                _ => Page::Dashboard,
             };
         }
 
@@ -1471,7 +1500,7 @@ impl App {
                         }
                     }
                 }
-                if self.page == Page::Instance {
+                if self.page == Page::Instance || self.page == Page::Dashboard {
                     self.refresh_mods();
                 }
                 // 截图 / 调试用
@@ -1648,110 +1677,60 @@ impl App {
     // 绘制
     // -----------------------------------------------------------------------
 
-    fn title_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
-        let height = 38.0;
-        egui::Panel::top("titlebar")
-            .exact_size(height)
-            .frame(egui::Frame::NONE.fill(p.panel))
+    /// 顶部栏：液态玻璃 + 固定搜索 + 窗口控制。
+    fn top_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let ctx = ui.ctx().clone();
+
+        egui::Panel::top("topbar")
+            .exact_size(72.0)
+            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin {
+                left: 16,
+                right: 16,
+                top: 10,
+                bottom: 6,
+            }))
             .show(ui, |ui| {
-                let rect = ui.max_rect();
-                let response = ui.interact(
-                    rect,
-                    ui.scope_id().with("titlebar-drag"),
-                    Sense::click_and_drag(),
-                );
-                if response.drag_started() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                if response.double_clicked() {
-                    let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                }
-
-                ui.horizontal_centered(|ui| {
-                    ui.add_space(14.0);
-                    // 小 logo
-                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    theme::draw_icon(ui.painter(), logo_rect, theme::Icon::Play, p.primary);
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("BCL").size(13.5).strong().color(p.text));
-                    ui.label(
-                        RichText::new("BaoCraft Lanncher")
-                            .size(11.5)
-                            .color(p.text_faint),
-                    );
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let size = egui::vec2(ui.available_width(), 54.0);
+                widgets::glass_sized(ui, p, size, 26.0, 0.0, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.add_space(22.0);
+                        ui.label(
+                            RichText::new(self.page.title())
+                                .size(16.0)
+                                .strong()
+                                .color(p.text),
+                        );
                         ui.add_space(6.0);
-                        if window_button(ui, p, WindowButton::Close) {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if window_button(ui, p, WindowButton::Maximize) {
-                            let maximized =
-                                ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-                            ui.ctx()
-                                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                        }
-                        if window_button(ui, p, WindowButton::Minimize) {
-                            ui.ctx()
-                                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                        }
-                    });
-                });
-            });
-    }
+                        ui.label(
+                            RichText::new(bcl_core::APP_NAME)
+                                .size(11.0)
+                                .color(p.text_faint),
+                        );
 
-    fn sidebar(&mut self, ui: &mut egui::Ui, p: Palette) {
-        egui::Panel::left("nav")
-            .exact_size(184.0)
-            .resizable(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(10, 14)),
-            )
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                for page in Page::ALL {
-                    let selected = self.page == page;
-                    if widgets::nav_item(ui, p, page.icon(), page.title(), selected).clicked() {
-                        self.page = page;
-                        if page == Page::Instance {
-                            self.refresh_mods();
+                        // 拖动区
+                        let drag_w = (ui.available_width() - 500.0).max(20.0);
+                        let (_, drag_resp) = ui
+                            .allocate_exact_size(Vec2::new(drag_w, 44.0), Sense::click_and_drag());
+                        if drag_resp.drag_started() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                         }
-                        if page == Page::Download && self.manifest.is_none() {
-                            self.load_manifest();
+                        if drag_resp.double_clicked() {
+                            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                         }
-                        if page == Page::Link {
-                            self.ping_servers();
-                        }
-                    }
-                    ui.add_space(2.0);
-                }
 
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!("v{} · {}", bcl_core::VERSION, std::env::consts::OS))
-                            .size(11.0)
-                            .color(p.text_faint),
-                    );
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        let label = if self.dark {
-                            "切换到浅色"
-                        } else {
-                            "切换到深色"
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(label).size(11.5).color(p.text_dim),
-                                )
-                                .fill(egui::Color32::TRANSPARENT)
-                                .corner_radius(theme::RADIUS_SMALL),
-                            )
+                        let resp = widgets::search_field(
+                            ui,
+                            p,
+                            &mut self.palette_query,
+                            "搜索页面、实例、服务器…",
+                            300.0,
+                        );
+                        self.palette_open =
+                            resp.has_focus() && !self.palette_query.trim().is_empty();
+
+                        ui.add_space(8.0);
+                        if widgets::text_button(ui, p, if self.dark { "浅色" } else { "深色" })
                             .clicked()
                         {
                             self.dark = !self.dark;
@@ -1759,61 +1738,360 @@ impl App {
                             let _ = self.settings.save();
                             theme::install(ui.ctx(), self.dark);
                         }
+
+                        ui.add_space(8.0);
+                        if window_button(ui, p, WindowButton::Close) {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if window_button(ui, p, WindowButton::Maximize) {
+                            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        }
+                        if window_button(ui, p, WindowButton::Minimize) {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                        ui.add_space(12.0);
                     });
                 });
             });
     }
 
-    fn bottom_status(&mut self, ui: &mut egui::Ui, p: Palette) {
-        let Some(task) = self.task.clone() else {
+    /// 搜索下拉结果（Spotlight 风格）。
+    fn palette_overlay(&mut self, ctx: &egui::Context, p: Palette, screen: Rect) {
+        let query = self.palette_query.trim().to_lowercase();
+        if query.is_empty() {
             return;
-        };
-        egui::Panel::bottom("statusbar")
-            .exact_size(34.0)
-            .frame(
-                egui::Frame::NONE
-                    .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(14, 6)),
-            )
+        }
+
+        // 收集匹配项
+        let mut results: Vec<(String, String, Page, Option<usize>)> = Vec::new();
+        for page in Page::ALL {
+            if page.title().to_lowercase().contains(&query) {
+                results.push((page.title().to_string(), "页面".into(), page, None));
+            }
+        }
+        for (idx, inst) in self.instances.iter().enumerate() {
+            if inst.id.to_lowercase().contains(&query) {
+                results.push((
+                    inst.display_name(),
+                    format!("版本 · {}", inst.id),
+                    Page::Instance,
+                    Some(idx),
+                ));
+            }
+        }
+        for (idx, entry) in self.servers.iter().enumerate() {
+            if entry.name.to_lowercase().contains(&query)
+                || entry.address.to_lowercase().contains(&query)
+            {
+                results.push((
+                    entry.name.clone(),
+                    format!("服务器 · {}", entry.display_address()),
+                    Page::Link,
+                    Some(idx),
+                ));
+            }
+        }
+        results.truncate(8);
+
+        let width = 420.0_f32;
+        egui::Area::new(egui::Id::unique("palette"))
+            .fixed_pos(Pos2::new(screen.left() + 250.0, screen.top() + 74.0))
+            .order(egui::Order::Tooltip)
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                widgets::glass(ui, p, 22.0, 8.0, |ui| {
+                    ui.set_min_width(width - 20.0);
+                    ui.set_max_width(width - 20.0);
+                    if results.is_empty() {
+                        ui.label(RichText::new("没有匹配项").size(12.5).color(p.text_faint));
+                    }
+                    for (title, kind, page, idx) in &results {
+                        let resp = ui.horizontal(|ui| {
+                            ui.label(RichText::new(title).size(13.5).color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(kind).size(11.0).color(p.text_faint));
+                            });
+                        });
+                        let resp = ui.interact(
+                            resp.response.rect,
+                            ui.scope_id().with(("palette-item", title)),
+                            Sense::click(),
+                        );
+                        if resp.hovered() {
+                            ui.painter().rect_filled(
+                                resp.rect.expand2(Vec2::new(4.0, 2.0)),
+                                theme::RADIUS_SMALL,
+                                p.surface_high,
+                            );
+                        }
+                        if resp.clicked() {
+                            self.page = *page;
+                            if let Some(i) = idx {
+                                match page {
+                                    Page::Instance => self.selected = *i,
+                                    Page::Link => self.server_selected = *i,
+                                    _ => {}
+                                }
+                            }
+                            self.palette_query.clear();
+                        }
+                    }
+                });
+            });
+    }
+
+    /// 左侧导航（玻璃胶囊）。
+    fn nav_rail(&mut self, ui: &mut egui::Ui, p: Palette) {
+        egui::Panel::left("nav")
+            .exact_size(224.0)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin {
+                left: 16,
+                right: 6,
+                top: 2,
+                bottom: 16,
+            }))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{}：{}", self.task_title, task.message()))
-                            .size(12.0)
-                            .color(p.text_dim),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{:.0}%", task.progress() * 100.0))
-                                .size(12.0)
-                                .color(p.primary),
-                        );
-                        let width = (ui.available_width() - 70.0).max(80.0);
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
-                        let radius = egui::CornerRadius::same(3);
-                        ui.painter().rect_filled(rect, radius, p.border);
-                        let filled = egui::Rect::from_min_size(
-                            rect.min,
-                            Vec2::new(rect.width() * task.progress() as f32, 6.0),
-                        );
-                        ui.painter().rect_filled(filled, radius, p.primary);
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("取消").size(11.5).color(p.danger))
-                                    .fill(Color32::TRANSPARENT)
-                                    .corner_radius(theme::RADIUS_SMALL),
-                            )
+                let size = egui::vec2(ui.available_width(), ui.available_height());
+                widgets::glass_sized(ui, p, size, 28.0, 12.0, |ui| {
+                    for page in Page::ALL {
+                        if widgets::nav_item(ui, p, page.icon(), page.title(), self.page == page)
                             .clicked()
                         {
-                            task.cancel();
+                            self.page = page;
+                            if page == Page::Instance {
+                                self.refresh_mods();
+                            }
+                            if page == Page::Download && self.manifest.is_none() {
+                                self.load_manifest();
+                            }
+                            if page == Page::Link {
+                                self.ping_servers();
+                            }
                         }
+                        ui.add_space(2.0);
+                    }
+
+                    ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "v{} · {}",
+                                bcl_core::VERSION,
+                                std::env::consts::OS
+                            ))
+                            .size(10.5)
+                            .color(p.text_faint),
+                        );
                     });
                 });
             });
     }
 
-    /// 微软设备码登录窗口。
+    /// 底部面板：可拖拽、吸附三档，展示实时任务与下载统计。
+    fn sheet(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let ctx = ui.ctx().clone();
+        let screen = ctx.content_rect();
+
+        let has_task = self.task.is_some();
+        if has_task && self.sheet_target <= 0.0 && self.sheet_height <= 0.0 {
+            self.sheet_target = 72.0;
+        }
+        if !has_task && self.sheet_target <= 0.0 && self.sheet_height < 4.0 {
+            return;
+        }
+
+        let full = (screen.height() * 0.72).max(260.0);
+        let half = (screen.height() * 0.40).max(180.0);
+        let collapsed = 72.0f32;
+
+        // 平滑跟随
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.1);
+        self.sheet_height += (self.sheet_target - self.sheet_height) * (dt * 16.0).min(1.0);
+        let h = self.sheet_height.clamp(0.0, full);
+        if h < 4.0 {
+            return;
+        }
+
+        let width = (screen.width() - 32.0).max(320.0);
+        let pos = Pos2::new(screen.left() + 16.0, screen.bottom() - 12.0 - h);
+
+        // 实时统计（采样在主循环里做）
+        let bytes = bcl_core::stats::DOWNLOAD.bytes();
+        let speed = self.speed.speed();
+        let history = self.speed.history().to_vec();
+
+        let task = self.task.clone();
+        let mut cancel_clicked = false;
+        let mut close_clicked = false;
+
+        egui::Area::new(egui::Id::unique("sheet"))
+            .fixed_pos(pos)
+            .order(egui::Order::Foreground)
+            .show(&ctx, |ui| {
+                ui.set_width(width);
+                widgets::soft_shadow(
+                    ui.painter(),
+                    Rect::from_min_size(pos, Vec2::new(width, h)),
+                    theme::SQUIRCLE_SHEET,
+                    Color32::from_black_alpha(60),
+                    18.0,
+                );
+                widgets::glass(ui, p, theme::SQUIRCLE_SHEET, 0.0, |ui| {
+                    ui.set_min_size(Vec2::new(width, h));
+
+                    // ---- 抓手 ----
+                    let (grab_rect, grab_resp) =
+                        ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click_and_drag());
+                    if grab_resp.dragged() {
+                        self.sheet_target = (self.sheet_target - grab_resp.drag_delta().y)
+                            .clamp(collapsed * 0.6, full);
+                        self.sheet_height = self.sheet_target;
+                    }
+                    if grab_resp.drag_stopped() {
+                        let v = self.sheet_target;
+                        let mut best = collapsed;
+                        let mut best_d = f32::MAX;
+                        for snap in [collapsed, half, full] {
+                            let d = (v - snap).abs();
+                            if d < best_d {
+                                best_d = d;
+                                best = snap;
+                            }
+                        }
+                        self.sheet_target = best;
+                    }
+                    if grab_resp.clicked() {
+                        // 点一下在"收起"和"一半"之间切换
+                        self.sheet_target = if self.sheet_target > collapsed + 1.0 {
+                            collapsed
+                        } else {
+                            half
+                        };
+                    }
+                    widgets::squircle(
+                        ui.painter(),
+                        Rect::from_center_size(
+                            Pos2::new(grab_rect.center().x, grab_rect.center().y),
+                            Vec2::new(38.0, 4.0),
+                        ),
+                        2.0,
+                        p.text_faint.gamma_multiply(0.55),
+                    );
+
+                    // ---- 标题行 ----
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        let (title, progress, msg) = match &task {
+                            Some(t) => (self.task_title.clone(), t.progress() as f32, t.message()),
+                            None => ("空闲".to_string(), 0.0, String::new()),
+                        };
+                        ui.label(RichText::new(title).size(14.5).strong().color(p.text));
+                        if task.is_some() {
+                            ui.label(
+                                RichText::new(format!("{:.0}%", progress * 100.0))
+                                    .size(12.0)
+                                    .color(p.primary),
+                            );
+                        }
+                        ui.label(RichText::new(msg).size(11.5).color(p.text_faint));
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(16.0);
+                            if task.is_some() {
+                                if widgets::text_button(ui, p, "取消").clicked() {
+                                    cancel_clicked = true;
+                                }
+                            } else if widgets::text_button(ui, p, "关闭").clicked() {
+                                close_clicked = true;
+                            }
+                        });
+                    });
+
+                    if h < 110.0 {
+                        return;
+                    }
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        widgets::progress_bar(
+                            ui,
+                            p,
+                            task.as_ref().map(|t| t.progress() as f32).unwrap_or(0.0),
+                            6.0,
+                        );
+                        ui.add_space(20.0);
+                    });
+
+                    if h < 190.0 {
+                        return;
+                    }
+
+                    // ---- 实时统计 ----
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        let w = ui.available_width();
+                        ui.allocate_ui_with_layout(
+                            Vec2::new((w - 24.0) * 0.55, 96.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                widgets::sparkline(ui, p, &history, 94.0, p.primary);
+                            },
+                        );
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            widgets::kv_row(ui, p, "速度", &bcl_core::util::format_speed(speed));
+                            widgets::kv_row(
+                                ui,
+                                p,
+                                "本次下载",
+                                &bcl_core::util::format_bytes(bytes),
+                            );
+                            widgets::kv_row(
+                                ui,
+                                p,
+                                "文件",
+                                &format!("{} 个", bcl_core::stats::DOWNLOAD.files()),
+                            );
+                            widgets::kv_row(
+                                ui,
+                                p,
+                                "运行时长",
+                                &bcl_core::util::format_duration(self.started_at.elapsed()),
+                            );
+                        });
+                    });
+
+                    if h < 300.0 {
+                        return;
+                    }
+
+                    // ---- 日志 ----
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(width - 40.0);
+                            let max_h = (h - 300.0).max(60.0);
+                            widgets::log_view(ui, p, &self.log, max_h);
+                        });
+                    });
+                });
+            });
+
+        if cancel_clicked {
+            if let Some(t) = &self.task {
+                t.cancel();
+            }
+        }
+        if close_clicked {
+            self.sheet_target = 0.0;
+        }
+    }
+
     fn ms_login_window(&mut self, ctx: &egui::Context, p: Palette) {
         let Some(device) = self.ms_device.clone() else {
             return;
@@ -2009,56 +2287,77 @@ impl eframe::App for App {
 
         let p = theme::palette(self.dark);
 
+        // 每帧采样一次下载速度，供仪表盘与底部面板共用
+        self.speed
+            .sample(bcl_core::stats::DOWNLOAD.bytes(), bcl_core::util::now_ms());
+
         {
             let ctx = ui.ctx().clone();
             self.handle_dropped_files(&ctx);
-        }
 
-        // 头像解码（需要 Context 才能建贴图）
-        if let Some(bytes) = self.skin_pending.take() {
-            match image::load_from_memory(&bytes) {
-                Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let size = [rgba.width() as usize, rgba.height() as usize];
-                    let pixels = rgba.into_raw();
-                    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
-                    self.skin_texture = Some(ui.ctx().load_texture(
-                        "player-skin",
-                        color_image,
-                        egui::TextureOptions::NEAREST,
-                    ));
+            // 头像解码（需要 Context 才能建贴图）
+            if let Some(bytes) = self.skin_pending.take() {
+                match image::load_from_memory(&bytes) {
+                    Ok(img) => {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let pixels = rgba.into_raw();
+                        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                        self.skin_texture = Some(ctx.load_texture(
+                            "player-skin",
+                            color_image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    Err(e) => log::warn!("头像解码失败：{e}"),
                 }
-                Err(e) => log::warn!("头像解码失败：{e}"),
             }
         }
 
-        self.title_bar(ui, p);
-        self.sidebar(ui, p);
-        self.bottom_status(ui, p);
+        // 面板必须先加，CentralPanel 才能拿到剩余空间
+        self.top_bar(ui, p);
+        self.nav_rail(ui, p);
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::NONE
-                    .fill(p.bg)
-                    .inner_margin(egui::Margin::same(18)),
-            )
-            .show(ui, |ui| match self.page {
-                Page::Launch => pages::launch::show(self, ui, p),
-                Page::Instance => pages::instance::show(self, ui, p),
-                Page::Download => pages::download::show(self, ui, p),
-                Page::Link => pages::link::show(self, ui, p),
-                Page::Setup => pages::setup::show(self, ui, p),
-                Page::Other => pages::other::show(self, ui, p),
+            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin {
+                left: 10,
+                right: 18,
+                top: 4,
+                bottom: 10,
+            }))
+            .show(ui, |ui| {
+                ui.add_space(2.0);
+                ui.scope_builder(
+                    egui::UiBuilder::new().layout(Layout::top_down(Align::Min)),
+                    |ui| match self.page {
+                        Page::Dashboard => pages::dashboard::show(self, ui, p),
+                        Page::Launch => pages::launch::show(self, ui, p),
+                        Page::Instance => pages::instance::show(self, ui, p),
+                        Page::Download => pages::download::show(self, ui, p),
+                        Page::Link => pages::link::show(self, ui, p),
+                        Page::Setup => pages::setup::show(self, ui, p),
+                        Page::Other => pages::other::show(self, ui, p),
+                    },
+                );
+                if self.sheet_height > 4.0 {
+                    ui.add_space(self.sheet_height);
+                }
             });
 
         let ctx = ui.ctx().clone();
+        self.sheet(ui, p);
+        if self.palette_open {
+            let screen = ctx.content_rect();
+            self.palette_overlay(&ctx, p, screen);
+        } else if self.palette_query.trim().is_empty() {
+            self.palette_open = false;
+        }
         self.crash_window(&ctx, p);
         self.ms_login_window(&ctx, p);
         self.draw_hints(&ctx, p);
 
-        // 有任务或游戏在跑时保持重绘
         if self.task.is_some() || self.game.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
 
         // 截图模式
