@@ -18,6 +18,7 @@ use bcl_core::launch::{self, GameProcess, LaunchParams};
 use bcl_core::loader::Task;
 use bcl_core::loaders::{self, LoaderVersion};
 use bcl_core::meta::VersionManifest;
+use bcl_core::modrinth;
 use bcl_core::mods::ModInfo;
 use bcl_core::paths::PATHS;
 use egui::{Color32, RichText, Sense, Vec2};
@@ -97,6 +98,8 @@ pub enum Msg {
     Mods(Vec<ModInfo>),
     /// 加载器版本列表
     LoaderVersions(Vec<LoaderVersion>),
+    /// Mod 搜索结果
+    ModSearch(Vec<modrinth::SearchHit>),
     /// 某个操作完成（成功/失败）
     Done {
         title: String,
@@ -182,6 +185,9 @@ pub struct App {
     // 实例页
     pub instance_tab: InstanceTab,
     pub mods: Vec<ModInfo>,
+    pub mod_search: String,
+    pub mod_results: Vec<modrinth::SearchHit>,
+    pub mod_searching: bool,
 
     // 设置页
     pub setup_tab: SetupTab,
@@ -258,6 +264,9 @@ impl App {
             loader_pick: None,
             instance_tab: InstanceTab::Overview,
             mods: Vec::new(),
+            mod_search: String::new(),
+            mod_results: Vec::new(),
+            mod_searching: false,
             setup_tab: SetupTab::Launch,
             modpack_open: false,
             modpack_path: String::new(),
@@ -280,8 +289,10 @@ impl App {
 
         // 子标签（截图 / 自动化时用）
         if let Ok(tab) = std::env::var("BCL_TAB") {
-            if tab == "loader" {
-                app.download_tab = DownloadTab::Loader;
+            match tab.as_str() {
+                "loader" => app.download_tab = DownloadTab::Loader,
+                "mods" => app.instance_tab = InstanceTab::Mods,
+                _ => {}
             }
         }
 
@@ -573,6 +584,103 @@ impl App {
         });
     }
 
+    /// 在 Modrinth 上搜索 Mod（按当前实例的游戏版本与加载器筛选）。
+    pub fn search_mods(&mut self) {
+        if self.mod_searching {
+            return;
+        }
+        let Some(inst) = self.current_instance().cloned() else {
+            self.hint_error("请先选择一个版本");
+            return;
+        };
+        let query = self.mod_search.trim().to_string();
+        if query.is_empty() {
+            self.hint_error("请输入搜索关键词");
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+
+        self.mod_searching = true;
+        let tx = self.sender();
+        let loader = inst.loader;
+        let mc = inst.mc_version.clone();
+        self.rt.spawn(async move {
+            let cancel = bcl_core::loader::CancelToken::new();
+            let list = modrinth::search(&client, &query, &mc, loader, 20, &cancel)
+                .await
+                .unwrap_or_else(|e| {
+                    log::warn!("搜索失败：{e}");
+                    Vec::new()
+                });
+            let _ = tx.send(Msg::ModSearch(list));
+        });
+    }
+
+    /// 从 Modrinth 装一个 Mod 到当前实例。
+    pub fn install_mod(&mut self, project_id: String) {
+        let Some(inst) = self.current_instance().cloned() else {
+            self.hint_error("请先选择一个版本");
+            return;
+        };
+        if !inst.modable() {
+            self.hint_error("该版本不支持装 Mod");
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+
+        let title = "安装 Mod".to_string();
+        let task = Task::new(title.clone());
+        self.task = Some(task.clone());
+        self.task_title = title;
+        let tx = self.sender();
+
+        let _guard = self.rt.enter();
+        let task_inner = task.clone();
+        task.spawn(async move {
+            let cancel = task_inner.cancel_token();
+            let mods_dir = inst.mods_dir();
+            let result = modrinth::install(
+                &client,
+                &project_id,
+                &inst.mc_version,
+                inst.loader,
+                &mods_dir,
+                &task_inner,
+                &cancel,
+            )
+            .await;
+
+            let msg = match result {
+                Ok(files) => Msg::Done {
+                    title: "安装 Mod".into(),
+                    result: Ok(format!(
+                        "已安装 {} 个文件：{}",
+                        files.len(),
+                        files.join(", ")
+                    )),
+                },
+                Err(e) => Msg::Done {
+                    title: "安装 Mod".into(),
+                    result: Err(bcl_core::error::display_error(&e)),
+                },
+            };
+            let _ = tx.send(msg);
+            Ok(())
+        });
+    }
+
     /// 导入一个整合包（拖拽或手填路径都会走到这里）。
     pub fn import_modpack(&mut self, path: std::path::PathBuf) {
         if !path.is_file() {
@@ -819,6 +927,15 @@ impl App {
                         self.loader_mc = inst.id.clone();
                     }
                 }
+                // 截图 / 自动化时指定初始实例
+                if let Ok(wanted) = std::env::var("BCL_INSTANCE") {
+                    if let Some(idx) = self.instances.iter().position(|i| i.id == wanted) {
+                        self.selected = idx;
+                        if self.instance_tab == InstanceTab::Mods {
+                            self.refresh_mods();
+                        }
+                    }
+                }
                 if self.page == Page::Instance {
                     self.refresh_mods();
                 }
@@ -852,10 +969,18 @@ impl App {
                     self.hint_success(format!("{} 有 {n} 个版本可选", self.loader_kind.name()));
                 }
             }
-            Msg::Mods(list) => {
+            Msg::ModSearch(list) => {
+                self.mod_searching = false;
                 let n = list.len();
+                self.mod_results = list;
+                if n == 0 {
+                    self.hint("没有搜到匹配的 Mod");
+                } else {
+                    self.hint_success(format!("找到 {n} 个 Mod"));
+                }
+            }
+            Msg::Mods(list) => {
                 self.mods = list;
-                self.hint(format!("已加载 {n} 个模组"));
             }
             Msg::Done { title, result } => {
                 self.task = None;

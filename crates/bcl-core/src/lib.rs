@@ -33,6 +33,7 @@ pub mod loaders;
 pub mod logger;
 pub mod meta;
 pub mod modpack;
+pub mod modrinth;
 pub mod mods;
 pub mod paths;
 pub mod util;

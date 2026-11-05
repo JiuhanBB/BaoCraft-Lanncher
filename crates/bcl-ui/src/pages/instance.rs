@@ -408,6 +408,81 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
     });
     ui.add_space(8.0);
 
+    // ---- Modrinth 搜索 ----
+    widgets::card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            let resp = widgets::text_input(ui, p, &mut app.mod_search, "在 Modrinth 搜索…", 300.0);
+            let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if widgets::primary_button(ui, p, "搜索").clicked() || submit {
+                app.search_mods();
+            }
+            if app.mod_searching {
+                ui.spinner();
+            }
+            if !app.mod_results.is_empty()
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new("清空结果").size(11.5).color(p.text_dim))
+                            .fill(egui::Color32::TRANSPARENT)
+                            .corner_radius(crate::theme::RADIUS_SMALL),
+                    )
+                    .clicked()
+            {
+                app.mod_results.clear();
+            }
+        });
+
+        if !app.mod_results.is_empty() {
+            ui.add_space(8.0);
+            widgets::separator(ui, p);
+            ui.add_space(6.0);
+
+            let mut to_install: Option<(String, String)> = None;
+            for hit in &app.mod_results {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(util::truncate(&hit.title, 34))
+                                .size(13.0)
+                                .color(p.text),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} 次下载",
+                                util::truncate(&hit.description, 56),
+                                hit.downloads
+                            ))
+                            .size(11.0)
+                            .color(p.text_faint),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("安装").size(11.5).color(egui::Color32::WHITE),
+                                )
+                                .fill(p.primary)
+                                .corner_radius(crate::theme::RADIUS_SMALL)
+                                .min_size(Vec2::new(52.0, 24.0)),
+                            )
+                            .clicked()
+                        {
+                            to_install = Some((hit.project_id.clone(), hit.title.clone()));
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+            }
+            if let Some((id, title)) = to_install {
+                app.hint(format!("开始安装 {title}"));
+                app.install_mod(id);
+            }
+        }
+    });
+
+    ui.add_space(10.0);
+
     if app.mods.is_empty() {
         widgets::card(ui, p, |ui| {
             widgets::empty_state(ui, p, "mods 目录里还没有模组");

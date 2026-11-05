@@ -25,6 +25,7 @@ BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套�
 | Java 探测 | ✅ | 环境变量 + PATH + 各平台常见目录递归扫描，解析 `java -version` |
 | 账号 | ✅ | 离线（`OfflinePlayer:` MD5）、微软设备码链路（XBL→XSTS→MC） |
 | Mod 管理 | ✅ | Fabric / Quilt / Forge / NeoForge 元数据解析、启用禁用、删除 |
+| Modrinth 搜索 | ✅ | 按实例的游戏版本 + 加载器筛选，一键安装并自动补必需前置 |
 | 崩溃分析 | ✅ | 9 类规则匹配，输出原因 + 建议 + 相关模组 |
 | 加载器安装 | ✅ | Fabric / Quilt 走 profile JSON；Forge / NeoForge 跑官方 installer |
 | 整合包 | ✅ | CurseForge / Modrinth / MultiMC / 通用压缩包，拖进窗口即导入 |
@@ -69,6 +70,11 @@ $ cargo run -p bcl-core --example loader -- 1.16.5 forge
 1.16.5-forge-36.0.0 · Forge 36.0.0   Forge   Ready
 mainClass = cpw.mods.modlauncher.Launcher，classpath 64 项
 
+$ cargo run -p bcl-core --example modrinth -- 1.16.5 fabric sodium
+搜索「sodium」→ 5 条结果 → 选 Sodium（2.4 亿下载）
+=== 安装成功 ===  耗时 1.5s
+sodium-fabric-mc1.16.5-0.2.0+build.4.jar (495.8 KB)
+
 $ cargo run -p bcl-core --example modpack -- /tmp/fo.mrpack --install
 格式：Modrinth · 名称：Fabulously Optimized · 加载器：fabric-loader-0.13.3
 文件：41 个，共 24.7 MB
@@ -87,9 +93,13 @@ Fabulously Optimized · Fabric   Ready        （41 个模组 + config/resourcep
 |---|---|
 | ![版本](docs/screenshots/instance.png) | ![下载](docs/screenshots/download.png) |
 
-| 设置 | 其他 |
+| 模组（含 Modrinth 搜索） | 设置 |
 |---|---|
-| ![设置](docs/screenshots/setup.png) | ![其他](docs/screenshots/other.png) |
+| ![模组](docs/screenshots/mods.png) | ![设置](docs/screenshots/setup.png) |
+
+| 其他 |
+|---|
+| ![其他](docs/screenshots/other.png) |
 
 ## 架构
 
