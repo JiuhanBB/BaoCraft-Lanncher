@@ -38,6 +38,7 @@ pub mod mods;
 pub mod paths;
 pub mod server;
 pub mod skin;
+pub mod stats;
 pub mod util;
 
 pub use error::Canceled;
