@@ -152,6 +152,31 @@ impl Sources {
     }
 }
 
+/// 给下载地址补充可用镜像变体。
+///
+/// CurseForge 的 `edge.forgecdn.net` 已经下线（返回 404），真实内容在
+/// `mediafilez.forgecdn.net` 上。Modrinth 的整合包里大量使用前者，所以这里做一次改写。
+pub fn mirror_variants(url: &str) -> Vec<String> {
+    let mut out = vec![url.to_string()];
+    if url.contains("//edge.forgecdn.net/") {
+        out.push(url.replace("//edge.forgecdn.net/", "//mediafilez.forgecdn.net/"));
+    }
+    out
+}
+
+/// 批量展开。
+pub fn mirror_variants_all(urls: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for url in urls {
+        for variant in mirror_variants(url) {
+            if !out.contains(&variant) {
+                out.push(variant);
+            }
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // HTTP 客户端
 // ---------------------------------------------------------------------------
@@ -349,6 +374,20 @@ mod tests {
         let urls = s.client_jar("1.20.1", "https://official/client.jar");
         assert_eq!(urls.len(), 1);
         assert!(urls[0].starts_with("https://bmclapi"));
+    }
+
+    #[test]
+    fn rewrites_dead_forgecdn_host() {
+        let url = "https://edge.forgecdn.net/files/3641/84/x.jar";
+        let variants = mirror_variants(url);
+        assert_eq!(variants.len(), 2);
+        assert!(variants[1].contains("mediafilez.forgecdn.net"));
+    }
+
+    #[test]
+    fn leaves_other_hosts_alone() {
+        let url = "https://cdn.modrinth.com/data/x/y.jar";
+        assert_eq!(mirror_variants(url).len(), 1);
     }
 
     #[test]

@@ -57,6 +57,7 @@ async fn main() -> anyhow::Result<()> {
         verify: true,
         reuse_roots: vec![],
         game_root: tmp.clone(),
+        tolerate_failures: false,
     };
 
     let task = Task::new("冒烟下载");

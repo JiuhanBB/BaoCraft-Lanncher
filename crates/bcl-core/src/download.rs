@@ -76,6 +76,8 @@ pub struct DownloadOptions {
     pub reuse_roots: Vec<PathBuf>,
     /// 本游戏根目录（用于计算相对路径）。
     pub game_root: PathBuf,
+    /// 是否容忍单个文件失败（整合包里常有已失效的链接）。
+    pub tolerate_failures: bool,
 }
 
 impl Default for DownloadOptions {
@@ -89,6 +91,7 @@ impl Default for DownloadOptions {
             verify: true,
             reuse_roots: Vec::new(),
             game_root: PathBuf::new(),
+            tolerate_failures: false,
         }
     }
 }
@@ -104,6 +107,7 @@ impl DownloadOptions {
             verify: settings.get_bool("DownloadCheckFile"),
             reuse_roots: Vec::new(),
             game_root: PathBuf::new(),
+            tolerate_failures: false,
         }
     }
 }
@@ -115,6 +119,8 @@ pub struct DownloadStats {
     pub downloaded: usize,
     /// 复用/已存在而跳过的文件数。
     pub skipped: usize,
+    /// 失败的文件数（仅在 `tolerate_failures` 下可能非 0）。
+    pub failed: usize,
     /// 总字节数。
     pub bytes: u64,
     /// 耗时。
@@ -285,11 +291,16 @@ impl Downloader {
 
         // 收集结果
         let mut first_err: Option<anyhow::Error> = None;
+        let mut failed = 0usize;
+        let tolerate = self.options.tolerate_failures;
         while let Some(joined) = join_set.join_next().await {
             match joined {
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => {
-                    if first_err.is_none() {
+                    if tolerate {
+                        log::warn!("跳过失败的文件：{}", crate::error::display_error(&e));
+                        failed += 1;
+                    } else if first_err.is_none() {
                         first_err = Some(e);
                     }
                 }
@@ -308,8 +319,9 @@ impl Downloader {
 
         let bytes = downloaded_bytes.load(Ordering::Relaxed);
         Ok(DownloadStats {
-            downloaded: file_count - skipped.load(Ordering::Relaxed) as usize,
+            downloaded: file_count - skipped.load(Ordering::Relaxed) as usize - failed,
             skipped: skipped.load(Ordering::Relaxed) as usize,
+            failed,
             bytes,
             elapsed: started.elapsed(),
         })
@@ -706,7 +718,10 @@ async fn fetch_range_once(
         .context("发起分片请求失败")?;
 
     if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-        anyhow::bail!("服务端不支持分片下载（HTTP {}）", resp.status());
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            anyhow::bail!("HTTP 404（文件不存在）");
+        }
+        anyhow::bail!("分片请求失败（HTTP {}）", resp.status());
     }
 
     let file = std::fs::OpenOptions::new()

@@ -318,6 +318,48 @@ impl Instance {
     }
 }
 
+/// 把实例复制成一个新 id（对应 PCL 的「复制版本」）。
+///
+/// 会一并重命名 `{id}.json` 与 `{id}.jar`，并改写 JSON 里的 `id` 字段，
+/// 保证新实例能被正常识别。
+pub fn clone_instance(from_id: &str, to_id: &str) -> Result<()> {
+    use anyhow::Context;
+
+    let from = PATHS.version_dir(from_id);
+    let to = PATHS.version_dir(to_id);
+
+    if !from.is_dir() {
+        anyhow::bail!("源版本不存在：{from_id}");
+    }
+    if to.exists() {
+        anyhow::bail!("目标版本已存在：{to_id}");
+    }
+
+    util::copy_dir_all(&from, &to).with_context(|| format!("复制 {from_id} → {to_id} 失败"))?;
+
+    // 重命名 JSON 并改写 id
+    let from_json = to.join(format!("{from_id}.json"));
+    if from_json.is_file() {
+        let text = std::fs::read_to_string(&from_json)?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(&text).context("源版本 JSON 解析失败")?;
+        value["id"] = serde_json::Value::String(to_id.to_string());
+        util::write_atomic(
+            &to.join(format!("{to_id}.json")),
+            serde_json::to_string_pretty(&value)?.as_bytes(),
+        )?;
+        let _ = std::fs::remove_file(&from_json);
+    }
+
+    // 重命名 jar（如果有）
+    let from_jar = to.join(format!("{from_id}.jar"));
+    if from_jar.is_file() {
+        std::fs::rename(&from_jar, to.join(format!("{to_id}.jar")))?;
+    }
+
+    Ok(())
+}
+
 /// 只读原始 JSON 里的 `inheritsFrom`，不做合并。
 fn read_raw_inherits_from(json_path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(json_path).ok()?;
