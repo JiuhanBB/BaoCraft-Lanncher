@@ -268,13 +268,13 @@ impl Library {
     }
 
     /// 主产物（jar）的相对路径与下载信息。
+    ///
+    /// 注意：有些库（例如 `net.java.jinput:jinput-platform`）**只有** natives 分类器，
+    /// 没有主产物。此时 `downloads` 段存在但 `artifact` 为空，不能按 Maven 坐标去猜，
+    /// 否则会请求一个不存在的 404 路径。
     pub fn artifact(&self) -> Option<DownloadArtifact> {
         if let Some(dl) = &self.downloads {
-            if let Some(art) = &dl.artifact {
-                if !art.path.is_empty() {
-                    return Some(art.clone());
-                }
-            }
+            return dl.artifact.clone().filter(|a| !a.path.is_empty());
         }
         // 老版本 JSON 只给 name，需要自己推导
         let path = crate::paths::maven_to_path(&self.name)?;
@@ -283,10 +283,10 @@ impl Library {
             .clone()
             .unwrap_or_else(|| "https://libraries.minecraft.net/".to_string());
         Some(DownloadArtifact {
+            url: format!("{}/{}", base.trim_end_matches('/'), path),
             path,
             sha1: String::new(),
             size: 0,
-            url: format!("{}{}", base.trim_end_matches('/'), format!("/{}", crate::paths::maven_to_path(&self.name)?)),
         })
     }
 
@@ -518,6 +518,26 @@ mod tests {
         if cfg!(target_os = "linux") {
             assert!(!out.contains(&"-Dwin=1".to_string()));
         }
+    }
+
+    #[test]
+    fn library_with_only_classifiers_has_no_artifact() {
+        // 真实案例：1.12.2 的 jinput-platform 只有 natives 分类器，没有主 jar
+        let json = r#"{
+            "name": "net.java.jinput:jinput-platform:2.0.5",
+            "downloads": {
+                "classifiers": {
+                    "natives-linux": {
+                        "path": "net/java/jinput/jinput-platform/2.0.5/jinput-platform-2.0.5-natives-linux.jar",
+                        "sha1": "abc", "size": 10, "url": "https://example/x.jar"
+                    }
+                }
+            },
+            "natives": { "linux": "natives-linux", "windows": "natives-windows" }
+        }"#;
+        let lib: Library = serde_json::from_str(json).unwrap();
+        assert!(lib.artifact().is_none(), "不应凭空推导主产物");
+        assert!(lib.natives_artifact().is_some(), "应能取到 natives");
     }
 
     #[test]

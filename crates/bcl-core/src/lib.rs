@@ -29,6 +29,7 @@ pub mod instance;
 pub mod java;
 pub mod launch;
 pub mod loader;
+pub mod logger;
 pub mod meta;
 pub mod mods;
 pub mod modpack;

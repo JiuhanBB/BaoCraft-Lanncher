@@ -465,22 +465,6 @@ mod tests {
     use super::*;
     use crate::instance::{Instance, LoaderKind};
 
-    fn dummy_json() -> VersionJson {
-        VersionJson {
-            id: "1.20.1".into(),
-            main_class: Some("net.minecraft.client.main.Main".into()),
-            arguments: Some(meta::Arguments {
-                game: vec![
-                    serde_json::json!("--username"),
-                    serde_json::json!("${auth_player_name}"),
-                    serde_json::json!("--uuid"),
-                    serde_json::json!("${auth_uuid}"),
-                ],
-                jvm: vec![serde_json::json!("-Djava.library.path=${natives_directory}")],
-            }),
-            ..Default::default()
-        }
-    }
 
     #[test]
     fn substitution_replaces_known_variables() {

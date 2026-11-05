@@ -1,0 +1,12 @@
+# 国内网络下 crates.io 索引较慢，可复制本文件为 `.cargo/config.toml` 启用镜像。
+#
+#   cp .cargo/config.toml.example .cargo/config.toml
+#
+# 注意：启用镜像后生成的 Cargo.lock 会记录镜像源地址，
+# 如果之后要在 CI 或他人机器上用官方源构建，建议删除 Cargo.lock 重新生成。
+
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"

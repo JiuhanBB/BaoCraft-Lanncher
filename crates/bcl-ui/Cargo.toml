@@ -14,7 +14,6 @@ path = "src/main.rs"
 bcl-core = { path = "../bcl-core" }
 anyhow.workspace = true
 log.workspace = true
-env_logger.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

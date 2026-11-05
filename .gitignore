@@ -5,3 +5,5 @@
 .openidea/
 .cargo/config.toml
 .DS_Store
+/.minecraft
+/data
