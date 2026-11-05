@@ -470,7 +470,7 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             for u in app.mod_updates.iter().take(8) {
                 ui.label(
                     RichText::new(format!(
-                        "· {} → {}（{}）",
+                        "· {} · {}（{}）",
                         util::truncate(&u.old_file, 40),
                         u.new_version,
                         u.new_file

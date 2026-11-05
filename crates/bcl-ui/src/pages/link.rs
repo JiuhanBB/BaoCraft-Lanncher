@@ -1,4 +1,4 @@
-//! 联机页 —— 对应 PCL 的 `PageLink`（服务器入口部分）。
+//! 服务器页 —— 对应 PCL 的 `PageLink`（服务器入口部分）。
 //!
 //! PCL 的联机页核心是 EasyTier P2P 组网；那套要打包外部二进制、协调网络环境，
 //! 跨平台成本很高。这里先做不依赖外部程序的半边：**服务器列表 + 服务器状态查询**。
@@ -12,7 +12,7 @@ use egui::{Align, Layout, RichText, Vec2};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("联机").size(24.0).strong().color(p.text));
+        ui.label(RichText::new("服务器").size(24.0).strong().color(p.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::ghost_button(ui, p, "刷新状态").clicked() {
                 app.ping_servers();

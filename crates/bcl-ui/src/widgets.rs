@@ -313,11 +313,18 @@ fn paint_button(
     enabled: bool,
     height: f32,
 ) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(14.0),
-        Color32::WHITE,
-    );
+    // 先定颜色，再布局 galley —— galley 里自带颜色，`painter.galley` 的
+    // fallback 参数在 galley 已有颜色时会被忽略（早先的 bug：所有按钮文字都变白）
+    let (bg0, fg0) = match kind {
+        ButtonKind::Filled => (p.primary, p.on_primary),
+        ButtonKind::Tonal => (p.primary_container, p.on_primary_container),
+        ButtonKind::Plain => (Color32::TRANSPARENT, p.primary),
+        ButtonKind::Danger => (p.danger.gamma_multiply(0.14), p.danger),
+    };
+
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), egui::FontId::proportional(14.0), fg0);
     let pad = Vec2::new(18.0, 0.0);
     let size = Vec2::new(galley.size().x + pad.x * 2.0, height);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -329,22 +336,25 @@ fn paint_button(
             theme::SQUIRCLE_BUTTON,
             p.surface_highest,
         );
+        let dim = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(14.0),
+            p.text_faint,
+        );
         ui.painter()
-            .galley(rect.center() - galley.size() / 2.0, galley, p.text_faint);
+            .galley(rect.center() - dim.size() / 2.0, dim, p.text_faint);
         return resp;
     }
 
-    let hover = resp.hovered();
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(resp.id.with("hover"), hover, theme::MOTION_FAST);
+    let t =
+        ui.ctx()
+            .animate_bool_with_time(resp.id.with("hover"), resp.hovered(), theme::MOTION_FAST);
     let press = ui.ctx().animate_bool_with_time(
         resp.id.with("press"),
         resp.is_pointer_button_down_on(),
         0.06,
     );
 
-    // 悬停抬升：上移 + 投影
     let lift = t * 2.0 - press * 2.0;
     let draw_rect = rect.translate(Vec2::new(0.0, -lift));
 
@@ -358,27 +368,18 @@ fn paint_button(
         );
     }
 
-    let (bg, fg) = match kind {
-        ButtonKind::Filled => (p.primary, p.on_primary),
-        ButtonKind::Tonal => (p.primary_container, p.on_primary_container),
-        ButtonKind::Plain => (Color32::TRANSPARENT, p.primary),
-        ButtonKind::Danger => (p.danger.gamma_multiply(0.14), p.danger),
-    };
-    // 悬停时提亮
     let bg = if t > 0.01 && kind != ButtonKind::Plain {
-        blend(bg, Color32::WHITE, if p.dark { 0.10 * t } else { 0.06 * t })
+        blend(
+            bg0,
+            Color32::WHITE,
+            if p.dark { 0.10 * t } else { 0.06 * t },
+        )
     } else {
-        bg
+        bg0
     };
     squircle(ui.painter(), draw_rect, theme::SQUIRCLE_BUTTON, bg);
-
-    let fg = if kind == ButtonKind::Plain {
-        blend(fg, p.text, 0.0)
-    } else {
-        fg
-    };
     ui.painter()
-        .galley(draw_rect.center() - galley.size() / 2.0, galley, fg);
+        .galley(draw_rect.center() - galley.size() / 2.0, galley, fg0);
 
     resp
 }
