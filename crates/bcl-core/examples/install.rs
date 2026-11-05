@@ -75,7 +75,8 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::bail!("客户端 jar 未生成");
             }
             if native_count == 0 {
-                anyhow::bail!("natives 未解压");
+                // 1.19 起 Mojang 不再单独发 natives 包，LWJGL natives 直接进 classpath
+                println!("（注意：该版本没有独立 natives 包，属正常）");
             }
             if libs == 0 {
                 anyhow::bail!("依赖库为空");

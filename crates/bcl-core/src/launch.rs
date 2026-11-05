@@ -197,19 +197,7 @@ pub fn build_plan(
     args.push(format!("-Xmx{}M", params.ram_mb.max(512)));
 
     if params.enable_gc {
-        args.extend(
-            [
-                "-XX:+UseG1GC",
-                "-XX:-UseAdaptiveSizePolicy",
-                "-XX:-OmitStackTraceInFastThrow",
-                "-XX:G1NewSizePercent=20",
-                "-XX:G1ReservePercent=20",
-                "-XX:MaxGCPauseMillis=50",
-                "-XX:G1HeapRegionSize=32M",
-            ]
-            .iter()
-            .map(|s| s.to_string()),
-        );
+        args.extend(gc_args());
     }
 
     args.push(format!(
@@ -298,6 +286,72 @@ pub fn build_plan(
         natives_dir,
         ram_mb: params.ram_mb,
     })
+}
+
+/// 执行一条自定义 shell 命令（对应 PCL 的「启动前 / 启动后执行命令」）。
+pub async fn run_shell(command: &str, cwd: &Path) -> Result<()> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Ok(());
+    }
+    log::info!("执行自定义命令：{command}");
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("cmd");
+        c.args(["/C", command]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", command]);
+        c
+    };
+
+    let output = cmd
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .with_context(|| format!("执行命令失败：{command}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stdout.trim().is_empty() {
+        log::info!("命令输出：{}", stdout.trim());
+    }
+    if !output.status.success() {
+        anyhow::bail!(
+            "命令退出码 {}：{}",
+            output.status.code().unwrap_or(-1),
+            stderr.trim()
+        );
+    }
+    Ok(())
+}
+
+/// G1GC 参数。
+///
+/// **顺序很重要**：`G1NewSizePercent` / `G1ReservePercent` 是实验参数，
+/// 必须先 `-XX:+UnlockExperimentalVMOptions` 解锁，否则现代 JVM 直接
+/// `Could not create the Java Virtual Machine`。PCL 在 `ModLaunch.vb` 里也是这么排的。
+pub fn gc_args() -> Vec<String> {
+    [
+        "-XX:+UnlockExperimentalVMOptions",
+        "-XX:+UseG1GC",
+        "-XX:-UseAdaptiveSizePolicy",
+        "-XX:-OmitStackTraceInFastThrow",
+        "-XX:G1NewSizePercent=20",
+        "-XX:G1ReservePercent=20",
+        "-XX:MaxGCPauseMillis=50",
+        "-XX:G1HeapRegionSize=32M",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 /// 变量替换表。
@@ -501,6 +555,35 @@ mod tests {
         assert_eq!(s.apply("${auth_player_name}"), "Steve");
         assert_eq!(s.apply("--uuid ${auth_uuid}"), "--uuid abc");
         assert_eq!(s.apply("no-vars"), "no-vars");
+    }
+
+    #[tokio::test]
+    async fn runs_shell_command() {
+        let dir = std::env::temp_dir();
+        // 用一个一定存在的命令
+        let result = run_shell("echo bcl-test", &dir).await;
+        assert!(result.is_ok());
+
+        // 空命令直接返回
+        assert!(run_shell("   ", &dir).await.is_ok());
+    }
+
+    #[test]
+    fn gc_args_unlock_experimental_first() {
+        let args = gc_args();
+        let unlock = args
+            .iter()
+            .position(|a| a == "-XX:+UnlockExperimentalVMOptions")
+            .expect("必须包含解锁参数");
+        let experimental = args
+            .iter()
+            .position(|a| a.contains("G1NewSizePercent"))
+            .expect("必须包含 G1NewSizePercent");
+        assert!(
+            unlock < experimental,
+            "解锁参数必须在实验参数之前，否则 JVM 起不来"
+        );
+        assert_eq!(unlock, 0, "解锁参数应当排在最前");
     }
 
     #[test]
