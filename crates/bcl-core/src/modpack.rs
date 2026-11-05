@@ -112,6 +112,7 @@ struct CurseFile {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModrinthIndex {
     #[serde(default)]
     name: String,
@@ -124,6 +125,7 @@ struct ModrinthIndex {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModrinthFile {
     path: String,
     #[serde(default)]
@@ -213,13 +215,13 @@ fn build_curse_plan(
 ) -> ModpackPlan {
     let mut files = Vec::new();
     for f in &manifest.files {
-        // CurseForge CDN 路径规则：fileID / 1000 取整，余数做文件名前缀
-        let dir = f.file_id / 1000;
-        let rest = f.file_id % 1000;
+        // CDN 直链需要文件名，而文件名只能通过 CurseForge API（要 key）拿到。
+        // 这里改用官方 download 端点，它会 302 到真实 CDN 地址，不需要 key。
         files.push(ModpackFile {
-            path: format!("mods/curseforge-{}-{}.jar", f.project_id, f.file_id),
+            path: format!("mods/{}-{}.jar", f.project_id, f.file_id),
             urls: vec![format!(
-                "https://mediafilez.forgecdn.net/files/{dir}/{rest}/"
+                "https://www.curseforge.com/api/v1/mods/{}/files/{}/download",
+                f.project_id, f.file_id
             )],
             sha1: String::new(),
             size: 0,
@@ -258,7 +260,7 @@ fn build_modrinth_plan(
         .iter()
         .map(|f| ModpackFile {
             path: f.path.clone(),
-            urls: f.downloads.clone(),
+            urls: crate::http::mirror_variants_all(&f.downloads),
             sha1: f.hashes.get("sha1").cloned().unwrap_or_default(),
             size: f.file_size,
         })
@@ -378,6 +380,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_loader_strings() {
+        use crate::instance::LoaderKind;
+        assert_eq!(
+            parse_loader_string("fabric-loader-0.15.7"),
+            Some((LoaderKind::Fabric, "0.15.7".to_string()))
+        );
+        assert_eq!(
+            parse_loader_string("quilt-loader-0.23.1"),
+            Some((LoaderKind::Quilt, "0.23.1".to_string()))
+        );
+        assert_eq!(
+            parse_loader_string("forge-47.2.0"),
+            Some((LoaderKind::Forge, "47.2.0".to_string()))
+        );
+        assert_eq!(
+            parse_loader_string("neoforge-20.4.237"),
+            Some((LoaderKind::NeoForge, "20.4.237".to_string()))
+        );
+        assert_eq!(parse_loader_string("vanilla"), None);
+        assert_eq!(parse_loader_string("fabric-loader-"), None);
+    }
+
+    #[test]
     fn format_names() {
         assert_eq!(ModpackFormat::CurseForge.name(), "CurseForge");
         assert_eq!(ModpackFormat::Generic.name(), "通用压缩包");
@@ -387,4 +412,192 @@ mod tests {
     fn missing_file_errors() {
         assert!(parse(Path::new("/definitely/missing.zip")).is_err());
     }
+}
+
+// ---------------------------------------------------------------------------
+// 安装编排
+// ---------------------------------------------------------------------------
+
+use crate::http::HttpClient;
+use crate::loader::CancelToken;
+use crate::loader::Task;
+use crate::paths::PATHS;
+
+/// 安装结果。
+#[derive(Debug, Clone)]
+pub struct ModpackInstallResult {
+    /// 新建的实例 id。
+    pub instance_id: String,
+    /// 整合包名字。
+    pub name: String,
+    /// 导入的模组数。
+    pub mod_count: usize,
+    /// 解压的覆盖文件数。
+    pub override_count: usize,
+    /// 下载失败的文件数。
+    pub failed_count: usize,
+}
+
+/// 把 `"fabric-loader-0.15.7"` / `"forge-47.2.0"` 这类字符串拆成加载器 + 版本。
+///
+/// 注意前缀顺序：`fabric-loader` 必须排在 `fabric` 之前，否则会被短前缀吃掉；
+/// 另外前缀匹配上但版本号不合法时直接判负，不能继续尝试更短的前缀。
+pub fn parse_loader_string(raw: &str) -> Option<(crate::instance::LoaderKind, String)> {
+    use crate::instance::LoaderKind;
+
+    let lower = raw.trim().to_lowercase();
+    let pairs: [(&str, LoaderKind); 6] = [
+        ("fabric-loader", LoaderKind::Fabric),
+        ("quilt-loader", LoaderKind::Quilt),
+        ("neoforge", LoaderKind::NeoForge),
+        ("forge", LoaderKind::Forge),
+        ("fabric", LoaderKind::Fabric),
+        ("quilt", LoaderKind::Quilt),
+    ];
+
+    for (key, kind) in pairs {
+        if let Some(rest) = lower.strip_prefix(key) {
+            let version = rest.trim_start_matches(['-', '_', ' ']).trim().to_string();
+            let looks_like_version = version
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false);
+            return if looks_like_version {
+                Some((kind, version))
+            } else {
+                None
+            };
+        }
+    }
+    None
+}
+
+/// 完整导入一个整合包。
+///
+/// 流程与 PCL 的 `ModModpack` 一致：
+/// 1. 解析清单，拿到游戏版本与加载器；
+/// 2. 缺原版就装原版；
+/// 3. 有加载器就装加载器；
+/// 4. 按需要把实例复制成整合包名字；
+/// 5. 下载清单里的模组；
+/// 6. 解压 `overrides/`。
+pub async fn install(
+    client: &HttpClient,
+    java: Option<&std::path::Path>,
+    archive: &std::path::Path,
+    preferred_name: Option<&str>,
+    task: &Task,
+    cancel: &CancelToken,
+) -> anyhow::Result<ModpackInstallResult> {
+    use crate::download::{DownloadOptions, Downloader};
+    use crate::install::Installer;
+
+    cancel.check()?;
+    task.set_message("解析整合包");
+    let plan = parse(archive)?;
+
+    let info = plan
+        .info
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("无法识别这个整合包的格式"))?;
+
+    log::info!(
+        "整合包：{}（{}），游戏版本 {:?}，加载器 {:?}，文件 {} 个",
+        info.name,
+        info.format.name(),
+        info.mc_version,
+        info.loader,
+        plan.files.len()
+    );
+
+    // 1. 原版
+    let mc_version = info
+        .mc_version
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("整合包没有写明游戏版本，无法自动安装"))?;
+
+    let vanilla_json = PATHS
+        .version_dir(&mc_version)
+        .join(format!("{mc_version}.json"));
+    if !vanilla_json.is_file() {
+        task.set_message(format!("安装原版 {mc_version}"));
+        let installer = Installer::new(client.clone(), DownloadOptions::default());
+        installer
+            .install_version(&mc_version, task, cancel)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "安装原版 {mc_version} 失败：{}",
+                    crate::error::display_error(&e)
+                )
+            })?;
+    }
+
+    // 2. 加载器
+    let mut instance_id = mc_version.clone();
+    if let Some(raw_loader) = &info.loader {
+        if let Some((kind, version)) = parse_loader_string(raw_loader) {
+            task.set_message(format!("安装 {}", kind.name()));
+            instance_id =
+                crate::loaders::install(client, java, kind, &mc_version, &version, task, cancel)
+                    .await?;
+        } else {
+            log::warn!("无法识别的加载器标识：{raw_loader}");
+        }
+    }
+
+    // 3. 复制成整合包名字
+    let name = preferred_name
+        .map(str::to_string)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| info.name.clone());
+    let target_id = crate::paths::sanitize_file_name(&name);
+
+    if target_id != instance_id {
+        let mut candidate = target_id.clone();
+        let mut suffix = 2;
+        while PATHS.version_dir(&candidate).exists() {
+            candidate = format!("{target_id}-{suffix}");
+            suffix += 1;
+        }
+        task.set_message(format!("创建实例 {candidate}"));
+        crate::instance::clone_instance(&instance_id, &candidate)?;
+        instance_id = candidate;
+    }
+
+    let instance_dir = PATHS.version_dir(&instance_id);
+    crate::util::create_dir_all(&instance_dir)?;
+
+    // 4. 下载模组
+    let tasks = to_file_tasks(&plan, &instance_dir);
+    let mod_count = tasks.len();
+    let mut failed_count = 0usize;
+    if !tasks.is_empty() {
+        task.set_message(format!("下载 {mod_count} 个文件"));
+        // 整合包里常有已失效的下载链接，容忍单文件失败
+        let options = DownloadOptions {
+            tolerate_failures: true,
+            ..Default::default()
+        };
+        let downloader = Downloader::new(client.clone(), options);
+        let stats = downloader.run(tasks, task, cancel).await?;
+        failed_count = stats.failed;
+        if failed_count > 0 {
+            log::warn!("有 {failed_count} 个文件下载失败，整合包可能不完整");
+        }
+    }
+
+    // 5. 覆盖目录
+    task.set_message("解压覆盖文件");
+    let override_count = extract_overrides(archive, &instance_dir, &plan.overrides, cancel)?;
+
+    task.set_progress(1.0);
+    Ok(ModpackInstallResult {
+        instance_id,
+        name,
+        mod_count,
+        override_count,
+        failed_count,
+    })
 }

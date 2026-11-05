@@ -186,6 +186,10 @@ pub struct App {
     // 设置页
     pub setup_tab: SetupTab,
 
+    // 整合包导入
+    pub modpack_open: bool,
+    pub modpack_path: String,
+
     // 启动页的附加选项
     pub launch_ram: u32,
     pub launch_server: String,
@@ -255,6 +259,8 @@ impl App {
             instance_tab: InstanceTab::Overview,
             mods: Vec::new(),
             setup_tab: SetupTab::Launch,
+            modpack_open: false,
+            modpack_path: String::new(),
             launch_ram: ram,
             launch_server: String::new(),
             screenshot_path: std::env::var("BCL_SCREENSHOT").ok(),
@@ -565,6 +571,103 @@ impl App {
             let _ = tx.send(msg);
             Ok(())
         });
+    }
+
+    /// 导入一个整合包（拖拽或手填路径都会走到这里）。
+    pub fn import_modpack(&mut self, path: std::path::PathBuf) {
+        if !path.is_file() {
+            self.hint_error(format!("文件不存在：{}", path.display()));
+            return;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if ext != "zip" {
+            self.hint_error("整合包需要是 .zip 文件");
+            return;
+        }
+
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+        let java_path = bcl_core::java::select_best(&self.java_list, 8).map(|j| j.path.clone());
+
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "整合包".into());
+        let title = format!("导入 {name}");
+        let task = Task::new(title.clone());
+        self.task = Some(task.clone());
+        self.task_title = title.clone();
+        let tx = self.sender();
+
+        let _guard = self.rt.enter();
+        let task_inner = task.clone();
+        task.spawn(async move {
+            let cancel = task_inner.cancel_token();
+            let result = bcl_core::modpack::install(
+                &client,
+                java_path.as_deref(),
+                &path,
+                None,
+                &task_inner,
+                &cancel,
+            )
+            .await;
+
+            let msg = match result {
+                Ok(r) => Msg::Done {
+                    title: "导入整合包".into(),
+                    result: Ok(if r.failed_count > 0 {
+                        format!(
+                            "{} → 版本 {}（{} 个文件，{} 个覆盖，{} 个下载失败）",
+                            r.name, r.instance_id, r.mod_count, r.override_count, r.failed_count
+                        )
+                    } else {
+                        format!(
+                            "{} → 版本 {}（{} 个文件，{} 个覆盖文件）",
+                            r.name, r.instance_id, r.mod_count, r.override_count
+                        )
+                    }),
+                },
+                Err(e) => Msg::Done {
+                    title: "导入整合包".into(),
+                    result: Err(bcl_core::error::display_error(&e)),
+                },
+            };
+            let _ = tx.send(msg);
+            Ok(())
+        });
+    }
+
+    /// 处理拖进窗口的文件。
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        for path in dropped {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if ext == "zip" {
+                self.import_modpack(path);
+            } else {
+                self.hint_error(format!("不支持的文件类型：{}", path.display()));
+            }
+        }
     }
 
     /// 补全当前实例。
@@ -1032,6 +1135,11 @@ impl eframe::App for App {
         self.poll_background();
 
         let p = theme::palette(self.dark);
+
+        {
+            let ctx = ui.ctx().clone();
+            self.handle_dropped_files(&ctx);
+        }
 
         self.title_bar(ui, p);
         self.sidebar(ui, p);

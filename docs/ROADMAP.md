@@ -45,7 +45,7 @@
 - [x] Fabric 安装器（走 meta 官方 profile，自动继承父版本）
 - [x] Forge / NeoForge 安装器（调用官方 installer `--installClient`）
 - [x] Quilt 安装器
-- [ ] 整合包导入 UI（解析已实现，缺入口）
+- [x] 整合包导入（CurseForge / Modrinth / MultiMC / 通用压缩包，支持拖拽）
 - [ ] Modrinth / CurseForge 搜索与一键安装
 - [ ] Mod 更新检查（`version_files/update` 批量哈希比对）
 - [ ] 版本导出（打包为整合包）

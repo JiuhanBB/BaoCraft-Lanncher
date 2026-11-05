@@ -25,6 +25,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             if widgets::ghost_button(ui, p, "打开目录").clicked() {
                 let _ = util::open_folder(&bcl_core::paths::PATHS.versions());
             }
+            if widgets::ghost_button(ui, p, "导入整合包").clicked() {
+                app.modpack_open = !app.modpack_open;
+            }
         });
     });
     ui.add_space(2.0);
@@ -37,6 +40,44 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         .size(12.5)
         .color(p.text_dim),
     );
+    // 整合包导入面板
+    if app.modpack_open {
+        ui.add_space(10.0);
+        widgets::card(ui, p, |ui| {
+            ui.label(
+                RichText::new("把 .zip 整合包拖进窗口即可导入，也可以直接填路径")
+                    .size(12.5)
+                    .color(p.text_dim),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let resp = widgets::text_input(
+                    ui,
+                    p,
+                    &mut app.modpack_path,
+                    "/home/user/Downloads/整合包.zip",
+                    460.0,
+                );
+                let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if widgets::primary_button(ui, p, "导入").clicked() || submit {
+                    let path = std::path::PathBuf::from(app.modpack_path.trim());
+                    if path.as_os_str().is_empty() {
+                        app.hint_error("请填写整合包路径");
+                    } else {
+                        app.import_modpack(path);
+                        app.modpack_open = false;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("支持 CurseForge / Modrinth / MultiMC / 通用压缩包")
+                    .size(11.0)
+                    .color(p.text_faint),
+            );
+        });
+    }
+
     ui.add_space(14.0);
 
     let total_h = ui.available_height();
