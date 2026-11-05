@@ -1407,6 +1407,21 @@ impl App {
             }
         };
 
+        // 启动前自定义命令
+        let before = self.settings.get_string("LaunchArgumentRunCommand");
+        if !before.trim().is_empty() {
+            match self.rt.block_on(launch::run_shell(&before, &inst.dir)) {
+                Ok(()) => self.log(format!("已执行启动前命令：{before}")),
+                Err(e) => {
+                    self.hint_error(format!(
+                        "启动前命令失败：{}",
+                        bcl_core::error::display_error(&e)
+                    ));
+                    return;
+                }
+            }
+        }
+
         // 拉起进程（毫秒级，同步等待可接受）
         match self.rt.block_on(launch::launch(&plan)) {
             Ok(process) => {
@@ -1599,6 +1614,24 @@ impl App {
 
             if let Some(status) = exited {
                 self.game = None;
+                // 启动后自定义命令
+                let after = self.settings.get_string("LaunchArgumentRunCommandAfter");
+                if !after.trim().is_empty() {
+                    let dir = self
+                        .running_instance
+                        .as_ref()
+                        .and_then(|id| self.instances.iter().find(|i| &i.id == id))
+                        .map(|i| i.dir.clone())
+                        .unwrap_or_else(|| bcl_core::paths::PATHS.game.clone());
+                    let text = after.clone();
+                    match self.rt.block_on(launch::run_shell(&text, &dir)) {
+                        Ok(()) => self.log(format!("已执行启动后命令：{text}")),
+                        Err(e) => self.hint_error(format!(
+                            "启动后命令失败：{}",
+                            bcl_core::error::display_error(&e)
+                        )),
+                    }
+                }
                 if status.success() {
                     self.hint_success("游戏已正常退出");
                 } else {

@@ -20,7 +20,7 @@ BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套�
 |---|---|---|
 | 下载引擎 | ✅ | 多文件并发 + 单文件分片 + 断点续传 + 多源竞速 + 已存在文件复用 + SHA1 校验 |
 | 原版安装 | ✅ | jar / 依赖库 / natives / 资源索引 / 资源对象，全部 SHA1 校验 |
-| 启动 | ✅ | `arguments` 与 `minecraftArguments` 双支持、变量替换、实时日志、进程监视（参数拼装已验证，真机进游戏待你本地试） |
+| 启动 | ✅ | `arguments` 与 `minecraftArguments` 双支持、变量替换、实时日志、进程监视、启动前/后自定义命令 |
 | 实例管理 | ✅ | 扫描、状态判定、`inheritsFrom` 继承、独立设置、复制 / 重命名 / 导出 zip |
 | Java 探测 | ✅ | 环境变量 + PATH + 各平台常见目录递归扫描，解析 `java -version` |
 | 账号 | ✅ | 离线（`OfflinePlayer:` MD5）；微软设备码登录（XBL→XSTS→MC），界面内完成授权 |
@@ -80,6 +80,16 @@ $ cargo run -p bcl-core --example modrinth -- 1.16.5 fabric sodium
 === 安装成功 ===  耗时 1.5s
 sodium-fabric-mc1.16.5-0.2.0+build.4.jar (495.8 KB)
 
+$ cargo run -p bcl-core --example launch_test -- 1.21.4
+实例 1.21.4，状态 Ready，loader 原版
+Java：Java 21.0.2 (Oracle Corporation)
+主类 net.minecraft.client.main.Main，classpath 71 项
+=== 启动 ===
+  [20:31:42] [Render thread/INFO]: Setting user: BCLTester
+  [20:31:42] [Render thread/INFO]: Backend library: LWJGL version 3.3.3+5
+  [20:31:43] [Render thread/INFO]: Reloading ResourceManager: vanilla
+=== 启动验证通过：游戏已进入初始化阶段 ===
+
 $ cargo run -p bcl-core --example modpack -- /tmp/fo.mrpack --install
 格式：Modrinth · 名称：Fabulously Optimized · 加载器：fabric-loader-0.13.3
 文件：41 个，共 24.7 MB
@@ -87,8 +97,14 @@ $ cargo run -p bcl-core --example modpack -- /tmp/fo.mrpack --install
 Fabulously Optimized · Fabric   Ready        （41 个模组 + config/resourcepacks 覆盖）
 ```
 
-关键点：natives 解出来的是 `liblwjgl.so` / `libopenal.so` / `libjinput-linux.so`——
-说明 `rules` 求值在 Linux 上正确选中了 `natives-linux` 分类器。
+关键点：
+
+* **游戏真的起来了**：`Setting user` → `LWJGL 3.3.3` → `Reloading ResourceManager`，
+  说明原版安装、classpath 拼装、JVM 参数、natives 加载在 Linux 上全部正确。
+* 1.16.5 的 natives 解出来是 `liblwjgl.so` / `libopenal.so` / `libjinput-linux.so`，
+  说明 `rules` 求值正确选中了 `natives-linux` 分类器。
+* 这个过程里还抓出一个移植 bug：`-XX:G1NewSizePercent` 是实验参数，
+  必须先 `-XX:+UnlockExperimentalVMOptions`，否则 JVM 直接起不来（PCL 原版也是这么排的）。
 
 `cargo test` 共 57 个单元测试。
 
