@@ -15,6 +15,7 @@
 | `Modules/Minecraft/ModJava.vb` | 584 | `bcl-core/src/java.rs` | Java 探测 |
 | `Modules/Minecraft/ModCrash.vb` | 1122 | `bcl-core/src/crash.rs` | `CrashAnalyzer` |
 | `Modules/Minecraft/ModModpack.vb` | 866 | `bcl-core/src/modpack.rs` | 整合包解析 |
+| `DlFabricList*` / `DlForgeList*` / `DlNeoForgeList*` | ~400 | `bcl-core/src/loaders.rs` | 加载器版本列表与安装 |
 | `Pages/PageSetup/Settings.vb` | 479 | `bcl-core/src/config.rs` | 设置系统 |
 | `Modules/Minecraft/ModWatcher.vb` | 394 | `launch.rs::GameProcess` | 进程监视（放弃窗口枚举） |
 | `Pages/PageInstance/PageInstanceMod.xaml.vb` | 839 | `bcl-core/src/mods.rs` | Mod 扫描与启停 |

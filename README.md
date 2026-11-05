@@ -26,8 +26,8 @@ BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套�
 | 账号 | ✅ | 离线（`OfflinePlayer:` MD5）、微软设备码链路（XBL→XSTS→MC） |
 | Mod 管理 | ✅ | Fabric / Quilt / Forge / NeoForge 元数据解析、启用禁用、删除 |
 | 崩溃分析 | ✅ | 9 类规则匹配，输出原因 + 建议 + 相关模组 |
+| 加载器安装 | ✅ | Fabric / Quilt 走 profile JSON；Forge / NeoForge 跑官方 installer |
 | 整合包 | 🟡 | CurseForge / Modrinth / MultiMC 解析已实现，UI 入口待接 |
-| Fabric / Forge 安装器 | 📋 | 计划中 |
 | macOS / Android / iOS | 📋 | 见 [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 ## 验证记录
@@ -56,6 +56,18 @@ $ cargo run -p bcl-core --example install -- 1.12.2
 状态：Ready，加载器：原版
 主类：net.minecraft.client.main.Main
 classpath：34 项
+
+$ cargo run -p bcl-core --example loader -- 1.16.5 fabric
+可用版本 255 个 → 选 0.20.1
+=== 安装成功 ===  耗时 4.3s
+1.16.5-fabric-0.20.1 · Fabric 0.20.1   Fabric   Ready
+mainClass = net.fabricmc.loader.impl.launch.knot.KnotClient，classpath 50 项
+
+$ cargo run -p bcl-core --example loader -- 1.16.5 forge
+可用版本 136 个 → 选 36.0.0
+=== 安装成功 ===  耗时 94s（installer 自己下了几百 MB）
+1.16.5-forge-36.0.0 · Forge 36.0.0   Forge   Ready
+mainClass = cpw.mods.modlauncher.Launcher，classpath 64 项
 ```
 
 关键点：natives 解出来的是 `liblwjgl.so` / `libopenal.so` / `libjinput-linux.so`——
