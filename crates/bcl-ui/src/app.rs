@@ -243,6 +243,13 @@ pub struct App {
     /// 微软设备码登录进行中的状态
     pub ms_device: Option<bcl_core::auth::DeviceCodeInfo>,
     pub ms_status: String,
+    /// 启动后隐藏过启动器（用于游戏退出后恢复）
+    launcher_hidden_by_game: bool,
+    launcher_visible_mode: i64,
+    pending_minimize: bool,
+    pending_hide: bool,
+    pending_close: bool,
+    pending_restore: bool,
     /// 当前账号头像
     pub skin_texture: Option<egui::TextureHandle>,
     /// 等待解码的 PNG 字节
@@ -392,6 +399,12 @@ impl App {
             accounts: Vec::new(),
             ms_device: None,
             ms_status: String::new(),
+            launcher_hidden_by_game: false,
+            launcher_visible_mode: 5,
+            pending_minimize: false,
+            pending_hide: false,
+            pending_close: false,
+            pending_restore: false,
             skin_texture: None,
             skin_pending: None,
             skin_uuid: String::new(),
@@ -1612,10 +1625,61 @@ impl App {
             }
         };
 
-        let mut extra_jvm = split_args(&self.settings.get_string("LaunchArgumentJvm"));
-        extra_jvm.extend(split_args(&inst_jvm));
-        let mut extra_game = split_args(&self.settings.get_string("LaunchArgumentGame"));
-        extra_game.extend(split_args(&inst_game));
+        // PCL 的 ArgumentReplace：JVM / 游戏参数 / 标题 / 启动命令全支持 {…} 标记。
+        // 标记展开在 split_args 之前，避免带空格的路径被拆成多个参数。
+        let vars: std::collections::HashMap<String, String> = self
+            .settings
+            .get("CustomVariables")
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ctx = bcl_core::markers::MarkerContext {
+            launcher_version: bcl_core::VERSION.into(),
+            branch: "OpenSource".into(),
+            user_name: self.auth.name.clone(),
+            uuid: self.auth.uuid_dashed(),
+            login_type: self.auth.user_type.clone(),
+            version_id: inst.id.clone(),
+            version_name: inst.display_name(),
+            loader: inst.loader.name().into(),
+            game_dir: bcl_core::paths::PATHS.game.to_string_lossy().to_string(),
+            version_dir: inst.dir.to_string_lossy().to_string(),
+            app_dir: bcl_core::paths::PATHS.base.to_string_lossy().to_string(),
+            temp_dir: bcl_core::paths::PATHS.temp.to_string_lossy().to_string(),
+            java_path: java.path.to_string_lossy().to_string(),
+            variables: vars.clone(),
+        };
+        let settings_snapshot = self.settings.clone();
+        let expand = |text: &str, quote: bool| {
+            bcl_core::markers::replace(text, &ctx, Some(&settings_snapshot), &vars, quote)
+        };
+        let mut extra_jvm = split_args(&expand(
+            &self.settings.get_string("LaunchArgumentJvm"),
+            true,
+        ));
+        extra_jvm.extend(split_args(&expand(&inst_jvm, true)));
+        let mut extra_game = split_args(&expand(
+            &self.settings.get_string("LaunchArgumentGame"),
+            true,
+        ));
+        extra_game.extend(split_args(&expand(&inst_game, true)));
+        // 窗口标题（PCL 的 LaunchArgumentTitle；版本级覆盖优先）
+        let title_text = {
+            let own = inst_settings.get_string("VersionArgumentTitle");
+            if own.trim().is_empty() {
+                self.settings.get_string("LaunchArgumentTitle")
+            } else {
+                own
+            }
+        };
+        let title = Some(expand(&title_text, false)).filter(|s| !s.trim().is_empty());
+        // 启动前命令也在此处一次性展开，避免在后面持有 self 的不可变借用
+        let before_global = expand(&self.settings.get_string("LaunchArgumentRunCommand"), true);
+        let before_instance = expand(&inst_before, true);
         // GC 策略：版本设置 1~5 对应全局 0~4，0 = 跟随全局
         let gc = if (1..=5).contains(&inst_gc) {
             bcl_core::launch::GcStrategy::from_i64(inst_gc - 1)
@@ -1642,9 +1706,16 @@ impl App {
             extra_game,
             gc,
             gc_java_major: java.major,
-            title: None,
+            title,
             window_width: self.settings.get_i64("LaunchArgumentWindowWidth").max(320) as u32,
             window_height: self.settings.get_i64("LaunchArgumentWindowHeight").max(240) as u32,
+            fullscreen: self.settings.get_i64("LaunchArgumentWindowType") == 0,
+            maximized: self.settings.get_i64("LaunchArgumentWindowType") == 4,
+            custom_info: {
+                let info = self.settings.get_string("LaunchArgumentInfo");
+                Some(expand(&info, false)).filter(|s| !s.trim().is_empty())
+            },
+            priority: self.settings.get_i64("LaunchArgumentPriority").clamp(0, 2) as i32,
         };
 
         let auth = self.auth.clone();
@@ -1672,10 +1743,7 @@ impl App {
         };
 
         // 启动前自定义命令：先全局、后版本（PCL 版本命令不覆盖全局）
-        for before in [
-            self.settings.get_string("LaunchArgumentRunCommand"),
-            inst_before,
-        ] {
+        for before in [before_global, before_instance] {
             if before.trim().is_empty() {
                 continue;
             }
@@ -1699,6 +1767,15 @@ impl App {
                 self.log(format!("进程已启动，PID {pid}"));
                 self.game = Some(process);
                 self.running_instance = Some(inst.id.clone());
+                // PCL LaunchArgumentVisible：0 立即关闭 / 2 隐藏退出后关闭 /
+                // 3 隐藏退出后重开 / 4 最小化 / 5 保持不变
+                let visible = self.settings.get_i64("LaunchArgumentVisible").clamp(0, 5);
+                self.launcher_visible_mode = visible;
+                if visible == 4 {
+                    self.pending_minimize = true;
+                } else if visible == 0 || visible == 2 || visible == 3 {
+                    self.pending_hide = true;
+                }
             }
             Err(e) => {
                 let text = bcl_core::error::display_error(&e);
@@ -1895,7 +1972,33 @@ impl App {
             if let Some(status) = exited {
                 self.game = None;
                 // 启动后自定义命令
-                let after = self.settings.get_string("LaunchArgumentRunCommandAfter");
+                let after_raw = self.settings.get_string("LaunchArgumentRunCommandAfter");
+                let vars: std::collections::HashMap<String, String> = self
+                    .settings
+                    .get("CustomVariables")
+                    .as_object()
+                    .map(|m| {
+                        m.iter()
+                            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let after_ctx = bcl_core::markers::MarkerContext {
+                    launcher_version: bcl_core::VERSION.into(),
+                    branch: "OpenSource".into(),
+                    user_name: self.auth.name.clone(),
+                    uuid: self.auth.uuid_dashed(),
+                    login_type: self.auth.user_type.clone(),
+                    version_id: self.running_instance.clone().unwrap_or_default(),
+                    ..Default::default()
+                };
+                let after = bcl_core::markers::replace(
+                    &after_raw,
+                    &after_ctx,
+                    Some(&self.settings.clone()),
+                    &vars,
+                    true,
+                );
                 if !after.trim().is_empty() {
                     let dir = self
                         .running_instance
@@ -1919,6 +2022,13 @@ impl App {
                     self.analyze_crash();
                 }
                 self.log(format!("游戏进程结束：{status}"));
+                // PCL LaunchArgumentVisible：退出后按设置恢复 / 关闭启动器
+                match self.launcher_visible_mode {
+                    0 | 2 => self.pending_close = true,
+                    3 => self.pending_restore = true,
+                    _ => {}
+                }
+                self.launcher_visible_mode = 5;
                 self.running_instance = None;
             }
         }
@@ -2621,6 +2731,30 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_background();
+
+        // PCL LaunchArgumentVisible：延迟到有 Context 的这一帧再发 viewport 命令
+        let ctx = ui.ctx().clone();
+        if self.pending_minimize {
+            self.pending_minimize = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        if self.pending_hide {
+            self.pending_hide = false;
+            self.launcher_hidden_by_game = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if self.pending_restore {
+            self.pending_restore = false;
+            if self.launcher_hidden_by_game {
+                self.launcher_hidden_by_game = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+        }
+        if self.pending_close {
+            self.pending_close = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
 
         let p = theme::palette(self.dark);
 
