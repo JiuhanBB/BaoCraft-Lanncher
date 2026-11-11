@@ -367,6 +367,10 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         let mut settings = inst.load_settings();
         let mut ram = settings.get_i64("VersionRam", app.launch_ram as i64) as u32;
         let mut java = settings.get_string("LaunchArgumentJavaSelect");
+        let mut jvm = settings.get_string("VersionAdvanceJvm");
+        let mut game = settings.get_string("VersionAdvanceGame");
+        let mut before = settings.get_string("VersionAdvanceRun");
+        let mut gc = settings.get_i64("VersionAdvanceGC", 0);
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("内存").size(13.0).color(p.text_dim));
@@ -402,10 +406,58 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                 });
         });
 
+        ui.add_space(10.0);
+        ui.label(RichText::new("GC 调优").size(12.5).color(p.text_dim));
+        ui.horizontal(|ui| {
+            for (value, label) in [(0i64, "跟随全局"), (1, "关闭"), (2, "开启")] {
+                if ui
+                    .add(egui::RadioButton::new(
+                        gc == value,
+                        RichText::new(label).size(12.0).color(p.text),
+                    ))
+                    .clicked()
+                {
+                    gc = value;
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("额外 JVM 参数（追加在全局参数之后）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        widgets::text_input(ui, p, &mut jvm, "-XX:+UseZGC …", 460.0);
         ui.add_space(6.0);
-        if widgets::ghost_button(ui, p, "保存").clicked() {
+        ui.label(
+            RichText::new("额外游戏参数（追加在全局参数之后）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        widgets::text_input(ui, p, &mut game, "--demo …", 460.0);
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("启动前命令（在全局命令之后执行）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        widgets::text_input(ui, p, &mut before, "留空则不执行", 460.0);
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("留空 = 跟随全局设置；这些设置只对本版本生效")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+
+        ui.add_space(10.0);
+        if widgets::primary_button(ui, p, "保存版本设置").clicked() {
             settings.set("VersionRam", ram as i64);
             settings.set("LaunchArgumentJavaSelect", java.clone());
+            settings.set("VersionAdvanceJvm", jvm.clone());
+            settings.set("VersionAdvanceGame", game.clone());
+            settings.set("VersionAdvanceRun", before.clone());
+            settings.set("VersionAdvanceGC", gc);
             match inst.save_settings(&settings) {
                 Ok(()) => {
                     app.launch_ram = ram;

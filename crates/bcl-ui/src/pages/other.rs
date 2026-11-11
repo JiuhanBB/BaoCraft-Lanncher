@@ -109,8 +109,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     (false, "macOS 构建与测试"),
                     (false, "Android（egui + NativeActivity）"),
                     (false, "iOS"),
-                    (false, "Fabric / Forge / NeoForge 安装器"),
-                    (false, "整合包导入（CurseForge / Modrinth / MultiMC）"),
+                    (true, "Fabric / Forge / NeoForge 安装器"),
+                    (true, "整合包导入（CurseForge / Modrinth / MultiMC）"),
                 ] {
                     ui.horizontal(|ui| {
                         let (rect, _) =

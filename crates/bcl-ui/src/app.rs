@@ -92,6 +92,54 @@ pub enum DownloadTab {
     Mods,
 }
 
+/// 版本清单筛选（对标 PCL 下载页的正式 / 快照 / 预发布 / 远古 / 愚人节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionFilter {
+    Release,
+    Snapshot,
+    Old,
+    All,
+}
+
+impl VersionFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            VersionFilter::Release => "正式版",
+            VersionFilter::Snapshot => "快照",
+            VersionFilter::Old => "远古版",
+            VersionFilter::All => "全部",
+        }
+    }
+
+    /// 判断某个版本条目是否属于本筛选。
+    pub fn matches(self, id: &str, version_type: &str) -> bool {
+        let is_april = id.contains("w14infinite")
+            || id.contains("RV-Pre1")
+            || id.eq_ignore_ascii_case("2.0")
+            || id.eq_ignore_ascii_case("1.0-RV-Pre1");
+        match self {
+            VersionFilter::Release => version_type == "release",
+            VersionFilter::Snapshot => {
+                version_type == "snapshot"
+                    || version_type == "pre-release"
+                    || version_type == "release_candidate"
+                    || is_april
+            }
+            VersionFilter::Old => {
+                version_type == "old_alpha"
+                    || version_type == "old_beta"
+                    || id.starts_with("a1.")
+                    || id.starts_with("b1.")
+                    || id.starts_with("c0.")
+                    || id.starts_with("rd-")
+                    || id.starts_with("inf-")
+                    || is_april
+            }
+            VersionFilter::All => true,
+        }
+    }
+}
+
 /// 设置页的子标签。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupTab {
@@ -111,6 +159,8 @@ pub enum Msg {
     LoaderVersions(Vec<LoaderVersion>),
     /// Mod 搜索结果
     ModSearch(Vec<modrinth::SearchHit>),
+    /// 自动下载的 Java 运行时已装好
+    JavaInstalled(Box<JavaInstall>),
     /// 微软设备码
     MsDevice(Box<bcl_core::auth::DeviceCodeInfo>),
     /// 微软登录完成
@@ -214,6 +264,8 @@ pub struct App {
     pub show_crash: bool,
     /// 启动前的硬错误（缺 Java、参数构造失败等），用常驻弹窗显示而不是一闪而过的 toast。
     pub launch_error: Option<String>,
+    /// 弹窗里需要自动下载的 Java 主版本（None 表示不是缺 Java）。
+    pub java_needed: Option<i32>,
     /// BCL_AUTOLAUNCH：等实例和 Java 都就绪后再自动启动（截图 / 自动化用）
     pending_autolaunch: bool,
 
@@ -222,6 +274,8 @@ pub struct App {
     pub manifest: Option<VersionManifest>,
     pub manifest_loading: bool,
     pub show_snapshots: bool,
+    /// 版本清单筛选（PCL 的正式/快照/预发布/远古/愚人节）
+    pub version_filter: VersionFilter,
     pub search: String,
 
     // 外壳
@@ -349,11 +403,13 @@ impl App {
             crash_report: None,
             show_crash: false,
             launch_error: None,
+            java_needed: None,
             pending_autolaunch: std::env::var("BCL_AUTOLAUNCH").is_ok(),
             download_tab: DownloadTab::Game,
             manifest: None,
             manifest_loading: false,
             show_snapshots: false,
+            version_filter: VersionFilter::Release,
             search: String::new(),
             sheet_target: 0.0,
             sheet_height: 0.0,
@@ -1410,10 +1466,16 @@ impl App {
     fn pick_java(
         &self,
         inst: &bcl_core::instance::Instance,
+        instance_java_override: &str,
     ) -> Result<bcl_core::java::JavaInstall, String> {
         let required = inst.java_major.max(1);
 
-        let explicit = self.settings.get_string("LaunchArgumentJava");
+        // 版本独立设置优先于全局设置（PCL 的 VersionArgumentJavaV2=3）
+        let explicit = if instance_java_override.trim().is_empty() {
+            self.settings.get_string("LaunchArgumentJava")
+        } else {
+            instance_java_override.to_string()
+        };
         if !explicit.trim().is_empty() {
             if let Some(j) = self
                 .java_list
@@ -1462,6 +1524,57 @@ impl App {
         ))
     }
 
+    /// 自动下载并安装 Mojang 官方 Java 运行时（PCL 的 SelectOrDownloadJava）。
+    pub fn auto_install_java(&mut self, required_major: i32) {
+        if self.task.is_some() {
+            self.hint("已有任务在进行中");
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+        let opts = DownloadOptions::from_settings(&self.settings);
+        let tx = self.sender();
+        let task = Task::new(format!("安装 Java {required_major}"));
+        self.task = Some(task.clone());
+        self.task_title = format!("安装 Java {required_major}");
+        self.launch_error = None;
+        self.java_needed = None;
+        self.log(format!("开始获取 Java {required_major} 运行时清单"));
+
+        let _guard = self.rt.enter();
+        let task_inner = task.clone();
+        task.spawn(async move {
+            let cancel = task_inner.cancel_token();
+            let result = async {
+                let components = bcl_core::jre::list_components(&client, &cancel).await?;
+                task_inner.set_message(format!("找到 {} 个 Java 组件", components.len()));
+                let chosen = bcl_core::jre::choose_component(&components, required_major)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                        "Mojang 没有提供 Java {required_major} 或更高版本，请手动安装后重新扫描"
+                    )
+                    })?;
+                task_inner.set_message(format!("下载 {}", chosen.display()));
+                bcl_core::jre::install_component(&client, &chosen, opts, &task_inner, &cancel).await
+            }
+            .await;
+            let msg = match result {
+                Ok(j) => Msg::JavaInstalled(Box::new(j)),
+                Err(e) => Msg::Done {
+                    title: format!("安装 Java {required_major}"),
+                    result: Err(bcl_core::error::display_error(&e)),
+                },
+            };
+            let _ = tx.send(msg);
+            Ok(())
+        });
+    }
+
     pub fn launch_game(&mut self) {
         if self.game.is_some() {
             self.hint("游戏已经在运行了");
@@ -1476,26 +1589,59 @@ impl App {
             return;
         }
 
+        // 版本独立设置（内存 / Java / JVM / 游戏参数 / 启动命令 / GC）
+        // PCL 的语义是"版本不覆盖全局，而是在全局基础上叠加"：
+        // 命令先全局后版本；参数两边都拼上；内存和 Java 有值才覆盖。
+        let inst_settings = inst.load_settings();
+        let inst_java = inst_settings.get_string("LaunchArgumentJavaSelect");
+        let inst_ram = inst_settings.get_i64("VersionRam", 0);
+        let inst_jvm = inst_settings.get_string("VersionAdvanceJvm");
+        let inst_game = inst_settings.get_string("VersionAdvanceGame");
+        let inst_gc = inst_settings.get_i64("VersionAdvanceGC", 0); // 0 跟随全局
+        let inst_before = inst_settings.get_string("VersionAdvanceRun");
+
         // 挑 Java（要求不满足时必须拦住，否则一定 UnsupportedClassVersionError）
-        let java = match self.pick_java(&inst) {
+        self.java_needed = None;
+        let java = match self.pick_java(&inst, &inst_java) {
             Ok(j) => j,
             Err(msg) => {
                 self.log(format!("启动被阻止：{msg}"));
+                self.java_needed = Some(inst.java_major.max(1));
                 self.launch_error = Some(msg);
                 return;
             }
         };
 
+        let mut extra_jvm = split_args(&self.settings.get_string("LaunchArgumentJvm"));
+        extra_jvm.extend(split_args(&inst_jvm));
+        let mut extra_game = split_args(&self.settings.get_string("LaunchArgumentGame"));
+        extra_game.extend(split_args(&inst_game));
+        // GC 策略：版本设置 1~5 对应全局 0~4，0 = 跟随全局
+        let gc = if (1..=5).contains(&inst_gc) {
+            bcl_core::launch::GcStrategy::from_i64(inst_gc - 1)
+        } else if self.settings.get_bool("LaunchArgumentEnableGC") {
+            bcl_core::launch::GcStrategy::from_i64(
+                self.settings.get_i64("LaunchAdvanceGC").clamp(0, 4),
+            )
+        } else {
+            bcl_core::launch::GcStrategy::None
+        };
+        let ram_mb = if inst_ram > 0 {
+            inst_ram.max(512) as u32
+        } else {
+            self.launch_ram.max(512)
+        };
         let params = LaunchParams {
-            ram_mb: self.launch_ram.max(512),
+            ram_mb,
             server: if self.launch_server.trim().is_empty() {
                 None
             } else {
                 Some(self.launch_server.trim().to_string())
             },
-            extra_jvm: split_args(&self.settings.get_string("LaunchArgumentJvm")),
-            extra_game: split_args(&self.settings.get_string("LaunchArgumentGame")),
-            enable_gc: self.settings.get_bool("LaunchArgumentEnableGC"),
+            extra_jvm,
+            extra_game,
+            gc,
+            gc_java_major: java.major,
             title: None,
             window_width: self.settings.get_i64("LaunchArgumentWindowWidth").max(320) as u32,
             window_height: self.settings.get_i64("LaunchArgumentWindowHeight").max(240) as u32,
@@ -1525,13 +1671,18 @@ impl App {
             }
         };
 
-        // 启动前自定义命令
-        let before = self.settings.get_string("LaunchArgumentRunCommand");
-        if !before.trim().is_empty() {
+        // 启动前自定义命令：先全局、后版本（PCL 版本命令不覆盖全局）
+        for before in [
+            self.settings.get_string("LaunchArgumentRunCommand"),
+            inst_before,
+        ] {
+            if before.trim().is_empty() {
+                continue;
+            }
             match self.rt.block_on(launch::run_shell(&before, &inst.dir)) {
                 Ok(()) => self.log(format!("已执行启动前命令：{before}")),
                 Err(e) => {
-                    self.hint_error(format!(
+                    self.launch_error = Some(format!(
                         "启动前命令失败：{}",
                         bcl_core::error::display_error(&e)
                     ));
@@ -1597,6 +1748,15 @@ impl App {
                     self.analyze_crash();
                 }
                 self.maybe_autolaunch();
+            }
+            Msg::JavaInstalled(j) => {
+                self.task = None;
+                self.hint_success(format!("已装好 {}，正在重新扫描", j.display()));
+                self.log(format!("Java 安装完成：{}", j.path.display()));
+                // downloader 的完成状态由任务自己维护，这里手动触发一次扫描
+                self.java_scanning = false;
+                self.refresh_java();
+                self.refresh_instances();
             }
             Msg::Java(list) => {
                 self.java_scanning = false;
@@ -2292,24 +2452,30 @@ impl App {
                         self.page = Page::Setup;
                         self.setup_tab = SetupTab::Launch;
                         self.launch_error = None;
+                        self.java_needed = None;
                     }
                     if widgets::ghost_button(ui, p, "重新扫描 Java").clicked() {
                         self.refresh_java();
                         self.hint("正在重新扫描 Java…");
                     }
-                    if msg.contains("Java") && widgets::ghost_button(ui, p, "获取 Java").clicked()
+                    if let Some(major) = self.java_needed {
+                        if widgets::primary_button(ui, p, "自动下载 Java").clicked() {
+                            self.auto_install_java(major);
+                        }
+                    }
+                    if msg.contains("Java") && widgets::ghost_button(ui, p, "手动下载").clicked()
                     {
-                        let _ = bcl_core::util::open_url(
-                            "https://adoptium.net/temurin/releases/?os=any&arch=any&version=25",
-                        );
+                        let _ = bcl_core::util::open_url("https://adoptium.net/temurin/releases/");
                     }
                     if widgets::ghost_button(ui, p, "关闭").clicked() {
                         self.launch_error = None;
+                        self.java_needed = None;
                     }
                 });
             });
         if !open {
             self.launch_error = None;
+            self.java_needed = None;
         }
     }
 
@@ -2676,4 +2842,27 @@ fn modules_download_file(
     bcl_core::download::FileTask::new(target.to_path_buf(), vec![update.url.clone()])
         .with_size(update.size)
         .with_sha1(update.new_sha1.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_filter_partitions_manifest_types() {
+        assert!(VersionFilter::Release.matches("1.21.4", "release"));
+        assert!(!VersionFilter::Release.matches("24w45a", "snapshot"));
+        assert!(VersionFilter::Snapshot.matches("24w45a", "snapshot"));
+        assert!(VersionFilter::Snapshot.matches("1.21.4-rc1", "release_candidate"));
+        assert!(VersionFilter::Old.matches("b1.7.3", "old_beta"));
+        assert!(VersionFilter::Old.matches("rd-132211", "old_alpha"));
+        assert!(!VersionFilter::Old.matches("1.21.4", "release"));
+        assert!(VersionFilter::All.matches("anything", "anything"));
+    }
+
+    #[test]
+    fn april_fools_versions_are_visible() {
+        assert!(VersionFilter::Snapshot.matches("20w14infinite", "snapshot"));
+        assert!(VersionFilter::Old.matches("20w14infinite", "snapshot"));
+    }
 }

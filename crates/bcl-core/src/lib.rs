@@ -13,7 +13,7 @@
 //! | `Modules/Minecraft/ModJava.vb` | [`java`] |
 //! | `Modules/Minecraft/ModModpack.vb` | [`modpack`] |
 //! | `Modules/Minecraft/ModCrash.vb` | [`crash`] |
-//! | `Modules/Minecraft/ModWatcher.vb` | [`launch::watcher`] |
+//! | `Modules/Minecraft/ModWatcher.vb` | `launch` 模块 |
 //! | `Pages/PageSetup/Settings.vb` | [`config`] |
 //! | 登录相关 | [`auth`] |
 //! | Mod 管理 | [`mods`] |
@@ -27,6 +27,7 @@ pub mod http;
 pub mod install;
 pub mod instance;
 pub mod java;
+pub mod jre;
 pub mod launch;
 pub mod loader;
 pub mod loaders;

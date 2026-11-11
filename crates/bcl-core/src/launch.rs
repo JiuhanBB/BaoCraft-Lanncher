@@ -56,8 +56,113 @@ impl LaunchPlan {
     }
 }
 
-/// 启动参数。
-#[derive(Debug, Clone)]
+/// GC 策略（对标 PCL 的 `LaunchAdvanceGC` 五档）。
+///
+/// PCL 会先**清除**用户/版本 JSON 里已有的 GC 参数，再按 Java 版本注入；
+/// ZGC 需要 Java 15+，分代 ZGC 需要 Java 21+，Java 23+ 默认就是分代，
+/// 所以老 Java 上会自动降级到调优 G1GC。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GcStrategy {
+    /// 尽量用 ZGC
+    Zgc,
+    /// 尽量用分代 ZGC
+    GenerationalZgc,
+    /// 标准 G1GC（不附加调优参数）
+    G1,
+    /// 不指定任何 GC，完全交给 JVM / 用户自定义参数
+    None,
+    /// 调优 G1GC（PCL 默认）
+    #[default]
+    TunedG1,
+}
+
+impl GcStrategy {
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            0 => GcStrategy::Zgc,
+            1 => GcStrategy::GenerationalZgc,
+            2 => GcStrategy::G1,
+            3 => GcStrategy::None,
+            _ => GcStrategy::TunedG1,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GcStrategy::Zgc => "尽量 ZGC",
+            GcStrategy::GenerationalZgc => "尽量分代 ZGC",
+            GcStrategy::G1 => "标准 G1GC",
+            GcStrategy::None => "不指定（自定义）",
+            GcStrategy::TunedG1 => "调优 G1GC（推荐）",
+        }
+    }
+
+    /// 按 Java 主版本降级后返回实际要注入的参数。
+    pub fn args(self, java_major: i32) -> Vec<String> {
+        let actual = match self {
+            GcStrategy::Zgc | GcStrategy::GenerationalZgc if java_major < 15 => GcStrategy::TunedG1,
+            GcStrategy::GenerationalZgc if java_major < 21 => GcStrategy::Zgc,
+            other => other,
+        };
+        let s = |x: &str| x.to_string();
+        match actual {
+            GcStrategy::Zgc => vec![s("-XX:+UnlockExperimentalVMOptions"), s("-XX:+UseZGC")],
+            GcStrategy::GenerationalZgc => vec![
+                s("-XX:+UnlockExperimentalVMOptions"),
+                s("-XX:+UseZGC"),
+                s("-XX:+ZGenerational"),
+            ],
+            GcStrategy::G1 => vec![s("-XX:+UseG1GC")],
+            GcStrategy::None => Vec::new(),
+            GcStrategy::TunedG1 => [
+                "-XX:+UnlockExperimentalVMOptions",
+                "-XX:+UseG1GC",
+                "-XX:-UseAdaptiveSizePolicy",
+                "-XX:-OmitStackTraceInFastThrow",
+                "-XX:G1NewSizePercent=20",
+                "-XX:G1ReservePercent=20",
+                "-XX:MaxGCPauseMillis=50",
+                "-XX:G1HeapRegionSize=32M",
+            ]
+            .iter()
+            .map(|x| x.to_string())
+            .collect(),
+        }
+    }
+}
+
+impl GcStrategy {
+    /// 过滤掉参数串里已有的 GC 相关选项（PCL 的"先清除旧 GC 参数"）。
+    pub fn strip_existing(args: &[String]) -> Vec<String> {
+        const PREFIXES: &[&str] = &[
+            "-XX:+UseG1GC",
+            "-XX:-UseG1GC",
+            "-XX:+UseZGC",
+            "-XX:-UseZGC",
+            "-XX:+UseShenandoahGC",
+            "-XX:+UseParallelGC",
+            "-XX:+UseSerialGC",
+            "-XX:+UseConcMarkSweepGC",
+            "-XX:+ZGenerational",
+            "-XX:-ZGenerational",
+            "-XX:G1NewSizePercent",
+            "-XX:G1ReservePercent",
+            "-XX:G1HeapRegionSize",
+            "-XX:MaxGCPauseMillis",
+            "-XX:MaxPermSize",
+            "-XX:MaxDirectMemorySize",
+            "-XX:+UseAdaptiveSizePolicy",
+            "-XX:-UseAdaptiveSizePolicy",
+            "-XX:-OmitStackTraceInFastThrow",
+            "-XX:+UnlockExperimentalVMOptions",
+        ];
+        args.iter()
+            .filter(|a| !PREFIXES.iter().any(|p| a.starts_with(p)))
+            .cloned()
+            .collect()
+    }
+}
+
 pub struct LaunchParams {
     /// 分配内存（MB）。
     pub ram_mb: u32,
@@ -71,8 +176,10 @@ pub struct LaunchParams {
     pub extra_jvm: Vec<String>,
     /// 额外的游戏参数。
     pub extra_game: Vec<String>,
-    /// 是否启用 GC 优化参数。
-    pub enable_gc: bool,
+    /// GC 策略（默认调优 G1GC）。
+    pub gc: GcStrategy,
+    /// 实际使用的 Java 主版本（用于 ZGC 自动降级）。
+    pub gc_java_major: i32,
     /// 自定义窗口标题。
     pub title: Option<String>,
 }
@@ -86,7 +193,8 @@ impl Default for LaunchParams {
             server: None,
             extra_jvm: Vec::new(),
             extra_game: Vec::new(),
-            enable_gc: true,
+            gc: GcStrategy::TunedG1,
+            gc_java_major: 21,
             title: None,
         }
     }
@@ -193,12 +301,11 @@ pub fn build_plan(
     };
 
     // ---- JVM 参数 ----
+    // 先按 PCL 的做法清掉用户/版本 JSON 里的旧 GC 参数，再按策略注入
+    let extra_jvm = GcStrategy::strip_existing(&params.extra_jvm);
     let mut args: Vec<String> = Vec::new();
     args.push(format!("-Xmx{}M", params.ram_mb.max(512)));
-
-    if params.enable_gc {
-        args.extend(gc_args());
-    }
+    args.extend(params.gc.args(params.gc_java_major));
 
     args.push(format!(
         "-Djava.library.path={}",
@@ -219,7 +326,7 @@ pub fn build_plan(
     }
 
     // 用户自定义
-    args.extend(params.extra_jvm.iter().cloned());
+    args.extend(extra_jvm.iter().cloned());
 
     // classpath 必须放在 -cp 后面
     if !args.iter().any(|a| a == "-cp" || a == "-classpath") {
@@ -566,6 +673,44 @@ mod tests {
 
         // 空命令直接返回
         assert!(run_shell("   ", &dir).await.is_ok());
+    }
+
+    #[test]
+    fn gc_strategy_downgrades_on_old_java() {
+        // Java 8 上 ZGC 会直接让 JVM 起不来，必须降级到调优 G1
+        let args = GcStrategy::Zgc.args(8);
+        assert!(args.iter().any(|a| a == "-XX:+UseG1GC"));
+        assert!(!args.iter().any(|a| a == "-XX:+UseZGC"));
+        // Java 21 才允许分代 ZGC
+        let args = GcStrategy::GenerationalZgc.args(17);
+        assert!(args.iter().any(|a| a == "-XX:+UseZGC"));
+        assert!(!args.iter().any(|a| a == "-XX:+ZGenerational"));
+        let args = GcStrategy::GenerationalZgc.args(21);
+        assert!(args.iter().any(|a| a == "-XX:+ZGenerational"));
+    }
+
+    #[test]
+    fn gc_strategy_strips_conflicting_user_args() {
+        let args: Vec<String> = [
+            "-XX:+UseZGC",
+            "-XX:G1HeapRegionSize=16M",
+            "-Xmx4096M",
+            "-Dfile.encoding=UTF-8",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let clean = GcStrategy::strip_existing(&args);
+        assert_eq!(clean, vec!["-Xmx4096M", "-Dfile.encoding=UTF-8"]);
+        assert!(GcStrategy::None.args(21).is_empty());
+    }
+
+    #[test]
+    fn gc_strategy_round_trips_from_setting() {
+        for v in 0..=4 {
+            assert!(!GcStrategy::from_i64(v).label().is_empty());
+        }
+        assert_eq!(GcStrategy::from_i64(99), GcStrategy::TunedG1);
     }
 
     #[test]
