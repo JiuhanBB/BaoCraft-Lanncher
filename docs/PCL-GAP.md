@@ -67,9 +67,9 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 |---|---|---|
 | C1 | 原版版本安装（正式/快照/预发布/远古/愚人节） | ✅ | 4 档筛选 + 徽章，923 个版本实测 |
 | C2 | Forge / NeoForge / Fabric / Fabric API / OptiFine / OptiFabric / LiteLoader 组合兼容检查 | 🚧 有 4 种加载器，无 OptiFine/LiteLoader/Fabric API、无组合检查 |
-| C3 | **5 类社区资源**：Mod / 整合包 / 数据包 / 资源包 / 光影包 | ❌ 只有 Modrinth Mod 搜索 |
+| C3 | **5 类社区资源**：Mod / 整合包 / 数据包 / 资源包 / 光影包 | ✅ | `resources.rs` 统一层 + 下载页「社区资源」子页，真实 API 五类验证通过 |
 | C4 | 按大版本分组、来源/加载器筛选、资源详情页（多文件版本列表/依赖/复制标题+原名） | ❌ |
-| C5 | CurseForge 搜索 | ❌ 需 API key（可用 `CURSEFORGE_API_KEY` 环境变量） |
+| C5 | CurseForge 搜索 | ✅ | `CURSEFORGE_API_KEY` 环境变量（与 PCL 开源版一致），无 key 优雅降级 |
 | C6 | 文件名译名格式 5 档 / Mod 显示样式 2 档 | ❌ |
 | C7 | 加权模糊搜索（多源加权、最低阈值、完全匹配优先） | ✅ | `ModInfo::match_score` 五字段加权，UI 本地搜索用 0.35 阈值 |
 
@@ -189,6 +189,16 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 - **D4 批量操作**：多选、全选、取消选择、批量启用/禁用/删除。
 - **D5/H7 拖放扩展**：一次拖多个 `.jar/.zip/.litemod` 安装为 Mod（自动剥
   `.disabled`/`.old`），拖 `.txt/.log/崩溃报告` 直接分析，整合包 zip 仍走原流程。
+
+## 2e. 本轮（Round 6）已补
+
+- **C3 五类社区资源**：新模块 `resources.rs` 定义 `ResourceKind` 五类
+  （Mod / 整合包 / 数据包 / 资源包 / 光影）与各自安装目录，
+  Modrinth `project_type` facet 全接；下载页新增「社区资源」子页，
+  真实 API 五类搜索验证通过（sodium 在 mod/modpack/resourcepack/shader 命中）。
+- **C5 CurseForge 搜索**：`CURSEFORGE_API_KEY` 环境变量驱动（与 PCL 开源版
+  注入方式一致），`/v1/mods/search` 带 classId/gameVersion，按标题去重聚合并源，
+  无 key 时静默跳过不报错。
 
 ## 3. 实施顺序（后续轮次）
 

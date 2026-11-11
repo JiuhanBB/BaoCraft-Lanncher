@@ -8,6 +8,7 @@ use crate::app::{App, DownloadTab, VersionFilter};
 use crate::theme::{self, Palette};
 use crate::widgets;
 use bcl_core::instance::LoaderKind;
+use bcl_core::resources::ResourceKind;
 use bcl_core::util;
 use egui::{Align, Layout, RichText, Vec2};
 
@@ -38,6 +39,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             DownloadTab::Game => "从 Mojang 官方或镜像源安装原版游戏",
             DownloadTab::Loader => "给已安装的原版版本加装模组加载器",
             DownloadTab::Mods => "从 Modrinth 搜索并一键装到当前版本",
+            DownloadTab::Resources => "五类社区资源：模组 / 整合包 / 数据包 / 资源包 / 光影",
         })
         .size(12.5)
         .color(p.text_dim),
@@ -49,6 +51,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             (DownloadTab::Game, "游戏版本"),
             (DownloadTab::Loader, "模组加载器"),
             (DownloadTab::Mods, "模组"),
+            (DownloadTab::Resources, "社区资源"),
         ] {
             let selected = app.download_tab == tab;
             let color = if selected { p.primary } else { p.text_dim };
@@ -74,17 +77,122 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     match app.download_tab {
         DownloadTab::Game => game_tab(app, ui, p),
         // 加载器 / 模组页内容会超出可视区，套一层滚动
-        DownloadTab::Loader | DownloadTab::Mods => {
+        DownloadTab::Loader | DownloadTab::Mods | DownloadTab::Resources => {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if app.download_tab == DownloadTab::Loader {
-                        loader_tab(app, ui, p);
-                    } else {
-                        mods_tab(app, ui, p);
-                    }
+                .show(ui, |ui| match app.download_tab {
+                    DownloadTab::Loader => loader_tab(app, ui, p),
+                    DownloadTab::Mods => mods_tab(app, ui, p),
+                    DownloadTab::Resources => resources_tab(app, ui, p),
+                    DownloadTab::Game => {}
                 });
         }
+    }
+}
+
+/// 社区资源五类统一搜索页（PCL PageDownload/Resource/*）。
+fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    widgets::card(ui, p, |ui| {
+        ui.label(RichText::new("资源类别").size(12.5).color(p.text_dim));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for kind in ResourceKind::ALL {
+                let selected = app.resource_kind == kind;
+                let btn =
+                    egui::Button::new(RichText::new(kind.label()).size(12.5).color(if selected {
+                        p.primary
+                    } else {
+                        p.text_dim
+                    }))
+                    .fill(if selected {
+                        p.primary_bg
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .corner_radius(crate::theme::RADIUS_BUTTON)
+                    .min_size(Vec2::new(0.0, 26.0));
+                if ui.add(btn).clicked() {
+                    app.resource_kind = kind;
+                    app.resource_results.clear();
+                }
+            }
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let resp = widgets::text_input(ui, p, &mut app.resource_query, "搜索资源名称…", 300.0);
+            let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if widgets::primary_button(ui, p, "搜索").clicked() || submit {
+                app.search_resources();
+            }
+            if app.resource_searching {
+                ui.spinner();
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "来源：Modrinth（无需 key）+ CurseForge（设置 CURSEFORGE_API_KEY 环境变量后启用）",
+            )
+            .size(11.0)
+            .color(p.text_faint),
+        );
+        if let Some(inst) = app.current_instance() {
+            let dir = bcl_core::resources::install_dir(&inst.dir, app.resource_kind);
+            ui.label(
+                RichText::new(format!("安装到 {}", dir.display()))
+                    .size(11.0)
+                    .color(p.text_faint),
+            );
+        }
+    });
+
+    if !app.resource_results.is_empty() {
+        ui.add_space(10.0);
+        widgets::card(ui, p, |ui| {
+            ui.label(
+                RichText::new(format!("{} 个结果", app.resource_results.len()))
+                    .size(12.5)
+                    .color(p.text_dim),
+            );
+            ui.add_space(6.0);
+            let results = app.resource_results.clone();
+            let mut to_install: Option<String> = None;
+            for hit in &results {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(util::truncate(&hit.title, 36))
+                                .size(13.0)
+                                .color(p.text),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} · {} 次下载",
+                                hit.source.label(),
+                                util::truncate(&hit.description, 52),
+                                hit.downloads
+                            ))
+                            .size(11.0)
+                            .color(p.text_faint),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if app.resource_kind == ResourceKind::Mod
+                            && hit.source == bcl_core::resources::ResourceSource::Modrinth
+                            && widgets::ghost_button(ui, p, "安装").clicked()
+                        {
+                            to_install = Some(hit.id.clone());
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                widgets::separator(ui, p);
+            }
+            if let Some(id) = to_install {
+                app.hint("开始安装资源");
+                app.install_mod(id);
+            }
+        });
     }
 }
 
