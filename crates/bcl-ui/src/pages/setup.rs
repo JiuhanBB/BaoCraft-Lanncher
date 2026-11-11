@@ -150,6 +150,93 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
+    widgets::card_titled(ui, p, "第三方登录", |ui| {
+        ui.label(
+            RichText::new("统一通行证（Nide8）/ Authlib-Injector（LittleSkin 等）")
+                .size(12.0)
+                .color(p.text_dim),
+        );
+        let mut kind = app.settings.get_string("LoginThirdKind");
+        ui.horizontal(|ui| {
+            for (v, label) in [("Nide", "统一通行证"), ("Auth", "Authlib-Injector")] {
+                if ui
+                    .radio_value(&mut kind, v.to_string(), RichText::new(label).size(12.0))
+                    .changed()
+                {
+                    app.settings.set("LoginThirdKind", kind.clone());
+                }
+            }
+        });
+        ui.add_space(4.0);
+        let mut server = app.settings.get_string("LoginThirdServer");
+        ui.label(RichText::new("认证服务器地址").size(12.0).color(p.text_dim));
+        if widgets::text_input(
+            ui,
+            p,
+            &mut server,
+            "https://littleskin.cn/api/yggdrasil",
+            400.0,
+        )
+        .changed()
+        {
+            app.settings.set("LoginThirdServer", server);
+        }
+        ui.horizontal(|ui| {
+            for (name, url) in bcl_core::yggdrasil::PRESETS {
+                if widgets::text_button(ui, p, name).clicked() {
+                    app.settings.set("LoginThirdKind", "Auth".to_string());
+                    app.settings.set("LoginThirdServer", url.to_string());
+                }
+            }
+        });
+        ui.add_space(4.0);
+        let mut name = app.settings.get_string("LoginThirdName");
+        ui.label(RichText::new("账号").size(12.0).color(p.text_dim));
+        if widgets::text_input(ui, p, &mut name, "邮箱 / 用户名", 260.0).changed() {
+            app.settings.set("LoginThirdName", name);
+        }
+        let mut pass = app.settings.get_string("LoginThirdPass");
+        ui.label(RichText::new("密码").size(12.0).color(p.text_dim));
+        if widgets::text_input(ui, p, &mut pass, "密码", 260.0).changed() {
+            app.settings.set("LoginThirdPass", pass);
+        }
+        ui.add_space(8.0);
+        ui.add_space(10.0);
+        ui.label(RichText::new("离线皮肤模型").size(12.5).color(p.text_dim));
+        let mut skin_type = app.settings.get_i64("LaunchSkinType").clamp(0, 2);
+        ui.horizontal(|ui| {
+            for (v, label) in [(0i64, "默认"), (1, "Steve"), (2, "Alex")] {
+                if ui
+                    .radio_value(&mut skin_type, v, RichText::new(label).size(12.0))
+                    .changed()
+                {
+                    app.settings.set("LaunchSkinType", skin_type);
+                    // 立即用当前离线账号重新计算 UUID
+                    if app.auth.user_type == "legacy" {
+                        app.auth = bcl_core::auth::offline_with_skin(
+                            &app.login_name,
+                            bcl_core::auth::OfflineSkin::from_i64(skin_type),
+                        );
+                        app.refresh_skin();
+                    }
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if widgets::primary_button(ui, p, "登录并切换账号").clicked() {
+            app.login_third();
+        }
+        ui.label(
+            RichText::new(
+                "Authlib-Injector 需要把 authlib-injector.jar 放到配置目录；Nide8 需要 nide8auth.jar",
+            )
+            .size(11.0)
+            .color(p.text_faint),
+        );
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "版本隔离", |ui| {
         ui.label(
             RichText::new("决定存档 / Mod / 资源包放在版本目录还是共享游戏目录")

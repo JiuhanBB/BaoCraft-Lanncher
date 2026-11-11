@@ -45,6 +45,7 @@ pub mod server;
 pub mod skin;
 pub mod stats;
 pub mod util;
+pub mod yggdrasil;
 
 pub use error::Canceled;
 pub use loader::{CancelToken, LoadState, Progress, Task, TaskGroup};

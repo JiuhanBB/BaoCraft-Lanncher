@@ -262,6 +262,14 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
             false,
             "微软登录 Client ID"
         ),
+        // ---- 第三方登录（Nide8 / Authlib-Injector）----
+        def!("LoginThirdKind", json!(""), User, false, "第三方登录方式（Nide / Auth）"),
+        def!("LoginThirdServer", json!(""), User, false, "第三方认证服务器地址"),
+        def!("LoginThirdName", json!(""), User, true, "第三方登录账号"),
+        def!("LoginThirdPass", json!(""), User, true, "第三方登录密码"),
+        def!("LoginThirdCache", json!({}), User, true, "第三方登录令牌缓存"),
+        def!("VersionServerNide", json!(""), Instance, false, "统一通行证服务器 ID"),
+        def!("VersionServerAuthServer", json!(""), Instance, false, "第三方认证服务器完整地址"),
         // ---- 下载 ----
         def!("DownloadThread", json!(64), Normal, false, "最大下载线程"),
         def!(

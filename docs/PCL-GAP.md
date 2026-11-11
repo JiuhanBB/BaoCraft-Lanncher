@@ -93,9 +93,9 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | E1 | 离线登录 + 多账号历史 | ✅ |
 | E2 | 微软设备码登录（自动复制 user_code + 自动打开网页） | ✅ | 自动复制代码 + 打开授权页，失败时复制链接 |
 | E3 | 微软令牌刷新（V2 缓存 + 过期判断） | ✅ | 启动时恢复账号 / 过期静默刷新，refresh/access/uuid/name/expires 全落盘 |
-| E4 | 统一通行证 Nide8 | ❌ 键全是死键 |
-| E5 | Authlib-Injector / LittleSkin（含认证服务器/注册链接/一键 LittleSkin） | ❌ |
-| E6 | 离线皮肤 5 模式（随机/Steve/Alex/正版玩家名/自定义）+ 64×32→64×64 扩展 | ❌ `LaunchSkinType` 死键 |
+| E4 | 统一通行证 Nide8 | ✅ | `yggdrasil.rs` 完整 validate/refresh/authenticate 三接口 + `nide8auth.jar` javaagent 注入 |
+| E5 | Authlib-Injector / LittleSkin | ✅ | `authlib-injector.jar` javaagent + prefetched 元数据 + 拖入链接自动配置 + 预设 |
+| E6 | 离线皮肤模型（随机/Steve/Alex） | ✅ | `McSkinSex` XOR 规则 + UUID 末 5 位微调；正版玩家名/自定义皮肤资源包未做 |
 | E7 | 皮肤 3D 预览 / 换肤 | ❌ |
 | E8 | 按版本限制登录方式 5 档 | ❌ |
 
@@ -199,6 +199,16 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 - **C5 CurseForge 搜索**：`CURSEFORGE_API_KEY` 环境变量驱动（与 PCL 开源版
   注入方式一致），`/v1/mods/search` 带 classId/gameVersion，按标题去重聚合并源，
   无 key 时静默跳过不报错。
+
+## 2f. 本轮（Round 7）已补
+
+- **E4/E5 第三方登录**：新模块 `yggdrasil.rs`，完整 Yggdrasil 三接口
+  （authenticate / validate / refresh），照搬 PCL 的「验证缓存 → 刷新 → 重新登录」
+  顺序；Authlib-Injector 的 `-javaagent` + `prefetched` 元数据、
+  Nide8 的 `nide8auth.jar` 参数；设置页账号/密码/服务器/预设/一键登录；
+  拖入 `authlib-injector:yggdrasil-server:<URL>` 自动配置；令牌缓存落盘。
+- **E6 离线皮肤模型**：PCL `McSkinSex` 的 XOR 判定 + UUID 末 5 位微调，
+  默认/Steve/Alex 三档，`LaunchSkinType` 从死键变为生效。
 
 ## 3. 实施顺序（后续轮次）
 

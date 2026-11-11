@@ -174,6 +174,10 @@ pub enum Msg {
     MsRefreshed(Box<AuthInfo>, String),
     /// 静默刷新失败（退回离线，需要重新登录）
     MsRefreshFailed(String),
+    /// 第三方登录结果
+    ThirdLogin(Box<bcl_core::yggdrasil::LoginResult>, Vec<String>),
+    /// 第三方登录失败
+    ThirdLoginFailed(String),
     /// 微软登录失败
     MsFailed(String),
     /// 头像 PNG
@@ -345,6 +349,8 @@ pub struct App {
     pub mod_local_search: String,
     /// 批量选中的 Mod 路径
     pub mod_selected: std::collections::HashSet<PathBuf>,
+    /// 第三方登录需要注入的 JVM 参数（javaagent / prefetched）
+    pub third_jvm_args: Vec<String>,
 
     // 设置页
     pub setup_tab: SetupTab,
@@ -397,6 +403,7 @@ impl App {
         };
 
         let ram = settings.get_i64("VersionRam").clamp(512, 65536) as u32;
+        let skin_type = settings.get_i64("LaunchSkinType");
 
         let (tx, rx) = channel();
 
@@ -412,7 +419,7 @@ impl App {
             selected: 0,
             java_list: Vec::new(),
             java_scanning: false,
-            auth: auth::offline(&login_name),
+            auth: auth::offline_with_skin(&login_name, auth::OfflineSkin::from_i64(skin_type)),
             login_name,
             accounts: Vec::new(),
             ms_device: None,
@@ -474,6 +481,7 @@ impl App {
             mod_updating: false,
             mod_local_search: String::new(),
             mod_selected: Default::default(),
+            third_jvm_args: Vec::new(),
             setup_tab: SetupTab::Launch,
             modpack_open: false,
             modpack_path: String::new(),
@@ -1200,7 +1208,10 @@ impl App {
             return;
         }
         self.login_name = name.clone();
-        self.auth = auth::offline(&name);
+        self.auth = auth::offline_with_skin(
+            &name,
+            auth::OfflineSkin::from_i64(self.settings.get_i64("LaunchSkinType")),
+        );
         self.settings.set("LoginLegacyName", name.clone());
 
         // 维护历史列表（去重、最多 8 个）
@@ -1239,6 +1250,81 @@ impl App {
     }
 
     /// 启动微软设备码登录。
+    /// 第三方登录（统一通行证 / Authlib-Injector）。
+    pub fn login_third(&mut self) {
+        let kind = match self.settings.get_string("LoginThirdKind").as_str() {
+            "Nide" | "nide" => bcl_core::yggdrasil::LoginKind::Nide,
+            _ => bcl_core::yggdrasil::LoginKind::Auth,
+        };
+        let username = self.settings.get_string("LoginThirdName");
+        let password = self.settings.get_string("LoginThirdPass");
+        let mut base_url = self.settings.get_string("LoginThirdServer");
+        if base_url.trim().is_empty() {
+            // 版本级地址优先
+            if let Some(inst) = self.current_instance() {
+                let s = inst.load_settings();
+                let v = if kind == bcl_core::yggdrasil::LoginKind::Nide {
+                    s.get_string("VersionServerNide")
+                } else {
+                    s.get_string("VersionServerAuthServer")
+                };
+                if !v.trim().is_empty() {
+                    base_url = v;
+                }
+            }
+        }
+        if base_url.trim().is_empty() {
+            self.hint_error("请先填写认证服务器地址（设置 → 启动 → 第三方登录）");
+            return;
+        }
+        if username.trim().is_empty() || password.is_empty() {
+            self.hint_error("请先填写第三方登录账号与密码");
+            return;
+        }
+        let req = bcl_core::yggdrasil::LoginRequest {
+            kind,
+            username,
+            password,
+            base_url: base_url.clone(),
+        };
+        let cache = serde_json::from_value::<bcl_core::yggdrasil::LoginCache>(
+            self.settings.get("LoginThirdCache"),
+        )
+        .unwrap_or_default();
+        let Ok(client) = self.http() else {
+            self.hint_error("创建网络客户端失败");
+            return;
+        };
+        let tx = self.sender();
+        let jar_dir = bcl_core::paths::PATHS.appdata.clone();
+        self.hint("正在登录第三方认证服务器…");
+        self.rt.spawn(async move {
+            let result = async {
+                let r = bcl_core::yggdrasil::login(&client, &req, cache).await?;
+                let prefetched = if r.kind == bcl_core::yggdrasil::LoginKind::Auth {
+                    bcl_core::yggdrasil::prefetch_metadata(&client, &base_url).await
+                } else {
+                    None
+                };
+                let java_major = 21;
+                let args = bcl_core::yggdrasil::launch_args(
+                    r.kind,
+                    &base_url,
+                    &jar_dir,
+                    prefetched.as_deref(),
+                    java_major,
+                );
+                Ok::<_, anyhow::Error>((r, args))
+            }
+            .await;
+            let msg = match result {
+                Ok((r, args)) => Msg::ThirdLogin(Box::new(r), args),
+                Err(e) => Msg::ThirdLoginFailed(bcl_core::error::display_error(&e)),
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
     pub fn start_ms_login(&mut self) {
         if self.ms_device.is_some() {
             return;
@@ -1608,6 +1694,24 @@ impl App {
 
     /// 处理拖进窗口的文件。
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        // PCL：拖入 authlib-injector:yggdrasil-server:<URL> 文本自动配置第三方登录
+        let dropped_text: Vec<String> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.bytes().ok())
+                .map(|b| String::from_utf8_lossy(&b).to_string())
+                .collect()
+        });
+        for text in dropped_text {
+            if let Some(url) = bcl_core::yggdrasil::parse_injector_link(&text) {
+                self.settings.set("LoginThirdKind", "Auth".to_string());
+                self.settings.set("LoginThirdServer", url.clone());
+                self.hint_success(format!("已设置认证服务器：{url}"));
+                self.page = Page::Setup;
+                self.setup_tab = SetupTab::Launch;
+            }
+        }
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -1997,6 +2101,10 @@ impl App {
             true,
         ));
         extra_game.extend(split_args(&expand(&inst_game, true)));
+        // 第三方登录的 javaagent / prefetched 参数（登录成功时才非空）
+        if self.auth.user_type == "mojang" && !self.third_jvm_args.is_empty() {
+            extra_jvm.extend(self.third_jvm_args.clone());
+        }
         // 窗口标题（PCL 的 LaunchArgumentTitle；版本级覆盖优先）
         let title_text = {
             let own = inst_settings.get_string("VersionArgumentTitle");
@@ -2253,6 +2361,30 @@ impl App {
                 self.auth = *info;
                 self.refresh_skin();
                 self.log("微软令牌已自动刷新");
+            }
+            Msg::ThirdLogin(result, jvm_args) => {
+                self.third_jvm_args = jvm_args;
+                self.auth = AuthInfo {
+                    name: result.name.clone(),
+                    uuid: result.uuid.replace('-', ""),
+                    access_token: result.access_token.clone(),
+                    user_type: "mojang".into(),
+                    skin_url: None,
+                };
+                self.login_name = result.name.clone();
+                self.settings.set(
+                    "LoginThirdCache",
+                    serde_json::to_value(&result.cache).unwrap_or_default(),
+                );
+                self.settings
+                    .set("LoginType", result.kind.token().to_string());
+                let _ = self.settings.save();
+                self.refresh_skin();
+                self.hint_success(format!("{} 登录成功：{}", result.kind.label(), result.name));
+            }
+            Msg::ThirdLoginFailed(e) => {
+                self.hint_error(format!("第三方登录失败：{e}"));
+                self.log(format!("第三方登录失败：{e}"));
             }
             Msg::MsRefreshFailed(e) => {
                 self.log(format!("微软令牌刷新失败：{e}"));
