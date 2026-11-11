@@ -27,6 +27,7 @@ pub mod http;
 pub mod install;
 pub mod instance;
 pub mod java;
+pub mod javarange;
 pub mod jre;
 pub mod launch;
 pub mod loader;

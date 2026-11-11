@@ -275,6 +275,9 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             if widgets::ghost_button(ui, p, "导出").clicked() {
                 app.export_instance();
             }
+            if widgets::ghost_button(ui, p, "启动脚本").clicked() {
+                app.export_launch_script(&inst);
+            }
             if widgets::danger_button(ui, p, "删除").clicked() {
                 let path = inst.dir.clone();
                 std::fs::remove_dir_all(&path).ok();
@@ -371,6 +374,14 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         let mut game = settings.get_string("VersionAdvanceGame");
         let mut before = settings.get_string("VersionAdvanceRun");
         let mut gc = settings.get_i64("VersionAdvanceGC", 0);
+        let mut java_range = settings.get_string("VersionArgumentJavaRange");
+        let mut server_enter = settings.get_string("VersionServerEnter");
+        let mut title = settings.get_string("VersionArgumentTitle");
+        let mut indie = if settings.has("VersionArgumentIndieV2") {
+            settings.get_i64("VersionArgumentIndieV2", 1)
+        } else {
+            -1
+        };
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("内存").size(13.0).color(p.text_dim));
@@ -445,7 +456,50 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         widgets::text_input(ui, p, &mut before, "留空则不执行", 460.0);
         ui.add_space(6.0);
         ui.label(
-            RichText::new("留空 = 跟随全局设置；这些设置只对本版本生效")
+            RichText::new("Java 版本范围（留空 = 按游戏版本自动判断）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        widgets::text_input(ui, p, &mut java_range, "[21.0, ) 或 [17.0.1, 25.0)", 320.0);
+        if !java_range.trim().is_empty() {
+            match bcl_core::javarange::VersionRange::parse(&java_range) {
+                Ok(r) => ui.label(
+                    RichText::new(format!("✓ {}", r.describe()))
+                        .size(11.0)
+                        .color(p.success),
+                ),
+                Err(e) => ui.label(RichText::new(format!("✗ {e}")).size(11.0).color(p.danger)),
+            };
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("启动后自动进入服务器（IP:端口，留空跟随启动页）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        widgets::text_input(ui, p, &mut server_enter, "mc.hypixel.net", 320.0);
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("游戏窗口标题（留空跟随全局）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        widgets::text_input(ui, p, &mut title, "我的世界 {version}", 320.0);
+        ui.add_space(6.0);
+        ui.label(RichText::new("版本隔离").size(12.5).color(p.text_dim));
+        ui.horizontal(|ui| {
+            for (v, label) in [(-1i64, "跟随全局"), (1, "隔离"), (0, "共享")] {
+                if ui
+                    .radio_value(&mut indie, v, RichText::new(label).size(12.0))
+                    .changed()
+                {
+                    // 值在保存时写入
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("留空 = 跟随全局设置；这些设置只对本版本生效，支持 {version} 等标记")
                 .size(11.0)
                 .color(p.text_faint),
         );
@@ -458,6 +512,14 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             settings.set("VersionAdvanceGame", game.clone());
             settings.set("VersionAdvanceRun", before.clone());
             settings.set("VersionAdvanceGC", gc);
+            settings.set("VersionArgumentJavaRange", java_range.clone());
+            settings.set("VersionServerEnter", server_enter.clone());
+            settings.set("VersionArgumentTitle", title.clone());
+            if indie >= 0 {
+                settings.set("VersionArgumentIndieV2", indie != 0);
+            } else {
+                settings.remove("VersionArgumentIndieV2");
+            }
             match inst.save_settings(&settings) {
                 Ok(()) => {
                     app.launch_ram = ram;
