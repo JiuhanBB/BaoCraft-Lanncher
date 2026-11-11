@@ -30,16 +30,16 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | A4 | 版本级 Java 选择 4 模式（自动/区间/版本文件夹/指定路径） | `VersionArgumentJavaV2` | 🚧 | BCL 有 `LaunchArgumentJavaSelect` 键但**写了不读** |
 | A5 | 内存自动分配四阶段算法（按 Mod 数/OptiFine/可用内存） | `LaunchRamType=0` | ❌ | BCL 固定 slider 4096MB |
 | A6 | 启动前内存优化 | `LaunchArgumentRam` / `VersionRamOptimize` | ❌ | 死键 |
-| A7 | 进程优先级（高/中/低） | `LaunchArgumentPriority` | ❌ | |
-| A8 | 启动器可见性 5 档（立即关闭/隐藏退出后关闭/隐藏退出后重开/最小化/不变） | `LaunchArgumentVisible` | ❌ | `LaunchAutoClose` 死键 |
-| A9 | 窗口模式 6 档（全屏/默认/与启动器一致/自定义/最大化） | `LaunchArgumentWindowType` | ❌ | 只有 W/H 生效 |
-| A10 | 游戏窗口标题 | `LaunchArgumentTitle` | ❌ | `title: None` 恒空 |
-| A11 | 主界面自定义信息 | `LaunchArgumentInfo` | ❌ | |
+| A7 | 进程优先级（高/中/低） | `LaunchArgumentPriority` | ✅ | Windows creation_flags / Unix nice(2) | |
+| A8 | 启动器可见性 5 档 | `LaunchArgumentVisible` | ✅ | ViewportCommand Visible/Minimized/Close |
+| A9 | 窗口模式 5 档 | `LaunchArgumentWindowType` | ✅ | 全屏/最大化/自定义尺寸 |
+| A10 | 游戏窗口标题 | `LaunchArgumentTitle` | ✅ | 全局+版本级，支持标记 |
+| A11 | 主界面自定义信息 | `LaunchArgumentInfo` | ✅ | `-Dbcl.customInfo=` 注入 | |
 | A12 | **智能 GC 5 策略**（ZGC/分代 ZGC/G1/不指定/调优 G1）+ 按 Java 版本自动降级 + 先清除旧 GC 参数 | `LaunchAdvanceGC` / `VersionAdvanceGC` | ✅ | `GcStrategy` 5 档 + Java 版本降级 + 清除旧 GC 参数 + 设置页下拉 |
 | A13 | 全局 + 版本两级启动前命令（**版本不覆盖全局，先全局后版本**）+ 各自等待开关 | `LaunchAdvanceRun` / `VersionAdvanceRun` / `*RunWait` | ✅ | 先全局后版本顺序执行（等待开关未做） |
 | A14 | 启动后命令 | — | ✅ | `LaunchArgumentRunCommandAfter` |
 | A15 | 禁用 JLW / LUA / 高性能显卡 / SSL 证书验证 | `LaunchAdvanceDisableJLW` 等 | ❌ | |
-| A16 | 30+ 替换标记（`{java}` `{verpath}` `{setup:KEY}` `{variable:...}` 短路径） | — | 🚧 | BCL 有 22 个 launch 变量，缺通用标记层 |
+| A16 | 30+ 替换标记 | — | ✅ | `markers.rs`，含 `{setup:KEY}` 敏感过滤、`{variable:}`、路径加引号 |
 | A17 | 导出启动脚本（走同一流水线） | — | ❌ | |
 | A18 | 等待游戏窗口出现 / 动态改标题 / 任务栏进度 | `ModWatcher` | ❌ | BCL 只监视进程 + 日志 |
 | A19 | 自动进入服务器（禁 `http://` 前缀/引号） | `VersionServerEnter` | 🚧 | 启动页有输入框，非实例级 |

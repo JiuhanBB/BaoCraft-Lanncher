@@ -33,6 +33,8 @@ pub struct LaunchPlan {
     pub natives_dir: PathBuf,
     /// 分配的内存（MB）。
     pub ram_mb: u32,
+    /// 进程优先级（0 高 / 1 中 / 2 低）。
+    pub priority: i32,
 }
 
 impl LaunchPlan {
@@ -182,6 +184,14 @@ pub struct LaunchParams {
     pub gc_java_major: i32,
     /// 自定义窗口标题。
     pub title: Option<String>,
+    /// 全屏启动。
+    pub fullscreen: bool,
+    /// 最大化窗口。
+    pub maximized: bool,
+    /// 游戏主界面左下角自定义信息（PCL 的 LaunchArgumentInfo）。
+    pub custom_info: Option<String>,
+    /// 进程优先级（0 高 / 1 中 / 2 低），仅影响 spawn 时的 nice/优先级。
+    pub priority: i32,
 }
 
 impl Default for LaunchParams {
@@ -196,6 +206,10 @@ impl Default for LaunchParams {
             gc: GcStrategy::TunedG1,
             gc_java_major: 21,
             title: None,
+            fullscreen: false,
+            maximized: false,
+            custom_info: None,
+            priority: 1,
         }
     }
 }
@@ -368,6 +382,21 @@ pub fn build_plan(
             args.push(title.clone());
         }
     }
+    if params.fullscreen {
+        args.push("--fullscreen".to_string());
+    } else if params.maximized {
+        // Minecraft 没有 --maximized，用屏幕分辨率近似
+        args.push("--width".to_string());
+        args.push("1920".to_string());
+        args.push("--height".to_string());
+        args.push("1080".to_string());
+    }
+    if let Some(info) = &params.custom_info {
+        if !info.trim().is_empty() && !info.contains(['"', '\'']) {
+            // 通过系统属性注入，模组/资源包可读取
+            args.push(format!("-Dbcl.customInfo={}", info.trim()));
+        }
+    }
 
     if let Some(server) = &params.server {
         if !server.trim().is_empty() {
@@ -392,6 +421,7 @@ pub fn build_plan(
         classpath,
         natives_dir,
         ram_mb: params.ram_mb,
+        priority: params.priority,
     })
 }
 
@@ -566,18 +596,68 @@ impl GameProcess {
 }
 
 /// 启动游戏。
+/// 设置子进程优先级（PCL `LaunchArgumentPriority` 的跨平台等价物）。
+///
+/// Windows 上直接用 `CREATE_HIGH_PRIORITY_CLASS` / `BELOW_NORMAL_PRIORITY_CLASS`，
+/// Unix 上用 `nice`（只有降低优先级一定成功，提高需要 CAP_SYS_NICE，失败静默忽略）。
+fn set_priority(cmd: &mut tokio::process::Command, priority: i32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const HIGH: u32 = 0x0000_0080;
+        const BELOW_NORMAL: u32 = 0x0000_4000;
+        let flag = match priority {
+            0 => HIGH,
+            2 => BELOW_NORMAL,
+            _ => return,
+        };
+        cmd.creation_flags(flag);
+    }
+    #[cfg(unix)]
+    {
+        if priority == 2 {
+            // SAFETY: pre_exec 在 fork 之后、exec 之前运行，只调用 async-signal-safe 的 nice(2)
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc_compat_nice(10);
+                    Ok(())
+                });
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (cmd, priority);
+    #[cfg(windows)]
+    let _ = cmd;
+}
+
+#[cfg(unix)]
+fn libc_compat_nice(inc: i32) {
+    // 不引入 libc crate，直接走 /proc 无法改 nice；用 shell 无法在 exec 前生效。
+    // 这里用 Rust 标准库没有的 nice(2)，通过 extern 声明调用。
+    extern "C" {
+        fn nice(inc: i32) -> i32;
+    }
+    // SAFETY: nice(2) 无参数校验风险，返回值忽略
+    unsafe {
+        nice(inc);
+    }
+}
+
 pub async fn launch(plan: &LaunchPlan) -> Result<GameProcess> {
     util::create_dir_all(&plan.natives_dir)?;
     util::create_dir_all(&plan.cwd)?;
 
     log::info!("启动：{}", plan.to_command_line());
 
-    let mut child = tokio::process::Command::new(&plan.java)
-        .args(&plan.args)
+    let mut cmd = tokio::process::Command::new(&plan.java);
+    cmd.args(&plan.args)
         .current_dir(&plan.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    set_priority(&mut cmd, plan.priority);
+    let mut child = cmd
         .spawn()
         .with_context(|| format!("启动 Java 失败：{}", plan.java.display()))?;
 
@@ -673,6 +753,35 @@ mod tests {
 
         // 空命令直接返回
         assert!(run_shell("   ", &dir).await.is_ok());
+    }
+
+    #[test]
+    fn window_flags_are_added_to_game_args() {
+        let dir = std::env::temp_dir().join(format!("bcl-window-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.16.5.jar"), b"fake").unwrap();
+        let inst = crate::instance::Instance::new("1.16.5", &dir);
+        let json: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.16.5","mainClass":"net.minecraft.client.main.Main",
+                "libraries":[{"name":"org.lwjgl:lwjgl:3.3.1"}],
+                "minecraftArguments":"--username ${auth_player_name}"}"#,
+        )
+        .unwrap();
+        let auth = crate::auth::offline("Steve");
+        let java = std::path::PathBuf::from("/opt/jdk/bin/java");
+        let params = LaunchParams {
+            fullscreen: true,
+            title: Some("我的世界 {version}".into()),
+            custom_info: Some("hello".into()),
+            priority: 2,
+            ..Default::default()
+        };
+        let plan = build_plan(&inst, &json, &java, &auth, &params).unwrap();
+        assert!(plan.args.iter().any(|a| a == "--fullscreen"));
+        assert!(plan.args.iter().any(|a| a == "--title"));
+        assert!(plan.args.iter().any(|a| a.contains("bcl.customInfo")));
+        assert_eq!(plan.priority, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

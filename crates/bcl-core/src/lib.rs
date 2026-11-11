@@ -32,6 +32,7 @@ pub mod launch;
 pub mod loader;
 pub mod loaders;
 pub mod logger;
+pub mod markers;
 pub mod meta;
 pub mod modpack;
 pub mod modrinth;

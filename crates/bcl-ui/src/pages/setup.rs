@@ -150,6 +150,106 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
+    widgets::card_titled(ui, p, "窗口与进程", |ui| {
+        let mut wtype = app.settings.get_i64("LaunchArgumentWindowType").clamp(0, 4);
+        ui.label(RichText::new("窗口模式").size(12.5).color(p.text_dim));
+        egui::ComboBox::from_id_salt("window-type")
+            .selected_text(
+                RichText::new(match wtype {
+                    0 => "全屏",
+                    2 => "与启动器一致",
+                    3 => "自定义尺寸",
+                    4 => "最大化",
+                    _ => "默认",
+                })
+                .size(12.5),
+            )
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for (v, label) in [
+                    (0i64, "全屏"),
+                    (1, "默认"),
+                    (2, "与启动器一致"),
+                    (3, "自定义尺寸"),
+                    (4, "最大化"),
+                ] {
+                    if ui
+                        .selectable_label(wtype == v, RichText::new(label).size(12.5))
+                        .clicked()
+                    {
+                        wtype = v;
+                        app.settings.set("LaunchArgumentWindowType", wtype);
+                    }
+                }
+            });
+
+        ui.add_space(6.0);
+        let mut visible = app.settings.get_i64("LaunchArgumentVisible").clamp(0, 5);
+        ui.label(RichText::new("启动游戏后").size(12.5).color(p.text_dim));
+        egui::ComboBox::from_id_salt("launcher-visible")
+            .selected_text(
+                RichText::new(match visible {
+                    0 => "立即关闭启动器",
+                    2 => "隐藏，退出后关闭",
+                    3 => "隐藏，退出后重开",
+                    4 => "最小化",
+                    _ => "保持不变",
+                })
+                .size(12.5),
+            )
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for (v, label) in [
+                    (0i64, "立即关闭启动器"),
+                    (2, "隐藏，退出后关闭"),
+                    (3, "隐藏，退出后重开"),
+                    (4, "最小化"),
+                    (5, "保持不变"),
+                ] {
+                    if ui
+                        .selectable_label(visible == v, RichText::new(label).size(12.5))
+                        .clicked()
+                    {
+                        visible = v;
+                        app.settings.set("LaunchArgumentVisible", visible);
+                    }
+                }
+            });
+
+        ui.add_space(6.0);
+        let mut priority = app.settings.get_i64("LaunchArgumentPriority").clamp(0, 2);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("进程优先级").size(12.5).color(p.text_dim));
+            for (v, label) in [(0i64, "高"), (1, "中"), (2, "低")] {
+                if ui
+                    .radio_value(&mut priority, v, RichText::new(label).size(12.0))
+                    .changed()
+                {
+                    app.settings.set("LaunchArgumentPriority", priority);
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        let mut title = app.settings.get_string("LaunchArgumentTitle");
+        ui.label(RichText::new("游戏窗口标题").size(12.5).color(p.text_dim));
+        if widgets::text_input(ui, p, &mut title, "留空则不修改", 320.0).changed() {
+            app.settings.set("LaunchArgumentTitle", title);
+        }
+        let mut info = app.settings.get_string("LaunchArgumentInfo");
+        ui.label(RichText::new("自定义信息").size(12.5).color(p.text_dim));
+        if widgets::text_input(ui, p, &mut info, "支持 {version} 等标记", 320.0).changed() {
+            app.settings.set("LaunchArgumentInfo", info);
+        }
+        ui.label(
+            RichText::new("标题与信息支持 {version} {name} {java} {setup:KEY} 等 PCL 标记")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "启动参数", |ui| {
         let mut gc_enabled = app.settings.get_bool("LaunchArgumentEnableGC");
         if widgets::toggle(ui, p, &mut gc_enabled, "启用 GC 优化参数").changed() {

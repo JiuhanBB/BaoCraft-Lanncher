@@ -99,10 +99,31 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         ),
         def!(
             "LaunchArgumentWindowType",
-            json!(0),
+            json!(1),
             Normal,
             false,
-            "窗口模式"
+            "窗口模式（0 全屏 / 1 默认 / 2 与启动器一致 / 3 自定义尺寸 / 4 最大化）"
+        ),
+        def!(
+            "LaunchArgumentVisible",
+            json!(5),
+            Normal,
+            false,
+            "启动后启动器行为（0 立即关闭 / 2 隐藏退出后关闭 / 3 隐藏退出后重开 / 4 最小化 / 5 保持不变）"
+        ),
+        def!(
+            "LaunchArgumentPriority",
+            json!(1),
+            Normal,
+            false,
+            "游戏进程优先级（0 高 / 1 中 / 2 低）"
+        ),
+        def!(
+            "LaunchArgumentInfo",
+            json!(""),
+            Normal,
+            false,
+            "游戏主界面自定义信息"
         ),
         def!(
             "LaunchArgumentWindowWidth",
