@@ -683,8 +683,97 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         widgets::card(ui, p, |ui| {
             widgets::empty_state(ui, p, "mods 目录里还没有模组");
         });
+    }
+
+    // ---- 本地 Mod 搜索与批量操作（PCL Mod 管理页）----
+    widgets::card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            widgets::text_input(ui, p, &mut app.mod_local_search, "模糊搜索本地模组…", 260.0);
+            if widgets::ghost_button(ui, p, "全选").clicked() {
+                app.mod_selected = app.mods.iter().map(|m| m.path.clone()).collect();
+            }
+            if widgets::ghost_button(ui, p, "取消选择").clicked() {
+                app.mod_selected.clear();
+            }
+            if !app.mod_selected.is_empty() {
+                ui.label(
+                    RichText::new(format!("已选 {}", app.mod_selected.len()))
+                        .size(11.5)
+                        .color(p.primary),
+                );
+            }
+        });
+        if !app.mod_selected.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let picked: Vec<bcl_core::mods::ModInfo> = app
+                    .mods
+                    .iter()
+                    .filter(|m| app.mod_selected.contains(&m.path))
+                    .cloned()
+                    .collect();
+                let refs: Vec<&bcl_core::mods::ModInfo> = picked.iter().collect();
+                if widgets::ghost_button(ui, p, "批量启用").clicked() {
+                    let ok = bcl_core::mods::batch_set_enabled(&refs, true)
+                        .iter()
+                        .filter(|r| r.is_ok())
+                        .count();
+                    app.hint_success(format!("已启用 {ok} 个模组"));
+                    app.mod_selected.clear();
+                    app.refresh_mods();
+                }
+                if widgets::ghost_button(ui, p, "批量禁用").clicked() {
+                    let ok = bcl_core::mods::batch_set_enabled(&refs, false)
+                        .iter()
+                        .filter(|r| r.is_ok())
+                        .count();
+                    app.hint_success(format!("已禁用 {ok} 个模组"));
+                    app.mod_selected.clear();
+                    app.refresh_mods();
+                }
+                if widgets::danger_button(ui, p, "批量删除").clicked() {
+                    let ok = bcl_core::mods::batch_delete(&refs)
+                        .iter()
+                        .filter(|r| r.is_ok())
+                        .count();
+                    app.hint(format!("已删除 {ok} 个模组"));
+                    app.mod_selected.clear();
+                    app.refresh_mods();
+                }
+            });
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("也可把 .jar / .zip / .litemod 文件拖进窗口安装")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+    });
+
+    ui.add_space(10.0);
+
+    // 加权模糊筛选（PCL 阈值 0.35）
+    let visible: Vec<bcl_core::mods::ModInfo> =
+        bcl_core::mods::fuzzy_filter(&app.mods, &app.mod_local_search, 0.35)
+            .into_iter()
+            .cloned()
+            .collect();
+    if visible.is_empty() {
+        widgets::card(ui, p, |ui| {
+            widgets::empty_state(ui, p, "没有匹配的模组");
+        });
         return;
     }
+    ui.label(
+        RichText::new(format!(
+            "显示 {} / {} 个模组",
+            visible.len(),
+            app.mods.len()
+        ))
+        .size(11.5)
+        .color(p.text_faint),
+    );
+    ui.add_space(6.0);
 
     let mut toggled: Option<(usize, bool)> = None;
     let mut deleted: Option<usize> = None;
@@ -692,7 +781,7 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (idx, m) in app.mods.iter().enumerate() {
+            for (idx, m) in visible.iter().enumerate() {
                 egui::Frame::NONE
                     .fill(p.card)
                     .corner_radius(crate::theme::RADIUS_ITEM)
@@ -700,6 +789,14 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                     .inner_margin(egui::Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            let mut selected = app.mod_selected.contains(&m.path);
+                            if ui.checkbox(&mut selected, "").changed() {
+                                if selected {
+                                    app.mod_selected.insert(m.path.clone());
+                                } else {
+                                    app.mod_selected.remove(&m.path);
+                                }
+                            }
                             ui.vertical(|ui| {
                                 ui.label(
                                     RichText::new(util::truncate(&m.name, 40))
@@ -759,7 +856,7 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         });
 
     if let Some((idx, enabled)) = toggled {
-        if let Some(m) = app.mods.get(idx).cloned() {
+        if let Some(m) = visible.get(idx).cloned() {
             match bcl_core::mods::set_enabled(&m, enabled) {
                 Ok(_) => {
                     app.hint(format!(
@@ -775,7 +872,7 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
     }
 
     if let Some(idx) = deleted {
-        if let Some(m) = app.mods.get(idx).cloned() {
+        if let Some(m) = visible.get(idx).cloned() {
             match bcl_core::mods::delete(&m) {
                 Ok(()) => {
                     app.hint(format!("已删除 {}", m.name));
