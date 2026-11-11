@@ -28,8 +28,8 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | A2 | 缺 Java 自动下载 Mojang 运行时 | `VersionArgumentJavaV2=0` | ✅ | **`jre.rs` 本轮新增**，真实验证 Java 21 下载成功 |
 | A3 | Java 版本区间表达式校验 `[17.0.1,25.0)` | `VersionArgumentJavaRange` | ❌ | 需区间解析 + 中文报错 |
 | A4 | 版本级 Java 选择 4 模式（自动/区间/版本文件夹/指定路径） | `VersionArgumentJavaV2` | 🚧 | BCL 有 `LaunchArgumentJavaSelect` 键但**写了不读** |
-| A5 | 内存自动分配四阶段算法（按 Mod 数/OptiFine/可用内存） | `LaunchRamType=0` | ❌ | BCL 固定 slider 4096MB |
-| A6 | 启动前内存优化 | `LaunchArgumentRam` / `VersionRamOptimize` | ❌ | 死键 |
+| A5 | 内存自动分配四阶段算法（按 Mod 数/OptiFine/可用内存） | `LaunchRamType=0` | ✅ | `memory.rs` 完整照搬 PCL 数值，跨平台内存探测（/proc/sysctl/GlobalMemoryStatusEx） |
+| A6 | 启动前内存优化 | `LaunchArgumentRam` / `VersionRamOptimize` | ⏭ | PCL 开源版 `MemoryOptimize` 是空桩（"开源内容中不包含百宝箱功能"），不做 |
 | A7 | 进程优先级（高/中/低） | `LaunchArgumentPriority` | ✅ | Windows creation_flags / Unix nice(2) | |
 | A8 | 启动器可见性 5 档 | `LaunchArgumentVisible` | ✅ | ViewportCommand Visible/Minimized/Close |
 | A9 | 窗口模式 5 档 | `LaunchArgumentWindowType` | ✅ | 全屏/最大化/自定义尺寸 |
@@ -91,8 +91,8 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | # | PCL 功能 | BCL 状态 |
 |---|---|---|
 | E1 | 离线登录 + 多账号历史 | ✅ |
-| E2 | 微软设备码登录（自动复制 user_code + 自动打开网页） | 🚧 有登录，无自动复制/打开 |
-| E3 | 微软令牌刷新（V2 缓存 + 过期判断） | ❌ `MsLogin::refresh` 无调用，键只写不读 |
+| E2 | 微软设备码登录（自动复制 user_code + 自动打开网页） | ✅ | 自动复制代码 + 打开授权页，失败时复制链接 |
+| E3 | 微软令牌刷新（V2 缓存 + 过期判断） | ✅ | 启动时恢复账号 / 过期静默刷新，refresh/access/uuid/name/expires 全落盘 |
 | E4 | 统一通行证 Nide8 | ❌ 键全是死键 |
 | E5 | Authlib-Injector / LittleSkin（含认证服务器/注册链接/一键 LittleSkin） | ❌ |
 | E6 | 离线皮肤 5 模式（随机/Steve/Alex/正版玩家名/自定义）+ 64×32→64×64 扩展 | ❌ `LaunchSkinType` 死键 |
@@ -161,6 +161,17 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
   真实测试 4 并发流 @200KB/s 耗时 2.0s。
 - **B3 跨目录复用 / B5 双源**：`LaunchFolders` + `game_root` 接通；版本清单源独立于文件源。
 - **C1 版本筛选**：正式/快照/预发布/远古/愚人节 4 档（真实清单 923 条验证）。
+
+## 2b. 本轮（Round 2/3）已补
+
+- **A16 替换标记**：新模块 `markers.rs`（30+ 标记、`{setup:KEY}` 敏感过滤、
+  `{variable:}`、路径加引号），接线到 JVM/游戏参数/标题/启动前后命令/自定义信息。
+- **A7/A8/A9/A10/A11**：进程优先级（Windows creation_flags / Unix nice）、
+  启动器可见性 5 档（ViewportCommand）、窗口模式 5 档、窗口标题、自定义信息。
+- **A5 自动内存**：`memory.rs` 照搬 PCL `GetRam` 四阶段 100/70/40/15% 算法，
+  Mod 数 150/90/50/25 分档、OptiFine 特判、非线性手动档位；跨平台可用内存探测。
+- **E2/E3 微软登录**：设备码自动复制 + 自动开网页；V2 令牌缓存 + 启动恢复 +
+  过期静默刷新（`MsLogin::refresh` 从无调用变成真正接线）。
 
 ## 3. 实施顺序（后续轮次）
 

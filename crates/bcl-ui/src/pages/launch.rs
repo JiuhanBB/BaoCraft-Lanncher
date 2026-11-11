@@ -198,15 +198,82 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.add_space(12.0);
 
         // ---- 内存 ----
-        ui.label(RichText::new("内存分配").size(12.5).color(p.text_faint));
-        ui.add_space(2.0);
+        let ram_type = app.settings.get_i64("LaunchRamType").clamp(0, 2);
         ui.horizontal(|ui| {
-            ui.add(
-                egui::Slider::new(&mut app.launch_ram, 512..=32768)
-                    .suffix(" MB")
-                    .clamping(egui::SliderClamping::Always),
+            ui.label(RichText::new("内存分配").size(12.5).color(p.text_faint));
+            ui.label(
+                RichText::new(match ram_type {
+                    0 => "自动",
+                    1 => "档位",
+                    _ => "固定",
+                })
+                .size(11.5)
+                .color(p.primary),
             );
         });
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            for (v, label) in [(0i64, "自动"), (1, "档位"), (2, "固定")] {
+                if ui
+                    .radio_value(&mut { ram_type }, v, RichText::new(label).size(11.5))
+                    .clicked()
+                {
+                    app.settings.set("LaunchRamType", v);
+                }
+            }
+        });
+        ui.add_space(4.0);
+        match ram_type {
+            0 => {
+                let inst = app.current_instance();
+                let rec = inst
+                    .map(|i| {
+                        bcl_core::memory::recommend_mb(
+                            &i.dir,
+                            i.modable(),
+                            i.loader == bcl_core::instance::LoaderKind::OptiFine,
+                        )
+                    })
+                    .unwrap_or_else(|| bcl_core::memory::available_mb() as u32);
+                ui.label(
+                    RichText::new(format!(
+                        "按 Mod 数量与可用内存自动计算：{}（可用 {}）",
+                        bcl_core::util::format_bytes(rec as u64 * 1024 * 1024),
+                        bcl_core::util::format_bytes(
+                            bcl_core::memory::available_mb() * 1024 * 1024
+                        )
+                    ))
+                    .size(11.5)
+                    .color(p.text_dim),
+                );
+            }
+            1 => {
+                let mut step = app.settings.get_i64("LaunchRamCustom").clamp(0, 40);
+                let before = step;
+                ui.add(egui::Slider::new(&mut step, 0..=40).clamping(egui::SliderClamping::Always));
+                if step != before {
+                    app.settings.set("LaunchRamCustom", step);
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "→ {}",
+                        bcl_core::util::format_bytes(
+                            bcl_core::memory::manual_ram_mb(step) as u64 * 1024 * 1024
+                        )
+                    ))
+                    .size(11.5)
+                    .color(p.primary),
+                );
+            }
+            _ => {
+                ui.add(
+                    egui::Slider::new(&mut app.launch_ram, 512..=32768)
+                        .suffix(" MB")
+                        .clamping(egui::SliderClamping::Always),
+                );
+                app.settings.set("VersionRam", app.launch_ram as i64);
+            }
+        }
 
         ui.add_space(10.0);
 

@@ -76,11 +76,18 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("UiWindowMaximized", json!(false), User, false, "窗口最大化"),
         // ---- 启动 ----
         def!(
-            "LaunchArgumentRam",
-            json!(true),
+            "LaunchRamType",
+            json!(0),
             Normal,
             false,
-            "自动分配内存"
+            "内存分配（0 自动四阶段 / 1 自定义档位 / 2 固定 MB）"
+        ),
+        def!(
+            "LaunchRamCustom",
+            json!(15),
+            Normal,
+            false,
+            "自定义内存档位（PCL 非线性 0~40）"
         ),
         def!("VersionRam", json!(4096), Instance, false, "内存分配（MB）"),
         def!(

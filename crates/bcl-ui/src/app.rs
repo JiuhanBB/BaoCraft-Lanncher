@@ -163,8 +163,12 @@ pub enum Msg {
     JavaInstalled(Box<JavaInstall>),
     /// 微软设备码
     MsDevice(Box<bcl_core::auth::DeviceCodeInfo>),
-    /// 微软登录完成
-    MsAuth(Box<AuthInfo>),
+    /// 微软登录完成（身份信息 + refresh token）
+    MsAuth(Box<AuthInfo>, String),
+    /// 静默刷新微软令牌的结果
+    MsRefreshed(Box<AuthInfo>, String),
+    /// 静默刷新失败（退回离线，需要重新登录）
+    MsRefreshFailed(String),
     /// 微软登录失败
     MsFailed(String),
     /// 头像 PNG
@@ -519,6 +523,9 @@ impl App {
             }
         }
 
+        // 恢复上次登录的微软账号（PCL 的 V2 缓存 + 静默刷新）
+        app.restore_ms_account();
+
         // 初始扫描
         app.refresh_instances();
         app.refresh_java();
@@ -527,6 +534,61 @@ impl App {
             app.ping_servers();
         }
         app
+    }
+
+    /// 启动时恢复微软账号：缓存未过期直接用；接近过期则用 refresh token 静默换新。
+    fn restore_ms_account(&mut self) {
+        if self.settings.get_string("LoginType") != "Ms" {
+            return;
+        }
+        let refresh = self.settings.get_string("LoginMsRefresh");
+        let name = self.settings.get_string("LoginMsName");
+        let uuid = self.settings.get_string("LoginMsUuid");
+        let access = self.settings.get_string("LoginMsAccess");
+        let expires = self.settings.get_i64("LoginMsExpires");
+        if name.is_empty() || uuid.is_empty() {
+            return;
+        }
+
+        // 缓存还有效（留 12 小时余量）→ 直接恢复身份，不发网络请求
+        if !access.is_empty() && expires > bcl_core::util::now_ms() + 12 * 3600 * 1000 {
+            self.auth = AuthInfo {
+                name: name.clone(),
+                uuid: uuid.clone(),
+                access_token: access,
+                user_type: "msa".into(),
+                skin_url: None,
+            };
+            self.login_name = name;
+            self.log("已恢复上次的微软账号");
+            return;
+        }
+        if refresh.is_empty() {
+            self.settings.set("LoginType", "Legacy".to_string());
+            return;
+        }
+
+        // 静默刷新
+        let client_id = std::env::var("BCL_MS_CLIENT_ID")
+            .unwrap_or_else(|_| self.settings.get_string("LoginMsClientId"));
+        let Ok(client) = self.http() else {
+            return;
+        };
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let login = bcl_core::auth::MsLogin::new(client, client_id);
+            let result = async {
+                let (ms_token, new_refresh) = login.refresh(&refresh).await?;
+                let info = login.authenticate(&ms_token).await?;
+                Ok::<_, anyhow::Error>((info, new_refresh))
+            }
+            .await;
+            let msg = match result {
+                Ok((info, new_refresh)) => Msg::MsRefreshed(Box::new(info), new_refresh),
+                Err(e) => Msg::MsRefreshFailed(bcl_core::error::display_error(&e)),
+            };
+            let _ = tx.send(msg);
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -1187,13 +1249,14 @@ impl App {
             // 轮询令牌 → 换 Minecraft 身份
             let cancel = bcl_core::loader::CancelToken::new();
             let result = async {
-                let (ms_token, _refresh) = login.poll_token(&device, &cancel).await?;
-                login.authenticate(&ms_token).await
+                let (ms_token, refresh) = login.poll_token(&device, &cancel).await?;
+                let info = login.authenticate(&ms_token).await?;
+                Ok::<_, anyhow::Error>((info, refresh))
             }
             .await;
 
             let msg = match result {
-                Ok(info) => Msg::MsAuth(Box::new(info)),
+                Ok((info, refresh)) => Msg::MsAuth(Box::new(info), refresh),
                 Err(e) => Msg::MsFailed(bcl_core::error::display_error(&e)),
             };
             let _ = tx.send(msg);
@@ -1690,10 +1753,21 @@ impl App {
         } else {
             bcl_core::launch::GcStrategy::None
         };
+        // 内存分配：版本级固定值 > 全局设置（自动四阶段 / 自定义档位 / 固定 MB）
         let ram_mb = if inst_ram > 0 {
             inst_ram.max(512) as u32
         } else {
-            self.launch_ram.max(512)
+            match self.settings.get_i64("LaunchRamType") {
+                0 => bcl_core::memory::recommend_mb(
+                    &inst.dir,
+                    inst.modable(),
+                    inst.loader == bcl_core::instance::LoaderKind::OptiFine,
+                ),
+                1 => bcl_core::memory::manual_ram_mb(
+                    self.settings.get_i64("LaunchRamCustom").clamp(0, 40),
+                ),
+                _ => self.launch_ram.max(512),
+            }
         };
         let params = LaunchParams {
             ram_mb,
@@ -1866,21 +1940,49 @@ impl App {
                 }
             }
             Msg::MsDevice(info) => {
-                self.ms_status = "请在弹出的窗口里完成授权".into();
+                // PCL：设备码登录时自动复制 user_code 并打开验证网页
+                bcl_core::util::copy_to_clipboard(&info.user_code);
+                if let Err(e) = bcl_core::util::open_url(&info.verification_uri) {
+                    self.log(format!("打开授权页失败（已复制链接）：{e}"));
+                    bcl_core::util::copy_to_clipboard(&info.verification_uri);
+                }
+                self.ms_status = "代码已复制，请在浏览器里完成授权".into();
+                self.hint("已复制登录代码并打开授权页面");
                 self.ms_device = Some(*info);
             }
-            Msg::MsAuth(info) => {
+            Msg::MsAuth(info, refresh) => {
                 self.ms_device = None;
                 self.ms_status.clear();
                 let name = info.name.clone();
+                // PCL 的 V2 缓存：refresh / access / uuid / name / expires 全部落盘
+                self.settings.set("LoginMsRefresh", refresh.clone());
                 self.settings
-                    .set("LoginMsRefresh", info.access_token.clone());
+                    .set("LoginMsAccess", info.access_token.clone());
                 self.settings.set("LoginMsUuid", info.uuid.clone());
                 self.settings.set("LoginMsName", name.clone());
+                self.settings
+                    .set("LoginMsExpires", bcl_core::util::now_ms() + 86_400_000);
+                self.settings.set("LoginType", "Ms".to_string());
                 let _ = self.settings.save();
                 self.auth = *info;
                 self.refresh_skin();
                 self.hint_success(format!("微软登录成功：{name}"));
+            }
+            Msg::MsRefreshed(info, refresh) => {
+                self.settings.set("LoginMsRefresh", refresh);
+                self.settings
+                    .set("LoginMsAccess", info.access_token.clone());
+                self.settings
+                    .set("LoginMsExpires", bcl_core::util::now_ms() + 86_400_000);
+                let _ = self.settings.save();
+                self.auth = *info;
+                self.refresh_skin();
+                self.log("微软令牌已自动刷新");
+            }
+            Msg::MsRefreshFailed(e) => {
+                self.log(format!("微软令牌刷新失败：{e}"));
+                self.hint_error("微软账号登录已过期，请重新登录");
+                self.settings.set("LoginType", "Legacy".to_string());
             }
             Msg::ServerState(key, status) => {
                 self.server_states.insert(key, status.map(|s| *s));
