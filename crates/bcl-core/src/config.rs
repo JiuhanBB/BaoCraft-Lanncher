@@ -126,11 +126,32 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
             "游戏进程优先级（0 高 / 1 中 / 2 低）"
         ),
         def!(
+            "LaunchArgumentIndieV2",
+            json!(4),
+            Normal,
+            false,
+            "默认版本隔离（0 关闭 / 1 仅可装 Mod / 2 仅非正式版 / 3 两者 / 4 全部）"
+        ),
+        def!(
             "LaunchArgumentInfo",
             json!(""),
             Normal,
             false,
             "游戏主界面自定义信息"
+        ),
+        def!(
+            "ToolHelpChinese",
+            json!(true),
+            Normal,
+            false,
+            "启动游戏时自动把游戏语言设为中文"
+        ),
+        def!(
+            "VersionServerEnter",
+            json!(""),
+            Instance,
+            false,
+            "启动后自动进入服务器 IP:端口"
         ),
         def!(
             "LaunchArgumentWindowWidth",
@@ -541,6 +562,11 @@ impl InstanceSettings {
         Ok(())
     }
 
+    /// 该实例是否显式保存过某个键（用于区分"未设置"与"设为了默认值"）。
+    pub fn has(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
+
     pub fn get_i64(&self, key: &str, fallback: i64) -> i64 {
         self.values
             .get(key)
@@ -570,6 +596,11 @@ impl InstanceSettings {
 
     pub fn set(&mut self, key: &str, value: impl Into<Value>) {
         self.values.insert(key.to_string(), value.into());
+    }
+
+    /// 删掉一个键（恢复为"跟随全局"）。
+    pub fn remove(&mut self, key: &str) {
+        self.values.remove(key);
     }
 }
 

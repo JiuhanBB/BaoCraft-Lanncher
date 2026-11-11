@@ -26,7 +26,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 |---|---|---|---|---|
 | A1 | Java 自动搜索 + 手动导入 + 优先级 | `Configs.JavaList` | ✅ | `java::detect` |
 | A2 | 缺 Java 自动下载 Mojang 运行时 | `VersionArgumentJavaV2=0` | ✅ | **`jre.rs` 本轮新增**，真实验证 Java 21 下载成功 |
-| A3 | Java 版本区间表达式校验 `[17.0.1,25.0)` | `VersionArgumentJavaRange` | ❌ | 需区间解析 + 中文报错 |
+| A3 | Java 版本区间表达式校验 `[17.0.1,25.0)` | `VersionArgumentJavaRange` | ✅ | `javarange.rs`，含 PCL 全部中文校验规则，UI 实时校验 |
 | A4 | 版本级 Java 选择 4 模式（自动/区间/版本文件夹/指定路径） | `VersionArgumentJavaV2` | 🚧 | BCL 有 `LaunchArgumentJavaSelect` 键但**写了不读** |
 | A5 | 内存自动分配四阶段算法（按 Mod 数/OptiFine/可用内存） | `LaunchRamType=0` | ✅ | `memory.rs` 完整照搬 PCL 数值，跨平台内存探测（/proc/sysctl/GlobalMemoryStatusEx） |
 | A6 | 启动前内存优化 | `LaunchArgumentRam` / `VersionRamOptimize` | ⏭ | PCL 开源版 `MemoryOptimize` 是空桩（"开源内容中不包含百宝箱功能"），不做 |
@@ -40,12 +40,12 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | A14 | 启动后命令 | — | ✅ | `LaunchArgumentRunCommandAfter` |
 | A15 | 禁用 JLW / LUA / 高性能显卡 / SSL 证书验证 | `LaunchAdvanceDisableJLW` 等 | ❌ | |
 | A16 | 30+ 替换标记 | — | ✅ | `markers.rs`，含 `{setup:KEY}` 敏感过滤、`{variable:}`、路径加引号 |
-| A17 | 导出启动脚本（走同一流水线） | — | ❌ | |
+| A17 | 导出启动脚本（走同一流水线） | — | ✅ | `LaunchPlan::to_script/save_script`，版本页「启动脚本」按钮 | |
 | A18 | 等待游戏窗口出现 / 动态改标题 / 任务栏进度 | `ModWatcher` | ❌ | BCL 只监视进程 + 日志 |
-| A19 | 自动进入服务器（禁 `http://` 前缀/引号） | `VersionServerEnter` | 🚧 | 启动页有输入框，非实例级 |
-| A20 | 游戏自动设中文 | `ToolHelpChinese` | ❌ | |
-| A21 | 版本隔离 5 档（全局默认 + 单版本开关） | `LaunchArgumentIndieV2` / `VersionArgumentIndieV2` | ❌ | BCL 每个版本天然独立目录 |
-| A22 | Log4j 漏洞防御参数 / 编码兼容 / 移除 `MaxDirectMemorySize=256M` | — | ❌ | |
+| A19 | 自动进入服务器（禁 `http://` 前缀/引号） | `VersionServerEnter` | ✅ | 版本级优先，输入校验 |
+| A20 | 游戏自动设中文 | `ToolHelpChinese` | ✅ | 写 options.txt 的 lang，按 MC 版本决定 zh_CN/zh_cn，已有存档不改 | |
+| A21 | 版本隔离 5 档（全局默认 + 单版本开关） | `LaunchArgumentIndieV2` / `VersionArgumentIndieV2` | ✅ | `Instance::game_dir` 完整照搬判定，已存在 mods/saves 自动隔离 |
+| A22 | Log4j 漏洞防御参数 | — | ✅ | `-Dlog4j2.formatMsgNoLookups=true` + UTF-8 三参数 | |
 | A23 | 实例级设置真正生效（RAM / Java / JVM / 游戏参数 / GC / 启动命令） | `Version*` 26 键 | ✅ | 全部接线，设置页可编辑 |
 
 ### B. 下载引擎
@@ -172,6 +172,15 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
   Mod 数 150/90/50/25 分档、OptiFine 特判、非线性手动档位；跨平台可用内存探测。
 - **E2/E3 微软登录**：设备码自动复制 + 自动开网页；V2 令牌缓存 + 启动恢复 +
   过期静默刷新（`MsLogin::refresh` 从无调用变成真正接线）。
+
+## 2c. 本轮（Round 4）已补
+
+- **A3 Java 版本区间**：新模块 `javarange.rs`，完整 PCL 校验（拒绝 1.x 写法、
+  空区间、闭区间歧义、过低版本、下界>=上界），中文报错，UI 实时预览。
+- **A17 导出启动脚本**：`LaunchPlan::to_script/save_script`（bat/sh，含 cd 与引号转义）。
+- **A19/A20/A21/A22**：版本级自动进服、自动设中文（按 MC 版本 zh_CN/zh_cn）、
+  5 档版本隔离（含单版本覆盖与 mods/saves 自动探测）、Log4Shell 防御参数。
+- 实例设置页新增 Java 范围 / 自动进服 / 窗口标题 / 版本隔离。
 
 ## 3. 实施顺序（后续轮次）
 

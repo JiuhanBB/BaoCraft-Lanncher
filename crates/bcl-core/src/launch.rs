@@ -38,6 +38,35 @@ pub struct LaunchPlan {
 }
 
 impl LaunchPlan {
+    /// 导出为启动脚本（PCL `SaveBatch` /「导出启动脚本」）。
+    ///
+    /// Windows 生成 `.bat`，其它平台生成 `.sh`，并处理 working directory、
+    /// classpath 中的空格与引号转义。
+    pub fn to_script(&self) -> String {
+        let cmd = self.to_command_line();
+        let cwd = self.cwd.to_string_lossy();
+        if cfg!(windows) {
+            format!("@echo off\r\nchcp 65001 >nul\r\ncd /d \"{cwd}\"\r\n{cmd}\r\npause\r\n")
+        } else {
+            format!("#!/usr/bin/env bash\n# 由 BCL 生成\ncd \"{cwd}\" || exit 1\nexec {cmd}\n")
+        }
+    }
+
+    /// 写脚本到文件（Unix 加可执行位）。
+    pub fn save_script(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(path)?;
+        f.write_all(self.to_script().as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = f.metadata()?.permissions();
+            p.set_mode(p.mode() | 0o111);
+            std::fs::set_permissions(path, p)?;
+        }
+        Ok(())
+    }
+
     /// 便于粘贴到终端复现的命令行。
     pub fn to_command_line(&self) -> String {
         let mut s = String::new();
@@ -192,6 +221,8 @@ pub struct LaunchParams {
     pub custom_info: Option<String>,
     /// 进程优先级（0 高 / 1 中 / 2 低），仅影响 spawn 时的 nice/优先级。
     pub priority: i32,
+    /// 游戏数据目录（`--gameDir` / `${game_directory}`），由版本隔离决定。
+    pub game_dir: Option<PathBuf>,
 }
 
 impl Default for LaunchParams {
@@ -210,6 +241,7 @@ impl Default for LaunchParams {
             maximized: false,
             custom_info: None,
             priority: 1,
+            game_dir: None,
         }
     }
 }
@@ -289,7 +321,12 @@ pub fn build_plan(
             .version_type
             .clone()
             .unwrap_or_else(|| "release".to_string()),
-        game_directory: instance.dir.to_string_lossy().to_string(),
+        game_directory: params
+            .game_dir
+            .clone()
+            .unwrap_or_else(|| instance.dir.clone())
+            .to_string_lossy()
+            .to_string(),
         assets_root: PATHS.assets().to_string_lossy().to_string(),
         game_assets: PATHS
             .assets()
@@ -331,6 +368,8 @@ pub fn build_plan(
     args.push("-Dfile.encoding=UTF-8".to_string());
     args.push("-Dstdout.encoding=UTF-8".to_string());
     args.push("-Dstderr.encoding=UTF-8".to_string());
+    // PCL ModLaunch.vb:1373 —— Log4Shell (CVE-2021-44228) 防御
+    args.push("-Dlog4j2.formatMsgNoLookups=true".to_string());
 
     // 版本 JSON 自带的 jvm 参数
     if let Some(arguments) = &json.arguments {
@@ -753,6 +792,33 @@ mod tests {
 
         // 空命令直接返回
         assert!(run_shell("   ", &dir).await.is_ok());
+    }
+
+    #[test]
+    fn log4j_defense_is_always_present() {
+        let dir = std::env::temp_dir().join(format!("bcl-log4j-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.16.5.jar"), b"fake").unwrap();
+        let inst = crate::instance::Instance::new("1.16.5", &dir);
+        let json: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.16.5","mainClass":"net.minecraft.client.main.Main",
+                "minecraftArguments":"--username ${auth_player_name}"}"#,
+        )
+        .unwrap();
+        let plan = build_plan(
+            &inst,
+            &json,
+            &std::path::PathBuf::from("/opt/jdk/bin/java"),
+            &crate::auth::offline("Steve"),
+            &LaunchParams::default(),
+        )
+        .unwrap();
+        assert!(plan
+            .args
+            .iter()
+            .any(|a| a == "-Dlog4j2.formatMsgNoLookups=true"));
+        assert!(plan.to_script().contains("#!/usr/bin/env bash") || cfg!(windows));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

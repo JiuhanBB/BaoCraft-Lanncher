@@ -1263,6 +1263,69 @@ impl App {
         });
     }
 
+    /// 导出启动脚本（PCL 版本设置→概览的「导出启动脚本」）。
+    pub fn export_launch_script(&mut self, inst: &Instance) {
+        let java = match self.pick_java(
+            inst,
+            &inst.load_settings().get_string("LaunchArgumentJavaSelect"),
+        ) {
+            Ok(j) => j,
+            Err(e) => {
+                self.hint_error(e);
+                return;
+            }
+        };
+        let json = match inst.resolve_json() {
+            Ok(j) => j,
+            Err(e) => {
+                self.hint_error(format!("读取版本 JSON 失败：{e}"));
+                return;
+            }
+        };
+        let settings = inst.load_settings();
+        let gc = if (1..=5).contains(&settings.get_i64("VersionAdvanceGC", 0)) {
+            bcl_core::launch::GcStrategy::from_i64(settings.get_i64("VersionAdvanceGC", 0) - 1)
+        } else if self.settings.get_bool("LaunchArgumentEnableGC") {
+            bcl_core::launch::GcStrategy::from_i64(
+                self.settings.get_i64("LaunchAdvanceGC").clamp(0, 4),
+            )
+        } else {
+            bcl_core::launch::GcStrategy::None
+        };
+        let ram = settings.get_i64("VersionRam", 0);
+        let params = LaunchParams {
+            ram_mb: if ram > 0 {
+                ram.max(512) as u32
+            } else {
+                self.launch_ram.max(512)
+            },
+            gc,
+            gc_java_major: java.major,
+            ..Default::default()
+        };
+        let plan = match bcl_core::launch::build_plan(inst, &json, &java.path, &self.auth, &params)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.hint_error(format!("构造启动脚本失败：{e}"));
+                return;
+            }
+        };
+        let name = if cfg!(windows) {
+            format!("启动 {}.bat", inst.id)
+        } else {
+            format!("启动 {}.sh", inst.id)
+        };
+        let path = inst.dir.join(&name);
+        match plan.save_script(&path) {
+            Ok(()) => {
+                self.hint_success(format!("已导出：{}", path.display()));
+                self.log(format!("导出启动脚本：{}", path.display()));
+            }
+            Err(e) => self.hint_error(format!("写入脚本失败：{e}")),
+        }
+    }
+
     /// 分析崩溃日志（异常退出时自动调用，也可以手动触发）。
     pub fn analyze_crash(&mut self) {
         let instance_dir = self
@@ -1546,6 +1609,21 @@ impl App {
     ) -> Result<bcl_core::java::JavaInstall, String> {
         let required = inst.java_major.max(1);
 
+        // A3：版本级 Java 版本区间（PCL VersionArgumentJavaRange）
+        let inst_range = inst.load_settings().get_string("VersionArgumentJavaRange");
+        let range = if inst_range.trim().is_empty() {
+            None
+        } else {
+            match bcl_core::javarange::VersionRange::parse(&inst_range) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    return Err(format!(
+                        "版本设置里的 Java 版本范围有误：{e}\n当前值：{inst_range}\n正确示例：[21.0, ) 或 [17.0.1, 25.0)"
+                    ));
+                }
+            }
+        };
+
         // 版本独立设置优先于全局设置（PCL 的 VersionArgumentJavaV2=3）
         let explicit = if instance_java_override.trim().is_empty() {
             self.settings.get_string("LaunchArgumentJava")
@@ -1568,13 +1646,33 @@ impl App {
                         required
                     ));
                 }
+                if let Some(r) = &range {
+                    if !r.contains(bcl_core::javarange::from_major(j.major)) {
+                        return Err(format!(
+                            "版本设置的 Java 范围是 {}，但指定的是 Java {}",
+                            r.describe(),
+                            j.major
+                        ));
+                    }
+                }
                 return Ok(j.clone());
             }
             // 指定的路径已经不存在了（换机器、删了 JDK）→ 退回自动选择，别拦着用户
             log::warn!("设置里指定的 Java 不存在：{explicit}");
         }
 
-        if let Some(j) = bcl_core::java::select_best(&self.java_list, required) {
+        let candidates: Vec<bcl_core::java::JavaInstall> = self
+            .java_list
+            .iter()
+            .filter(|j| {
+                range
+                    .as_ref()
+                    .map(|r| r.contains(bcl_core::javarange::from_major(j.major)))
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect();
+        if let Some(j) = bcl_core::java::select_best(&candidates, required) {
             return Ok(j.clone());
         }
 
@@ -1589,7 +1687,13 @@ impl App {
                 .map(|m| format!("Java {m}"))
                 .collect::<Vec<_>>()
                 .join("、");
-            format!("本机只有 {list}")
+            format!(
+                "本机只有 {list}{}",
+                range
+                    .as_ref()
+                    .map(|r| format!("，且限定 {}", r.describe()))
+                    .unwrap_or_default()
+            )
         };
         Err(format!(
             "{} 需要 Java {} 或更高，{have}。\n\
@@ -1669,6 +1773,20 @@ impl App {
         // PCL 的语义是"版本不覆盖全局，而是在全局基础上叠加"：
         // 命令先全局后版本；参数两边都拼上；内存和 Java 有值才覆盖。
         let inst_settings = inst.load_settings();
+        // A19：版本级自动进服优先于启动页输入框；禁止 http(s):// 前缀与引号
+        let inst_server = {
+            let raw = inst_settings.get_string("VersionServerEnter");
+            let t = raw.trim();
+            if t.is_empty()
+                || t.starts_with("http://")
+                || t.starts_with("https://")
+                || t.contains(['"', '\''])
+            {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        };
         let inst_java = inst_settings.get_string("LaunchArgumentJavaSelect");
         let inst_ram = inst_settings.get_i64("VersionRam", 0);
         let inst_jvm = inst_settings.get_string("VersionAdvanceJvm");
@@ -1771,11 +1889,13 @@ impl App {
         };
         let params = LaunchParams {
             ram_mb,
-            server: if self.launch_server.trim().is_empty() {
-                None
-            } else {
-                Some(self.launch_server.trim().to_string())
-            },
+            server: inst_server.or_else(|| {
+                if self.launch_server.trim().is_empty() {
+                    None
+                } else {
+                    Some(self.launch_server.trim().to_string())
+                }
+            }),
             extra_jvm,
             extra_game,
             gc,
@@ -1790,6 +1910,7 @@ impl App {
                 Some(expand(&info, false)).filter(|s| !s.trim().is_empty())
             },
             priority: self.settings.get_i64("LaunchArgumentPriority").clamp(0, 2) as i32,
+            game_dir: Some(inst.game_dir(self.settings.get_i64("LaunchArgumentIndieV2"))),
         };
 
         let auth = self.auth.clone();
@@ -1799,6 +1920,11 @@ impl App {
             java.display(),
             java.path.display()
         ));
+
+        // A20：按 PCL ToolHelpChinese 自动设置游戏语言（写 options.txt 的 lang）
+        if self.settings.get_bool("ToolHelpChinese") {
+            apply_game_language(&inst, &self.settings);
+        }
 
         // 拼参数是纯计算，直接在 UI 线程做
         let plan = (|| -> anyhow::Result<launch::LaunchPlan> {
@@ -3078,6 +3204,47 @@ fn modules_download_file(
     bcl_core::download::FileTask::new(target.to_path_buf(), vec![update.url.clone()])
         .with_size(update.size)
         .with_sha1(update.new_sha1.clone())
+}
+
+/// 把游戏语言写进 `options.txt`（PCL `ToolHelpChinese` 的等价物）。
+///
+/// PCL 会按 MC 版本决定 `zh_CN`（1.10 及更早）还是 `zh_cn`（1.11+），
+/// 并且只在没有 `saves` 目录时改（避免覆盖玩家/整合包的既有设置）。
+fn apply_game_language(inst: &Instance, settings: &Settings) {
+    let dir = &inst.dir;
+    if dir.join("saves").exists() {
+        return; // 已有存档，尊重玩家自己的语言设置
+    }
+    let path = dir.join("options.txt");
+    let major = inst
+        .mc_version
+        .trim_start_matches("1.")
+        .split('.')
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(21);
+    let lang = if major <= 10 { "zh_CN" } else { "zh_cn" };
+    let _ = settings; // 保留参数供后续扩展（例如读取语言偏好）
+
+    let mut out = String::new();
+    let mut found = false;
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        for line in text.lines() {
+            if let Some(key) = line.split(':').next() {
+                if key.trim() == "lang" {
+                    out.push_str(&format!("lang:{lang}\n"));
+                    found = true;
+                    continue;
+                }
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !found {
+        out.push_str(&format!("lang:{lang}\n"));
+    }
+    let _ = bcl_core::util::write_atomic(&path, out);
 }
 
 #[cfg(test)]

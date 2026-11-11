@@ -150,6 +150,51 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
+    widgets::card_titled(ui, p, "版本隔离", |ui| {
+        ui.label(
+            RichText::new("决定存档 / Mod / 资源包放在版本目录还是共享游戏目录")
+                .size(12.0)
+                .color(p.text_dim),
+        );
+        let mut mode = app.settings.get_i64("LaunchArgumentIndieV2").clamp(0, 4);
+        egui::ComboBox::from_id_salt("indie-mode")
+            .selected_text(
+                RichText::new(match mode {
+                    0 => "关闭（全部共享）",
+                    1 => "仅隔离可装 Mod 的版本",
+                    2 => "仅隔离非正式版",
+                    3 => "隔离非正式版与可装 Mod 的版本",
+                    _ => "隔离所有版本（推荐）",
+                })
+                .size(12.5),
+            )
+            .width(320.0)
+            .show_ui(ui, |ui| {
+                for (v, label) in [
+                    (0i64, "关闭（全部共享）"),
+                    (1, "仅隔离可装 Mod 的版本"),
+                    (2, "仅隔离非正式版"),
+                    (3, "隔离非正式版与可装 Mod 的版本"),
+                    (4, "隔离所有版本（推荐）"),
+                ] {
+                    if ui
+                        .selectable_label(mode == v, RichText::new(label).size(12.5))
+                        .clicked()
+                    {
+                        mode = v;
+                        app.settings.set("LaunchArgumentIndieV2", mode);
+                    }
+                }
+            });
+        ui.label(
+            RichText::new("可在「版本 → 概览 → 版本独立设置」里对单个版本覆盖")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "窗口与进程", |ui| {
         let mut wtype = app.settings.get_i64("LaunchArgumentWindowType").clamp(0, 4);
         ui.label(RichText::new("窗口模式").size(12.5).color(p.text_dim));

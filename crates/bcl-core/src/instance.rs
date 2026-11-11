@@ -260,6 +260,51 @@ impl Instance {
         id
     }
 
+    /// PCL `PathIndie`：决定存档 / Mod / 资源包放在版本目录还是共享 .minecraft 根目录。
+    ///
+    /// 全局 5 档（`LaunchArgumentIndieV2`）：0 关闭 / 1 仅可装 Mod /
+    /// 2 仅非正式版 / 3 两者 / 4 全部；版本独立设置 `VersionArgumentIndieV2`
+    /// 为 true/false 时优先，未设置时按全局档位判断，并且版本目录里只要
+    /// 已经有 mods/saves 就自动视为隔离（PCL 的迁移兼容逻辑）。
+    pub fn game_dir(&self, global_mode: i64) -> PathBuf {
+        let settings = self.load_settings();
+        if settings.has("VersionArgumentIndieV2") {
+            return if settings.get_bool("VersionArgumentIndieV2", true) {
+                self.dir.clone()
+            } else {
+                crate::paths::PATHS.game.clone()
+            };
+        }
+        // 目录里已有 mods / saves → 自动隔离
+        let has_mods = self.dir.join("mods").is_dir()
+            && std::fs::read_dir(self.dir.join("mods"))
+                .map(|mut it| it.next().is_some())
+                .unwrap_or(false);
+        let has_saves = self.dir.join("saves").is_dir()
+            && std::fs::read_dir(self.dir.join("saves"))
+                .map(|mut it| it.next().is_some())
+                .unwrap_or(false);
+        let modable = self.modable();
+        let is_release = self
+            .json
+            .as_ref()
+            .and_then(|j| j.version_type.as_deref())
+            .map(|t| t == "release")
+            .unwrap_or(true);
+        let isolate = match global_mode {
+            0 => false,
+            1 => modable,
+            2 => !is_release,
+            3 => !is_release || modable,
+            _ => true,
+        };
+        if isolate || has_mods || has_saves {
+            self.dir.clone()
+        } else {
+            crate::paths::PATHS.game.clone()
+        }
+    }
+
     /// 实例独立设置文件路径。
     pub fn settings_path(&self) -> PathBuf {
         self.dir.join("bcl-settings.json")
