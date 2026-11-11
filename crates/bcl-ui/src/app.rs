@@ -91,6 +91,8 @@ pub enum DownloadTab {
     Loader,
     /// 模组（Modrinth）
     Mods,
+    /// 社区资源（五类：Mod/整合包/数据包/资源包/光影）
+    Resources,
 }
 
 /// 版本清单筛选（对标 PCL 下载页的正式 / 快照 / 预发布 / 远古 / 愚人节）。
@@ -160,6 +162,8 @@ pub enum Msg {
     LoaderVersions(Vec<LoaderVersion>),
     /// Mod 搜索结果
     ModSearch(Vec<modrinth::SearchHit>),
+    /// 社区资源搜索结果
+    ResourceSearch(Vec<bcl_core::resources::ResourceHit>),
     /// 自动下载的 Java 运行时已装好
     JavaInstalled(Box<JavaInstall>),
     /// 微软设备码
@@ -328,6 +332,11 @@ pub struct App {
     pub mods: Vec<ModInfo>,
     pub mod_search: String,
     pub mod_results: Vec<modrinth::SearchHit>,
+    /// 社区资源：当前类别、搜索词、结果、搜索中
+    pub resource_kind: bcl_core::resources::ResourceKind,
+    pub resource_query: String,
+    pub resource_results: Vec<bcl_core::resources::ResourceHit>,
+    pub resource_searching: bool,
     pub mod_searching: bool,
     /// 可更新的 Mod
     pub mod_updates: Vec<modrinth::ModUpdate>,
@@ -456,6 +465,10 @@ impl App {
             mods: Vec::new(),
             mod_search: String::new(),
             mod_results: Vec::new(),
+            resource_kind: bcl_core::resources::ResourceKind::Mod,
+            resource_query: String::new(),
+            resource_results: Vec::new(),
+            resource_searching: false,
             mod_searching: false,
             mod_updates: Vec::new(),
             mod_updating: false,
@@ -519,6 +532,7 @@ impl App {
         if let Ok(tab) = std::env::var("BCL_TAB") {
             match tab.as_str() {
                 "loader" => app.download_tab = DownloadTab::Loader,
+                "resources" => app.download_tab = DownloadTab::Resources,
                 "mods" => {
                     app.instance_tab = InstanceTab::Mods;
                     app.download_tab = DownloadTab::Mods;
@@ -1371,6 +1385,57 @@ impl App {
     }
 
     /// 在 Modrinth 上搜索 Mod（按当前实例的游戏版本与加载器筛选）。
+    /// 搜索社区资源（五类 × Modrinth + CurseForge）。
+    pub fn search_resources(&mut self) {
+        if self.resource_searching {
+            return;
+        }
+        let query = self.resource_query.trim().to_string();
+        if query.is_empty() {
+            self.hint_error("请输入搜索关键词");
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+        let kind = self.resource_kind;
+        let mc = self
+            .current_instance()
+            .map(|i| i.mc_version.clone())
+            .unwrap_or_default();
+        let loader = self
+            .current_instance()
+            .map(|i| match i.loader {
+                LoaderKind::Fabric => "fabric",
+                LoaderKind::Forge => "forge",
+                LoaderKind::NeoForge => "neoforge",
+                LoaderKind::Quilt => "quilt",
+                _ => "",
+            })
+            .unwrap_or("")
+            .to_string();
+        let tx = self.sender();
+        self.resource_searching = true;
+        self.rt.spawn(async move {
+            let cancel = bcl_core::loader::CancelToken::new();
+            let loader_opt = if loader.is_empty() {
+                None
+            } else {
+                Some(loader.as_str())
+            };
+            let list = bcl_core::resources::search_all(
+                &client, &query, kind, &mc, loader_opt, 30, &cancel,
+            )
+            .await
+            .unwrap_or_default();
+            let _ = tx.send(Msg::ResourceSearch(list));
+        });
+    }
+
     pub fn search_mods(&mut self) {
         if self.mod_searching {
             return;
@@ -2223,6 +2288,16 @@ impl App {
                     self.hint("没有搜到匹配的 Mod");
                 } else {
                     self.hint_success(format!("找到 {n} 个 Mod"));
+                }
+            }
+            Msg::ResourceSearch(list) => {
+                self.resource_searching = false;
+                let n = list.len();
+                self.resource_results = list;
+                if n == 0 {
+                    self.hint("没有搜到匹配的资源");
+                } else {
+                    self.hint_success(format!("找到 {n} 个资源"));
                 }
             }
             Msg::Mods(list) => {

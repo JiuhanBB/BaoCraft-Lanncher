@@ -56,7 +56,8 @@
 - [x] Quilt 安装器
 - [x] 整合包导入（CurseForge / Modrinth / MultiMC / 通用压缩包，支持拖拽）
 - [x] Modrinth 搜索与一键安装（含必需前置解析）
-- [ ] CurseForge 搜索（需要 API key）
+- [x] 五类社区资源统一搜索（Mod / 整合包 / 数据包 / 资源包 / 光影）
+- [x] CurseForge 搜索（`CURSEFORGE_API_KEY` 环境变量，无 key 优雅降级）
 - [x] Mod 更新检查（`version_files/update` 批量哈希比对 + 一键更新）
 - [x] 版本复制 / 重命名 / 导出 zip
 - [x] 多账号管理与快速切换（离线账号历史 + 下拉切换）
