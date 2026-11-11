@@ -80,16 +80,108 @@ pub fn offline_uuid(name: &str) -> String {
     util::md5_bytes(format!("OfflinePlayer:{name}").as_bytes())
 }
 
-/// 构造一个离线账号。
-pub fn offline(name: &str) -> AuthInfo {
+/// 离线皮肤模式（PCL `LaunchSkinType`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OfflineSkin {
+    /// 随机（按 UUID 默认决定 Steve/Alex）
+    #[default]
+    Random,
+    /// 强制 Steve（宽手臂）
+    Steve,
+    /// 强制 Alex（细手臂）
+    Alex,
+}
+
+impl OfflineSkin {
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            1 => OfflineSkin::Steve,
+            2 => OfflineSkin::Alex,
+            _ => OfflineSkin::Random,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OfflineSkin::Random => "默认",
+            OfflineSkin::Steve => "Steve",
+            OfflineSkin::Alex => "Alex",
+        }
+    }
+}
+
+/// 判断 UUID 对应的皮肤模型（PCL `McSkinSex`，`ModMinecraft.vb:1473`）。
+/// 取第 7/15/23/31 位十六进制数字异或，奇数 = Alex，偶数 = Steve。
+pub fn skin_model(uuid: &str) -> &'static str {
+    if uuid.len() != 32 {
+        return "Steve";
+    }
+    let hex = |c: u8| -> Option<i32> {
+        match c {
+            b'0'..=b'9' => Some((c - b'0') as i32),
+            b'a'..=b'f' => Some((c - b'a' + 10) as i32),
+            b'A'..=b'F' => Some((c - b'A' + 10) as i32),
+            _ => None,
+        }
+    };
+    let bytes = uuid.as_bytes();
+    let (Some(a), Some(b), Some(c), Some(d)) = (
+        hex(bytes[7]),
+        hex(bytes[15]),
+        hex(bytes[23]),
+        hex(bytes[31]),
+    ) else {
+        return "Steve";
+    };
+    if (a ^ b ^ c ^ d) % 2 == 1 {
+        "Alex"
+    } else {
+        "Steve"
+    }
+}
+
+/// 按皮肤模式微调离线 UUID（PCL `McLoginLegacyUuidWithCustomSkin`）。
+///
+/// PCL 会从 UUID 末 5 位不断 +1，直到 `McSkinSex` 命中想要的模型，
+/// 这样同一个玩家名在多人游戏里会表现为指定模型。
+pub fn skin_adjusted_uuid(name: &str, skin: OfflineSkin) -> String {
+    let mut uuid = offline_uuid(name);
+    let want = match skin {
+        OfflineSkin::Random => return uuid,
+        OfflineSkin::Steve => "Steve",
+        OfflineSkin::Alex => "Alex",
+    };
+    let prefix_len = uuid.len() - 5;
+    let mut counter: u32 = match u32::from_str_radix(&uuid[prefix_len..], 16) {
+        Ok(v) => v,
+        Err(_) => return uuid,
+    };
+    for _ in 0..0xF_FFFF {
+        if skin_model(&uuid) == want {
+            return uuid;
+        }
+        counter = if counter >= 0xF_FFFF { 0 } else { counter + 1 };
+        let tail = format!("{counter:05X}");
+        uuid.replace_range(prefix_len.., &tail);
+    }
+    uuid
+}
+
+/// 构造一个离线账号（可指定皮肤模型）。
+pub fn offline_with_skin(name: &str, skin: OfflineSkin) -> AuthInfo {
     AuthInfo {
         name: name.to_string(),
-        uuid: offline_uuid(name),
+        uuid: skin_adjusted_uuid(name, skin),
         // 离线模式用全 0 令牌，和 PCL 一致
         access_token: "00000000000000000000000000000000".to_string(),
         user_type: "legacy".to_string(),
         skin_url: None,
     }
+}
+
+/// 构造一个离线账号。
+pub fn offline(name: &str) -> AuthInfo {
+    offline_with_skin(name, OfflineSkin::Random)
 }
 
 // ---------------------------------------------------------------------------
@@ -392,6 +484,31 @@ impl MsLogin {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skin_model_matches_pcl_xor_rule() {
+        // 4 个位置全 0 → 偶数 → Steve
+        assert_eq!(skin_model("00000000000000000000000000000000"), "Steve");
+        // 让第 7 位为 1 → 奇数 → Alex
+        assert_eq!(skin_model("00000001000000000000000000000000"), "Alex");
+        assert_eq!(skin_model("short"), "Steve");
+    }
+
+    #[test]
+    fn forced_skin_adjusts_uuid_without_changing_name() {
+        let name = "StevePlayer";
+        let base = offline_uuid(name);
+        let steve = skin_adjusted_uuid(name, OfflineSkin::Steve);
+        let alex = skin_adjusted_uuid(name, OfflineSkin::Alex);
+        assert_eq!(skin_adjusted_uuid(name, OfflineSkin::Random), base);
+        assert_eq!(skin_model(&steve), "Steve");
+        assert_eq!(skin_model(&alex), "Alex");
+        assert_eq!(steve[..27], base[..27]); // PCL 只改末 5 位
+        assert_eq!(alex[..27], base[..27]);
+        let a = offline_with_skin(name, OfflineSkin::Alex);
+        assert_eq!(a.name, name);
+        assert_eq!(a.uuid, alex);
+    }
+
     use super::*;
 
     #[test]
