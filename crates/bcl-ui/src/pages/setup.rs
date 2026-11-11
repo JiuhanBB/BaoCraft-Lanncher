@@ -55,6 +55,38 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         });
 }
 
+/// PCL `ToolDownloadSpeed` 的非线性档位 → KB/s。
+/// 0 不限；1~14 → 0.1~1.5 M/s；15~31 → 2~10 M/s；32~41 → 11~21 M/s；42 不限。
+fn speed_draft_kb(draft: i64) -> i64 {
+    match draft {
+        0 | 42 => 0,
+        1..=14 => 102 + (draft - 1) * 102,          // 0.1~1.4 M/s
+        15..=31 => 2048 + (draft - 15) * 512,       // 2~10 M/s
+        32..=41 => 11 * 1024 + (draft - 32) * 1024, // 11~20 M/s
+        _ => 0,
+    }
+}
+
+/// 把实际存储的 KB/s 反查到档位（UI 显示用）。
+fn speed_kb_to_draft(kb: i64) -> i64 {
+    if kb <= 0 {
+        return 42;
+    }
+    for d in 1..=41 {
+        if speed_draft_kb(d) == kb {
+            return d;
+        }
+    }
+    // 找不到精确档位就按 KB 就近取
+    if kb <= 1428 {
+        (kb * 10 / 102).clamp(1, 14)
+    } else if kb <= 10 * 1024 {
+        15 + (kb - 2048) / 512
+    } else {
+        (32 + (kb - 11 * 1024) / 1024).clamp(32, 41)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 启动
 // ---------------------------------------------------------------------------
@@ -119,10 +151,36 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.add_space(12.0);
 
     widgets::card_titled(ui, p, "启动参数", |ui| {
-        let mut gc = app.settings.get_bool("LaunchArgumentEnableGC");
-        if widgets::toggle(ui, p, &mut gc, "启用 GC 优化参数").changed() {
-            app.settings.set("LaunchArgumentEnableGC", gc);
+        let mut gc_enabled = app.settings.get_bool("LaunchArgumentEnableGC");
+        if widgets::toggle(ui, p, &mut gc_enabled, "启用 GC 优化参数").changed() {
+            app.settings.set("LaunchArgumentEnableGC", gc_enabled);
         }
+
+        ui.add_space(6.0);
+        ui.label(RichText::new("GC 策略").size(12.5).color(p.text_dim));
+        let mut strategy = app.settings.get_i64("LaunchAdvanceGC").clamp(0, 4);
+        egui::ComboBox::from_id_salt("gc-strategy")
+            .selected_text(
+                RichText::new(bcl_core::launch::GcStrategy::from_i64(strategy).label()).size(12.5),
+            )
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                for value in 0..=4i64 {
+                    let label = bcl_core::launch::GcStrategy::from_i64(value).label();
+                    if ui
+                        .selectable_label(strategy == value, RichText::new(label).size(12.5))
+                        .clicked()
+                    {
+                        strategy = value;
+                        app.settings.set("LaunchAdvanceGC", strategy);
+                    }
+                }
+            });
+        ui.label(
+            RichText::new("ZGC 需 Java 15+，分代 ZGC 需 Java 21+；老版本会自动降级到调优 G1GC")
+                .size(11.0)
+                .color(p.text_faint),
+        );
 
         ui.add_space(8.0);
         ui.label(
@@ -203,12 +261,86 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         });
 
+        ui.add_space(10.0);
+        ui.label(RichText::new("版本列表源").size(12.5).color(p.text_dim));
+        let mut manifest_source = app.settings.get_i64("ToolDownloadVersion").clamp(0, 2);
+        ui.horizontal(|ui| {
+            for (value, label) in [(0i64, "镜像优先"), (1, "官方优先（自动）"), (2, "仅官方")]
+            {
+                if ui
+                    .radio_value(&mut manifest_source, value, RichText::new(label).size(12.5))
+                    .changed()
+                {
+                    app.settings.set("ToolDownloadVersion", manifest_source);
+                }
+            }
+        });
+        ui.label(
+            RichText::new("镜像站常缺刚发布的版本，新版本装不上时改成「仅官方」")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+
         ui.add_space(8.0);
         ui.label(RichText::new("镜像地址").size(12.5).color(p.text_faint));
         let mut mirror = app.settings.get_string("DownloadSourceMirror");
         if widgets::text_input(ui, p, &mut mirror, "bmclapi", 320.0).changed() {
             app.settings.set("DownloadSourceMirror", mirror);
         }
+    });
+
+    ui.add_space(12.0);
+
+    // 多游戏目录（PCL 的 LaunchFolders）：其它 .minecraft 只作为复用来源，
+    // 命中相同相对路径 + SHA1 的文件时直接复制，不再重复下载。
+    widgets::card_titled(ui, p, "复用目录", |ui| {
+        ui.label(
+            RichText::new("其它 .minecraft 目录（用于复用已下载的库与资源）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        let mut folders: Vec<String> = app
+            .settings
+            .get("LaunchFolders")
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut remove: Option<usize> = None;
+        for (i, folder) in folders.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(folder).size(11.5).color(p.text_faint));
+                if widgets::text_button(ui, p, "移除").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            folders.remove(i);
+            app.settings.set("LaunchFolders", folders.clone());
+        }
+        if widgets::ghost_button(ui, p, "添加当前目录的父级").clicked() {
+            if let Some(parent) = bcl_core::paths::PATHS.game.parent() {
+                let p = parent.to_string_lossy().to_string();
+                if !folders.contains(&p) {
+                    folders.push(p);
+                    app.settings.set("LaunchFolders", folders.clone());
+                }
+            }
+        }
+        ui.add_space(4.0);
+        let mut reuse = app.settings.get_bool("DownloadReuseFiles");
+        if widgets::toggle(ui, p, &mut reuse, "启用跨目录复用").changed() {
+            app.settings.set("DownloadReuseFiles", reuse);
+        }
+        ui.label(
+            RichText::new("提示：也可直接编辑设置文件里的 LaunchFolders 数组添加任意路径")
+                .size(11.0)
+                .color(p.text_faint),
+        );
     });
 
     ui.add_space(12.0);
@@ -252,6 +384,36 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         });
 
         ui.add_space(8.0);
+        // 限速：和 PCL 的 ToolDownloadSpeed 一样用非线性档位，
+        // 低档细、高档粗，最后 1 档 = 不限速。
+        let mut speed_draft = speed_kb_to_draft(app.settings.get_i64("DownloadSpeedLimit"));
+        let speed_label = if speed_draft_kb(speed_draft) == 0 {
+            "不限速".to_string()
+        } else {
+            format!(
+                "{} / s",
+                bcl_core::util::format_bytes((speed_draft_kb(speed_draft).max(0) as u64) * 1024)
+            )
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("下载限速").size(13.0).color(p.text_dim));
+            ui.label(RichText::new(&speed_label).size(12.5).color(p.primary));
+        });
+        if ui
+            .add(egui::Slider::new(&mut speed_draft, 0..=42).clamping(egui::SliderClamping::Always))
+            .changed()
+        {
+            // 存实际 KB/s，DownloadOptions::from_settings 直接消费
+            app.settings
+                .set("DownloadSpeedLimit", speed_draft_kb(speed_draft));
+        }
+        ui.label(
+            RichText::new("0 = 不限速；所有并发连接共享这一总额度")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+        ui.add_space(6.0);
+
         let mut verify = app.settings.get_bool("DownloadCheckFile");
         if widgets::toggle(ui, p, &mut verify, "下载后校验 SHA1").changed() {
             app.settings.set("DownloadCheckFile", verify);
@@ -414,4 +576,31 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             &bcl_core::paths::PATHS.base.to_string_lossy(),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_mapping_is_monotonic_and_ends_unlimited() {
+        assert_eq!(speed_draft_kb(0), 0);
+        assert_eq!(speed_draft_kb(42), 0);
+        let mut prev = 0;
+        for d in 1..=41 {
+            let kb = speed_draft_kb(d);
+            assert!(kb > prev, "档位 {d} 不是递增：{kb} <= {prev}");
+            prev = kb;
+        }
+        assert!(speed_draft_kb(1) >= 100);
+        assert!(speed_draft_kb(41) >= 20 * 1024);
+    }
+
+    #[test]
+    fn speed_draft_round_trips() {
+        for d in 1..=41 {
+            assert_eq!(speed_kb_to_draft(speed_draft_kb(d)), d);
+        }
+        assert_eq!(speed_kb_to_draft(0), 42);
+    }
 }

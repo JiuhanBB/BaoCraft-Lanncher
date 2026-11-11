@@ -46,6 +46,9 @@ pub struct Sources {
     pub preference: SourcePreference,
     /// 镜像根地址，末尾不带 `/`。
     pub mirror: String,
+    /// 版本清单专用的源偏好（PCL 的 `ToolDownloadVersion` 与
+    /// `ToolDownloadSource` 分开，因为镜像常缺刚发布的版本）。
+    pub manifest_preference: SourcePreference,
 }
 
 impl Default for Sources {
@@ -53,6 +56,7 @@ impl Default for Sources {
         Sources {
             preference: SourcePreference::Auto,
             mirror: MIRROR_BMCLAPI.to_string(),
+            manifest_preference: SourcePreference::Auto,
         }
     }
 }
@@ -64,7 +68,17 @@ impl Sources {
             "bmclapi" | "" => MIRROR_BMCLAPI.to_string(),
             other => other.trim_end_matches('/').to_string(),
         };
-        Sources { preference, mirror }
+        // 0 镜像优先 / 1 官方优先（自动竞速）/ 2 仅官方
+        let manifest_preference = match settings.get_i64("ToolDownloadVersion") {
+            0 => SourcePreference::Mirror,
+            2 => SourcePreference::Official,
+            _ => SourcePreference::Auto,
+        };
+        Sources {
+            preference,
+            mirror,
+            manifest_preference,
+        }
     }
 
     /// 按偏好把官方源与镜像源排成一个尝试序列。
@@ -96,12 +110,20 @@ impl Sources {
         }
     }
 
-    /// 版本清单（`version_manifest_v2.json`）。
+    /// 版本清单（`version_manifest_v2.json`），用独立的源偏好。
     pub fn version_manifest(&self) -> Vec<String> {
-        self.order(
-            vec![OFFICIAL_VERSION_MANIFEST.to_string()],
-            vec![format!("{}/mc/game/version_manifest_v2.json", self.mirror)],
-        )
+        let official = vec![OFFICIAL_VERSION_MANIFEST.to_string()];
+        let mirror = vec![format!("{}/mc/game/version_manifest_v2.json", self.mirror)];
+        match self.manifest_preference {
+            SourcePreference::Official => official,
+            SourcePreference::Mirror => mirror,
+            SourcePreference::Auto => {
+                // 官方优先的竞速顺序（镜像可能缺刚更新版本）
+                let mut out = official;
+                out.extend(mirror);
+                out
+            }
+        }
     }
 
     /// 某个版本的 JSON。
@@ -372,6 +394,7 @@ mod tests {
         let s = Sources {
             preference: SourcePreference::Auto,
             mirror: MIRROR_BMCLAPI.into(),
+            manifest_preference: SourcePreference::Auto,
         };
         let urls = s.version_json("1.20.1", Some("https://official/x.json"));
         assert_eq!(urls[0], "https://official/x.json");
@@ -383,6 +406,7 @@ mod tests {
         let s = Sources {
             preference: SourcePreference::Official,
             mirror: MIRROR_BMCLAPI.into(),
+            manifest_preference: SourcePreference::Auto,
         };
         let urls = s.version_json("1.20.1", Some("https://official/x.json"));
         assert_eq!(urls.len(), 1);
@@ -393,6 +417,7 @@ mod tests {
         let s = Sources {
             preference: SourcePreference::Mirror,
             mirror: MIRROR_BMCLAPI.into(),
+            manifest_preference: SourcePreference::Auto,
         };
         let urls = s.client_jar("1.20.1", "https://official/client.jar");
         assert_eq!(urls.len(), 1);

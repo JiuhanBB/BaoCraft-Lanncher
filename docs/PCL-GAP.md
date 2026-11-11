@@ -1,0 +1,181 @@
+# PCL 功能对齐缺口矩阵
+
+> 目标：以 `/home/jiuhanbb/桌面/PCL`（开源版快照）的全部功能为准，逐项补齐 BCL。
+> 数据来源：两份只读盘点报告（PCL 192 个设置键 / BCL 70 个设置键），2026-11-11 复核。
+
+## 0. 判定口径
+
+PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标注，**不计入必须实现的缺口**：
+
+| PCL 开源版状态 | 例子 | BCL 对策 |
+|---|---|---|
+| 强制隐藏 | `UiHiddenPageLink` 联机页、`UiHiddenSetupLink` | BCL 已实现联机页，不跟隐藏 |
+| 空实现 | 自动更新 `DownloadLatestPCL`、公告 `Notice.cfg`、遥测 `ClsBaseUrl=""`、赞助解锁、百宝箱 7 函数、导出/导入设置（弹「开发中」）、剪贴板自动加入（`TODO: 联机复活赛`） | 标注「官方正式版具备、开源版不可用」，不做 |
+| 平台绑定 | DES 加密（注册表）、`user32.dll` 窗口枚举、MSDelta 补丁、高性能 GPU 注册表、管理员权限拖拽兼容 | 用跨平台等价物替代或明确不做 |
+
+真正要补的是**功能逻辑**，不是把 192 个键原样抄过来；BCL 用 JSON + 动态键即可，
+但「键声明了却没有任何读取点」的 42 个死键必须接线或删掉。
+
+## 1. 缺口总表
+
+图例：✅ 已对齐 / 🚧 进行中 / ❌ 未做 / ⏭ 刻意不做（见上表）
+
+### A. 启动链路（PCL 最核心）
+
+| # | PCL 功能 | 对应设置键 | BCL 状态 | 备注 |
+|---|---|---|---|---|
+| A1 | Java 自动搜索 + 手动导入 + 优先级 | `Configs.JavaList` | ✅ | `java::detect` |
+| A2 | 缺 Java 自动下载 Mojang 运行时 | `VersionArgumentJavaV2=0` | ✅ | **`jre.rs` 本轮新增**，真实验证 Java 21 下载成功 |
+| A3 | Java 版本区间表达式校验 `[17.0.1,25.0)` | `VersionArgumentJavaRange` | ❌ | 需区间解析 + 中文报错 |
+| A4 | 版本级 Java 选择 4 模式（自动/区间/版本文件夹/指定路径） | `VersionArgumentJavaV2` | 🚧 | BCL 有 `LaunchArgumentJavaSelect` 键但**写了不读** |
+| A5 | 内存自动分配四阶段算法（按 Mod 数/OptiFine/可用内存） | `LaunchRamType=0` | ❌ | BCL 固定 slider 4096MB |
+| A6 | 启动前内存优化 | `LaunchArgumentRam` / `VersionRamOptimize` | ❌ | 死键 |
+| A7 | 进程优先级（高/中/低） | `LaunchArgumentPriority` | ❌ | |
+| A8 | 启动器可见性 5 档（立即关闭/隐藏退出后关闭/隐藏退出后重开/最小化/不变） | `LaunchArgumentVisible` | ❌ | `LaunchAutoClose` 死键 |
+| A9 | 窗口模式 6 档（全屏/默认/与启动器一致/自定义/最大化） | `LaunchArgumentWindowType` | ❌ | 只有 W/H 生效 |
+| A10 | 游戏窗口标题 | `LaunchArgumentTitle` | ❌ | `title: None` 恒空 |
+| A11 | 主界面自定义信息 | `LaunchArgumentInfo` | ❌ | |
+| A12 | **智能 GC 5 策略**（ZGC/分代 ZGC/G1/不指定/调优 G1）+ 按 Java 版本自动降级 + 先清除旧 GC 参数 | `LaunchAdvanceGC` / `VersionAdvanceGC` | ✅ | `GcStrategy` 5 档 + Java 版本降级 + 清除旧 GC 参数 + 设置页下拉 |
+| A13 | 全局 + 版本两级启动前命令（**版本不覆盖全局，先全局后版本**）+ 各自等待开关 | `LaunchAdvanceRun` / `VersionAdvanceRun` / `*RunWait` | ✅ | 先全局后版本顺序执行（等待开关未做） |
+| A14 | 启动后命令 | — | ✅ | `LaunchArgumentRunCommandAfter` |
+| A15 | 禁用 JLW / LUA / 高性能显卡 / SSL 证书验证 | `LaunchAdvanceDisableJLW` 等 | ❌ | |
+| A16 | 30+ 替换标记（`{java}` `{verpath}` `{setup:KEY}` `{variable:...}` 短路径） | — | 🚧 | BCL 有 22 个 launch 变量，缺通用标记层 |
+| A17 | 导出启动脚本（走同一流水线） | — | ❌ | |
+| A18 | 等待游戏窗口出现 / 动态改标题 / 任务栏进度 | `ModWatcher` | ❌ | BCL 只监视进程 + 日志 |
+| A19 | 自动进入服务器（禁 `http://` 前缀/引号） | `VersionServerEnter` | 🚧 | 启动页有输入框，非实例级 |
+| A20 | 游戏自动设中文 | `ToolHelpChinese` | ❌ | |
+| A21 | 版本隔离 5 档（全局默认 + 单版本开关） | `LaunchArgumentIndieV2` / `VersionArgumentIndieV2` | ❌ | BCL 每个版本天然独立目录 |
+| A22 | Log4j 漏洞防御参数 / 编码兼容 / 移除 `MaxDirectMemorySize=256M` | — | ❌ | |
+| A23 | 实例级设置真正生效（RAM / Java / JVM / 游戏参数 / GC / 启动命令） | `Version*` 26 键 | ✅ | 全部接线，设置页可编辑 |
+
+### B. 下载引擎
+
+| # | PCL 功能 | BCL 状态 | 备注 |
+|---|---|---|---|
+| B1 | 多文件并发 + 单文件分片 + 断点 + 竞速 + SHA1 | ✅ | |
+| B2 | **全局限速**（非线性 0~42 档） | `DownloadSpeedLimit` | ✅ | 共享虚拟时钟令牌桶，真实验证 4 流 200KB/s 耗时 2s |
+| B3 | 跨 `.minecraft` 目录复用已有文件 | `DownloadReuseFiles` | ✅ | `LaunchFolders` 配置 + `game_root` 接通 |
+| B4 | 动态加减线程（按实时速度） | ❌ | 固定切 N 片 |
+| B5 | 版本列表源与文件下载源分开 3 档 | `ToolDownloadVersion` | ✅ | `Sources::manifest_preference` 独立 |
+| B6 | 任务管理器：每任务分步进度 / 失败卡片点击复制错误 / 300ms 刷新 | 🚧 | 只有总进度 sheet |
+| B7 | 增量更新（MSDelta 替代） | ⏭ | ROADMAP 计划 bsdiff/zstd |
+| B8 | SSL 证书验证开关 | `ToolDownloadCert` | ❌ |
+
+### C. 下载页 / 社区资源
+
+| # | PCL 功能 | BCL 状态 |
+|---|---|---|
+| C1 | 原版版本安装（正式/快照/预发布/远古/愚人节） | ✅ | 4 档筛选 + 徽章，923 个版本实测 |
+| C2 | Forge / NeoForge / Fabric / Fabric API / OptiFine / OptiFabric / LiteLoader 组合兼容检查 | 🚧 有 4 种加载器，无 OptiFine/LiteLoader/Fabric API、无组合检查 |
+| C3 | **5 类社区资源**：Mod / 整合包 / 数据包 / 资源包 / 光影包 | ❌ 只有 Modrinth Mod 搜索 |
+| C4 | 按大版本分组、来源/加载器筛选、资源详情页（多文件版本列表/依赖/复制标题+原名） | ❌ |
+| C5 | CurseForge 搜索 | ❌ 需 API key（可用 `CURSEFORGE_API_KEY` 环境变量） |
+| C6 | 文件名译名格式 5 档 / Mod 显示样式 2 档 | ❌ |
+| C7 | 加权模糊搜索（多源加权、最低阈值、完全匹配优先） | 🚧 `util::fuzzy_filter` 有实现但 UI 用 `contains`，未调用 |
+
+### D. 版本管理 / Mod / 整合包
+
+| # | PCL 功能 | BCL 状态 |
+|---|---|---|
+| D1 | 多 `.minecraft` 文件夹管理（添加/导入/移除） | ❌ 单目录 `BCL_GAME_DIR` |
+| D2 | 版本收藏/分类/图标/描述/隐藏(F11)/Shift+删除 | 🚧 有选中，无收藏/分类/隐藏 |
+| D3 | 版本设置 6 子页（概览/设置/修改/Mod/导出/隐藏开关） | 🚧 只有概览+模组 |
+| D4 | Mod 模糊搜索（译名/文件名/版本/描述/标签加权）、筛选、批量全选/启停/更新/删除 | 🚧 有启停/删除/更新，无批量与加权搜索 |
+| D5 | 从文件安装 Mod（拖拽多文件）、译名与百科弹窗 | ❌ |
+| D6 | 整合包导出（勾选式文件规则 + `export_config.txt` 导入导出 + 黑名单 + 联网补元数据 + 可打包 Java） | ❌ 只有导出 zip |
+| D7 | 整合包导入 4 格式 | ✅ |
+| D8 | 更换 Mod 加载器 / 补全 / 重装 | 🚧 有补全，无重装/换加载器 |
+
+### E. 登录
+
+| # | PCL 功能 | BCL 状态 |
+|---|---|---|
+| E1 | 离线登录 + 多账号历史 | ✅ |
+| E2 | 微软设备码登录（自动复制 user_code + 自动打开网页） | 🚧 有登录，无自动复制/打开 |
+| E3 | 微软令牌刷新（V2 缓存 + 过期判断） | ❌ `MsLogin::refresh` 无调用，键只写不读 |
+| E4 | 统一通行证 Nide8 | ❌ 键全是死键 |
+| E5 | Authlib-Injector / LittleSkin（含认证服务器/注册链接/一键 LittleSkin） | ❌ |
+| E6 | 离线皮肤 5 模式（随机/Steve/Alex/正版玩家名/自定义）+ 64×32→64×64 扩展 | ❌ `LaunchSkinType` 死键 |
+| E7 | 皮肤 3D 预览 / 换肤 | ❌ |
+| E8 | 按版本限制登录方式 5 档 | ❌ |
+
+### F. 联机
+
+| # | PCL 功能 | BCL 状态 |
+|---|---|---|
+| F1 | 服务器列表 + SLP Ping | ✅ |
+| F2 | DNS SRV 解析 | ❌ |
+| F3 | EasyTier P2P 组网（创建/加入房间、邀请码容错、节点、模块自动更新） | ❌ 需打包外部二进制 |
+| F4 | 剪贴板监听自动询问加入 | ⏭ 开源版本身禁用 |
+
+### G. 界面 / 个性化
+
+| # | PCL 功能 | BCL 状态 |
+|---|---|---|
+| G1 | Material You 动态色板 + 深浅主题 | ✅ （自研，非 PCL 的 HSL 15 主题，属设计升级） |
+| G2 | 主题 HSL 四滑条 / 15 个主题 / 隐藏主题解锁 | ⏭ 解锁体系是赞助运营，不做 |
+| G3 | 窗口不透明度 / 背景图（13 种自适应 + 模糊 + 彩色叠加） | ❌ `UiLauncherTransparent`/`UiBackground*` 无 |
+| G4 | 背景音乐（NAudio 洗牌/音量/联动游戏启停/进度环） | ❌ `UiMusic*` 死键；Linux 缺 `libasound2-dev`，需可选 feature |
+| G5 | 标题栏（无/默认/文本/图片、居左） | ❌ |
+| G6 | 自定义主页 25 预设 / 本地 XAML / 联网版本化缓存 / 24 种 CustomEvent 事件 | ❌ BCL 用仪表盘取代，属设计差异 |
+| G7 | 功能隐藏（主页面/设置子页/更多子页/特定功能，F12 恢复） | ❌ |
+| G8 | 动画速度倍率 / 字号 / 语言 / 启动 Logo | ❌ 全死键 |
+| G9 | Toast 提示（3 色/队列/合并/最长 20 条） | ✅ 简化版 3.5s |
+| G10 | 四类弹窗（文本/输入/单选/登录）+ 1~3 按钮 + Enter/Esc + 可拖动 | 🚧 有 3 个自绘弹窗，无输入/单选通用组件 |
+| G11 | 快捷键 Enter/Esc/F5/F11/F12/Ctrl+A/鼠标侧键/Shift+删除 | 🚧 仅 Spotlight 搜索 |
+
+### H. 其他页 / 全局
+
+| # | PCL 功能 | BCL 状态 |
+|---|---|---|
+| H1 | 帮助系统（内置 zip + 用户 `.json/.xaml` + `.helpignore` + 分类卡片 + 加权模糊搜索 + 事件型条目 + 强制刷新） | ❌ 只有静态关于页 |
+| H2 | 关于与鸣谢 / 反馈（先检查最新版、上传 Log1~5.txt、系统诊断） / 投票 | 🚧 只有关于 |
+| H3 | 崩溃分析 9 类规则 + 中文建议 + 导出 zip 报告 + 拖入即分析 | 🚧 有 9 类 + 复制/保存 txt，无 zip 导出/拖入 |
+| H4 | 自动更新 / 公告 / 遥测 | ⏭ 开源版空桩 |
+| H5 | 窗口尺寸位置记忆 / 单实例置顶 / DPI / 系统时间感知 | ❌ `WindowWidth/Height` 死键，硬编码 1040×660 |
+| H6 | 加权模糊搜索（帮助/Mod） | 🚧 见 C7 |
+| H7 | 全局拖拽（XAML/Mod/整合包/authlib 文本/file:///日志） | 🚧 只接 `.zip` 整合包 |
+| H8 | 愚人节彩蛋 / 按次数运营弹窗 | ⏭ 运营内容不做 |
+
+### I. 跨平台（原任务硬指标）
+
+| # | 平台 | 状态 |
+|---|---|---|
+| I1 | Windows | ✅ 交叉编译 API 验证 + CI 矩阵，无真机 |
+| I2 | Linux | ✅ 真机 |
+| I3 | macOS | 🚧 代码路径在，缺真机/打包/签名/Retina |
+| I4 | Android | 📋 计划（eframe + android-activity，JRE 分发是最大障碍） |
+| I5 | iOS | 📋 计划（App Store 政策） |
+
+## 2. 本轮（Round 1）已补
+
+- **A2 Java 自动下载**：新增 `bcl-core/src/jre.rs`（Mojang `all.json` 官方+BMCLAPI、
+  按平台选 component、manifest 展开 directory/link/file、symlink + 可执行位、
+  路径越界拒绝、跳过 PCL #3827 三个重复大文件、复用 `Downloader` 下载、装完 `probe` 验证）。
+  真实网络验证：列出 7 个组件（Java 8/16/17/21/25），`install` 真下载 136 个文件成功，
+  `Java 21.0.7 (Microsoft) @ .../runtime/java-runtime-delta/bin/java`。
+  UI「无法启动」弹窗加「自动下载 Java」按钮，`Msg::JavaInstalled` 触发重新扫描。
+- **A12/A13/A23 启动链路**：智能 GC 5 策略（含 Java 版本自动降级与清除旧参数）、
+  全局+版本两级启动前命令、实例级 RAM/Java/JVM/游戏参数/GC 全部生效。
+- **B2 全局限速**：共享虚拟时钟令牌桶（不是每流一份），PCL 式 0~42 非线性档位，
+  真实测试 4 并发流 @200KB/s 耗时 2.0s。
+- **B3 跨目录复用 / B5 双源**：`LaunchFolders` + `game_root` 接通；版本清单源独立于文件源。
+- **C1 版本筛选**：正式/快照/预发布/远古/愚人节 4 档（真实清单 923 条验证）。
+
+## 3. 实施顺序（后续轮次）
+
+1. **A 组启动链路**（价值最高、PCL 最核心）：A12 智能 GC → A5 自动内存 → A9/A8/A7 窗口/可见性/优先级
+   → A13 两级启动命令 → A16 替换标记 → A23 实例级设置生效 → A3 版本区间 → A21 版本隔离。
+2. **B/C 组下载**：B2 限速 → B3 跨目录复用 → B5 双源 → C3 五类资源 → C5 CurseForge → C7 加权模糊。
+3. **D/E 组**：D4 批量 Mod → D6 整合包导出配置 → E3 令牌刷新 → E4/E5 第三方登录 → E6 离线皮肤。
+4. **G/H 组**：G3 背景图 → G4 音乐（可选 feature）→ G7 功能隐藏 → H1 帮助系统 → H3 崩溃报告 zip。
+5. **F/I 组**：F2 SRV → F3 EasyTier → macOS/Android/iOS 计划落地。
+6. 每轮结束同步 README / ROADMAP / ARCHITECTURE / other.rs 的过期勾选与数字。
+
+## 4. 文档一致性债务（每轮修）
+
+- `README.md`：测试数 97 → 实测 107（core 96 + ui 11）；设置数、jre 能力未记。
+- `docs/ROADMAP.md`：「68 个设置项」→ 实际 70 `def!` + 2 动态键；缺 jre、限速进行中标记。
+- `docs/ARCHITECTURE.md`：缺设计系统 `jre.rs` 对照。
+- `crates/bcl-ui/src/pages/other.rs`：路线图里「Fabric/Forge/NeoForge 安装器」「整合包导入」仍 `false`。
+- `crates/bcl-core/src/lib.rs` 文档链接 `[launch::watcher]` 悬空。

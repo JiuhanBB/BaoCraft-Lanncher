@@ -19,9 +19,68 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
+
+/// 全局共享限速器（虚拟时钟算法）。
+///
+/// 对应 PCL 的 `NetTaskSpeedLimitLeft`：64 个并发流**共享一个总额度**，
+/// 而不是每流各限一份。做法是维护一条"虚拟发送时间线"：
+/// 每来 n 字节就把时间线往后推 `n / rate` 秒，然后让该流睡到那个时刻。
+/// 用 `Instant` 而非系统时钟，避免时间回拨；Mutex 只在计算时短暂持有，
+/// 不跨 await，所以不会阻塞其它流。
+#[derive(Clone)]
+pub struct RateLimiter {
+    inner: Option<Arc<LimiterInner>>,
+}
+
+struct LimiterInner {
+    /// 每秒允许的字节数。
+    bytes_per_sec: u64,
+    /// 虚拟时间线（自 `start` 起的纳秒数）。
+    cursor_ns: Mutex<u64>,
+    start: std::time::Instant,
+}
+
+impl RateLimiter {
+    pub fn new(speed_limit_kb: u64) -> Self {
+        if speed_limit_kb == 0 {
+            return RateLimiter { inner: None };
+        }
+        RateLimiter {
+            inner: Some(Arc::new(LimiterInner {
+                bytes_per_sec: (speed_limit_kb.saturating_mul(1024)).max(1),
+                cursor_ns: Mutex::new(0),
+                start: std::time::Instant::now(),
+            })),
+        }
+    }
+
+    /// 声明收到了 `bytes` 字节，必要时异步等待以守住总额度。
+    async fn wait(&self, bytes: usize) {
+        let Some(inner) = &self.inner else {
+            return;
+        };
+        let bytes = bytes as u64;
+        // 单个流一次最多让时间线推进 250ms，避免大 chunk 把其它流饿死
+        let delay_ns = bytes.saturating_mul(1_000_000_000) / inner.bytes_per_sec;
+        let cap_ns = 250_000_000u64;
+        let target_ns = {
+            let mut cursor = inner.cursor_ns.lock().unwrap();
+            let elapsed = inner.start.elapsed().as_nanos() as u64;
+            let now = (*cursor).max(elapsed);
+            // 限速很慢时允许一次睡长一点，但不要无限累积
+            *cursor = now.saturating_add(delay_ns.min(cap_ns * 4));
+            now.saturating_add(delay_ns)
+        };
+        let elapsed = inner.start.elapsed().as_nanos() as u64;
+        if target_ns > elapsed {
+            let sleep = (target_ns - elapsed).min(cap_ns * 4);
+            tokio::time::sleep(std::time::Duration::from_nanos(sleep)).await;
+        }
+    }
+}
 
 /// 一个待下载文件。
 #[derive(Debug, Clone)]
@@ -78,6 +137,11 @@ pub struct DownloadOptions {
     pub game_root: PathBuf,
     /// 是否容忍单个文件失败（整合包里常有已失效的链接）。
     pub tolerate_failures: bool,
+    /// 全局限速（KB/s，0 = 不限）。对应 PCL 的 `ToolDownloadSpeed`。
+    ///
+    /// 这是**所有并发流共享**的总额度：用一个进程级令牌桶分配，
+    /// 不是每流各限一份，否则 64 线程就等于没限速。
+    pub speed_limit_kb: u64,
 }
 
 impl Default for DownloadOptions {
@@ -92,6 +156,7 @@ impl Default for DownloadOptions {
             reuse_roots: Vec::new(),
             game_root: PathBuf::new(),
             tolerate_failures: false,
+            speed_limit_kb: 0,
         }
     }
 }
@@ -105,9 +170,23 @@ impl DownloadOptions {
             retry: settings.get_i64("DownloadRetry").clamp(1, 10) as usize,
             reuse_existing: settings.get_bool("DownloadReuseFiles"),
             verify: settings.get_bool("DownloadCheckFile"),
-            reuse_roots: Vec::new(),
-            game_root: PathBuf::new(),
+            // PCL 的 LaunchFolders：把其它 .minecraft 目录作为复用根，
+            // 按相对路径 + SHA1 命中就直接复制，省掉重复下载。
+            reuse_roots: settings
+                .get("LaunchFolders")
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_dir())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            game_root: crate::paths::PATHS.game.clone(),
             tolerate_failures: false,
+            // PCL 的 ToolDownloadSpeed：0 为不限，单位 KB/s
+            speed_limit_kb: settings.get_i64("DownloadSpeedLimit").max(0) as u64,
         }
     }
 }
@@ -210,11 +289,17 @@ enum Outcome {
 pub struct Downloader {
     pub client: HttpClient,
     pub options: DownloadOptions,
+    limiter: RateLimiter,
 }
 
 impl Downloader {
     pub fn new(client: HttpClient, options: DownloadOptions) -> Self {
-        Downloader { client, options }
+        let limiter = RateLimiter::new(options.speed_limit_kb);
+        Downloader {
+            client,
+            options,
+            limiter,
+        }
     }
 
     /// 批量下载。`task` 用于上报进度与状态文本。
@@ -350,6 +435,7 @@ impl Downloader {
     fn clone_for_chunk(&self) -> ChunkFetcher {
         ChunkFetcher {
             client: self.client.clone(),
+            limiter: self.limiter.clone(),
         }
     }
 }
@@ -457,6 +543,7 @@ async fn download_one(
 
 struct ChunkFetcher {
     client: HttpClient,
+    limiter: RateLimiter,
 }
 
 impl ChunkFetcher {
@@ -549,6 +636,8 @@ impl ChunkFetcher {
             cancel.check()?;
             match stream.next().await {
                 Some(Ok(chunk)) => {
+                    self.limiter.wait(chunk.len()).await;
+                    cancel.check()?;
                     file.write_all(&chunk).await?;
                     counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                     crate::stats::DOWNLOAD.add_bytes(chunk.len() as u64);
@@ -631,10 +720,13 @@ impl ChunkFetcher {
             let cancel = cancel.clone();
             let counter = counter.clone();
             let urls = file.urls.clone();
+            let limiter = self.limiter.clone();
             join_set.spawn(async move {
-                fetch_range(&client, retry, &urls, &part, start, end, &cancel, &counter)
-                    .await
-                    .map(|_| index)
+                fetch_range(
+                    &client, retry, &urls, &part, start, end, &cancel, &counter, &limiter,
+                )
+                .await
+                .map(|_| index)
             });
         }
 
@@ -682,12 +774,13 @@ async fn fetch_range(
     end: u64,
     cancel: &CancelToken,
     counter: &Arc<AtomicU64>,
+    limiter: &RateLimiter,
 ) -> Result<()> {
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 0..retry {
         for url in urls {
             cancel.check()?;
-            match fetch_range_once(client, url, part, start, end, cancel, counter).await {
+            match fetch_range_once(client, url, part, start, end, cancel, counter, limiter).await {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     if crate::error::is_canceled(&e) {
@@ -702,6 +795,7 @@ async fn fetch_range(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("分片下载失败")))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_range_once(
     client: &HttpClient,
     url: &str,
@@ -710,6 +804,7 @@ async fn fetch_range_once(
     end: u64,
     cancel: &CancelToken,
     counter: &Arc<AtomicU64>,
+    limiter: &RateLimiter,
 ) -> Result<()> {
     let resp = client
         .inner()
@@ -736,6 +831,8 @@ async fn fetch_range_once(
     while let Some(chunk) = stream.next().await {
         cancel.check()?;
         let chunk = chunk.context("读取分片数据失败")?;
+        limiter.wait(chunk.len()).await;
+        cancel.check()?;
         write_at(&file, &chunk, offset)?;
         offset += chunk.len() as u64;
         counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
@@ -760,6 +857,38 @@ mod tests {
         let o = DownloadOptions::default();
         assert!(o.concurrency >= 1);
         assert!(o.threads_per_file >= 1);
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_throttles_total_bytes() {
+        // 200 KB/s 下，用 4 个并发流各读 100 KB，总额度约 2 秒（允许调度抖动）
+        let limiter = RateLimiter::new(200);
+        let started = std::time::Instant::now();
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..4 {
+            let l = limiter.clone();
+            set.spawn(async move {
+                for _ in 0..10 {
+                    l.wait(10 * 1024).await;
+                }
+            });
+        }
+        while set.join_next().await.is_some() {}
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(1200),
+            "限速没有生效，耗时过短：{elapsed:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(12),
+            "限速过度饥饿：{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn zero_limit_disables_throttling() {
+        assert!(RateLimiter::new(0).inner.is_none());
+        assert!(RateLimiter::new(100).inner.is_some());
     }
 
     #[test]

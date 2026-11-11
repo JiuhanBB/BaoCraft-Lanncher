@@ -4,7 +4,7 @@
 //! * **游戏版本**：从官方/镜像拉版本清单，装原版；
 //! * **模组加载器**：给已安装的原版版本装 Fabric / Quilt / Forge / NeoForge。
 
-use crate::app::{App, DownloadTab};
+use crate::app::{App, DownloadTab, VersionFilter};
 use crate::theme::{self, Palette};
 use crate::widgets;
 use bcl_core::instance::LoaderKind;
@@ -88,13 +88,43 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     }
 }
 
+fn version_badge(vtype: &str) -> &'static str {
+    match vtype {
+        "release" => "正式版",
+        "snapshot" => "快照",
+        "pre-release" | "release_candidate" => "预发布",
+        "old_alpha" | "old_beta" => "远古版",
+        _ => "其它",
+    }
+}
+
 fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
-    ui.horizontal(|ui| {
-        widgets::text_input(ui, p, &mut app.search, "搜索版本号…", 220.0);
+    ui.horizontal_wrapped(|ui| {
+        widgets::text_input(ui, p, &mut app.search, "搜索版本号…", 200.0);
         ui.add_space(8.0);
-        let mut snapshots = app.show_snapshots;
-        if widgets::toggle(ui, p, &mut snapshots, "显示快照").changed() {
-            app.show_snapshots = snapshots;
+        for filter in [
+            VersionFilter::Release,
+            VersionFilter::Snapshot,
+            VersionFilter::Old,
+            VersionFilter::All,
+        ] {
+            let selected = app.version_filter == filter;
+            let btn =
+                egui::Button::new(RichText::new(filter.label()).size(12.0).color(if selected {
+                    p.primary
+                } else {
+                    p.text_dim
+                }))
+                .fill(if selected {
+                    p.primary_bg
+                } else {
+                    egui::Color32::TRANSPARENT
+                })
+                .corner_radius(crate::theme::RADIUS_BUTTON)
+                .min_size(Vec2::new(0.0, 26.0));
+            if ui.add(btn).clicked() {
+                app.version_filter = filter;
+            }
         }
     });
     ui.add_space(10.0);
@@ -128,12 +158,12 @@ fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     let manifest = app.manifest.as_ref().unwrap();
     let query = app.search.to_lowercase();
-    let show_snapshots = app.show_snapshots;
+    let filter = app.version_filter;
 
     let versions: Vec<(String, String, String)> = manifest
         .versions
         .iter()
-        .filter(|v| show_snapshots || v.version_type == "release")
+        .filter(|v| filter.matches(&v.id, &v.version_type))
         .filter(|v| query.is_empty() || v.id.to_lowercase().contains(&query))
         .take(400)
         .map(|v| {
@@ -169,13 +199,11 @@ fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                             widgets::chip(
                                 ui,
                                 p,
-                                if vtype == "release" {
-                                    "正式版"
-                                } else {
-                                    "快照"
-                                },
+                                version_badge(vtype),
                                 if vtype == "release" {
                                     p.success
+                                } else if vtype.starts_with("old_") {
+                                    p.text_dim
                                 } else {
                                     p.warning
                                 },
@@ -504,4 +532,16 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_badges_cover_all_types() {
+        assert_eq!(version_badge("release"), "正式版");
+        assert_eq!(version_badge("snapshot"), "快照");
+        assert_eq!(version_badge("old_beta"), "远古版");
+    }
 }

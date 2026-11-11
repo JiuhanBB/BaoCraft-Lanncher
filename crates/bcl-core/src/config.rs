@@ -148,6 +148,13 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
             "启用 GC 参数"
         ),
         def!(
+            "LaunchAdvanceGC",
+            json!(4),
+            Normal,
+            false,
+            "GC 策略（0 ZGC / 1 分代 ZGC / 2 G1 / 3 不指定 / 4 调优 G1）"
+        ),
+        def!(
             "LaunchArgumentRunCommand",
             json!(""),
             Normal,
@@ -311,6 +318,28 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
             "关闭到托盘"
         ),
         def!("SystemProxy", json!(""), Normal, false, "代理地址"),
+        // ---- 多游戏目录（PCL 的 LaunchFolders / LaunchFolderSelect）----
+        def!(
+            "LaunchFolders",
+            json!([]),
+            User,
+            false,
+            "额外的 .minecraft 目录列表"
+        ),
+        def!(
+            "LaunchFolderSelect",
+            json!(""),
+            User,
+            false,
+            "当前选中的 .minecraft 目录"
+        ),
+        def!(
+            "ToolDownloadVersion",
+            json!(1),
+            Normal,
+            false,
+            "版本列表源（0 镜像优先 / 1 官方优先 / 2 仅官方）"
+        ),
     ]
 });
 
