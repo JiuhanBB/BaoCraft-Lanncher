@@ -23,6 +23,7 @@ use bcl_core::mods::ModInfo;
 use bcl_core::paths::PATHS;
 use bcl_core::server::{ServerEntry, ServerStatus};
 use egui::{Align, Color32, Layout, Pos2, Rect, RichText, Sense, Vec2};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -331,6 +332,10 @@ pub struct App {
     /// 可更新的 Mod
     pub mod_updates: Vec<modrinth::ModUpdate>,
     pub mod_updating: bool,
+    /// 本地 Mod 模糊搜索关键词
+    pub mod_local_search: String,
+    /// 批量选中的 Mod 路径
+    pub mod_selected: std::collections::HashSet<PathBuf>,
 
     // 设置页
     pub setup_tab: SetupTab,
@@ -454,6 +459,8 @@ impl App {
             mod_searching: false,
             mod_updates: Vec::new(),
             mod_updating: false,
+            mod_local_search: String::new(),
+            mod_selected: Default::default(),
             setup_tab: SetupTab::Launch,
             modpack_open: false,
             modpack_path: String::new(),
@@ -1543,17 +1550,94 @@ impl App {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+        // PCL 支持一次拖多个文件：先分流，再分别处理
+        let mut modpack: Option<std::path::PathBuf> = None;
+        let mut mod_files: Vec<std::path::PathBuf> = Vec::new();
+        let mut logs: Vec<std::path::PathBuf> = Vec::new();
+        let mut other: Vec<std::path::PathBuf> = Vec::new();
         for path in dropped {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
             let ext = path
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if ext == "zip" {
-                self.import_modpack(path);
+            let base = name.trim_end_matches(".disabled").trim_end_matches(".old");
+            if matches!(ext.as_str(), "zip" | "mrpack" | "rar") {
+                modpack = Some(path);
+            } else if matches!(
+                std::path::Path::new(base)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .as_str(),
+                "jar" | "litemod"
+            ) {
+                mod_files.push(path);
+            } else if ext == "txt" || ext == "log" || name.contains("crash") {
+                logs.push(path);
             } else {
-                self.hint_error(format!("不支持的文件类型：{}", path.display()));
+                other.push(path);
             }
+        }
+
+        if let Some(path) = modpack {
+            self.import_modpack(path);
+        }
+        if !mod_files.is_empty() {
+            self.install_mod_files(mod_files);
+        }
+        if !logs.is_empty() {
+            self.analyze_dropped_log(logs);
+        }
+        for path in other {
+            self.hint_error(format!("不支持的文件类型：{}", path.display()));
+        }
+    }
+
+    /// 拖入 .jar / .zip / .litemod 安装为 Mod（PCL 拖拽安装）。
+    fn install_mod_files(&mut self, files: Vec<PathBuf>) {
+        let Some(inst) = self.current_instance().cloned() else {
+            self.hint_error("请先选择一个版本");
+            return;
+        };
+        if !inst.modable() {
+            self.hint_error("该版本不支持模组，请换一个 Fabric / Forge 版本");
+            return;
+        }
+        match bcl_core::mods::install_from_files(&files, &inst.mods_dir()) {
+            Ok(installed) => {
+                self.hint_success(format!("已安装 {} 个模组", installed.len()));
+                self.refresh_mods();
+            }
+            Err(e) => self.hint_error(format!("安装模组失败：{e}")),
+        }
+    }
+
+    /// 拖入日志文件 / 崩溃报告直接分析（PCL 的错误报告拖入即分析）。
+    fn analyze_dropped_log(&mut self, files: Vec<PathBuf>) {
+        let mut text = String::new();
+        for path in files {
+            match std::fs::read_to_string(&path) {
+                Ok(t) => {
+                    text.push_str(&t);
+                    text.push('\n');
+                }
+                Err(e) => self.log(format!("读取 {} 失败：{e}", path.display())),
+            }
+        }
+        if bcl_core::crash::looks_like_crash(&text) {
+            let report = bcl_core::crash::analyze(&text);
+            self.crash_report = Some(report);
+            self.show_crash = true;
+            self.hint("已分析拖入的日志");
+        } else {
+            self.hint("拖入的日志里没有发现崩溃特征");
         }
     }
 

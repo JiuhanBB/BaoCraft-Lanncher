@@ -37,10 +37,94 @@ pub struct ModInfo {
 }
 
 impl ModInfo {
-    /// 用于模糊搜索的文本。
+    /// 用于模糊搜索的文本（PCL 会同时匹配名称/文件名/版本/描述/标签，这里
+    /// 拼成一行交给 `util::similarity` 做加权匹配）。
     pub fn search_text(&self) -> String {
-        format!("{} {} {}", self.name, self.mod_id, self.version)
+        format!(
+            "{} {} {} {} {}",
+            self.name, self.mod_id, self.version, self.file_name, self.description
+        )
     }
+
+    /// PCL 式加权模糊搜索：对多个字段分别打分取最高，
+    /// 完全匹配优先，文件名与名称权重高于描述。
+    pub fn match_score(&self, query: &str) -> f64 {
+        if query.trim().is_empty() {
+            return 1.0;
+        }
+        let q = query.trim();
+        let weights: &[(&str, f64)] = &[
+            (&self.name, 1.0),
+            (&self.file_name, 0.95),
+            (&self.mod_id, 0.9),
+            (&self.version, 0.7),
+            (&self.description, 0.5),
+        ];
+        weights
+            .iter()
+            .map(|(text, w)| crate::util::similarity(text, q) * w)
+            .fold(0.0_f64, f64::max)
+    }
+}
+
+/// 本地 Mod 列表的加权模糊筛选（PCL 阈值 0.35、上限 6 的等价实现）。
+pub fn fuzzy_filter<'a>(mods: &'a [ModInfo], query: &str, min: f64) -> Vec<&'a ModInfo> {
+    if query.trim().is_empty() {
+        return mods.iter().collect();
+    }
+    let mut scored: Vec<(f64, &ModInfo)> = mods
+        .iter()
+        .map(|m| (m.match_score(query), m))
+        .filter(|(s, _)| *s >= min)
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.into_iter().map(|(_, m)| m).collect()
+}
+
+/// 批量启用 / 禁用 / 删除（PCL Mod 管理页的多选批量操作）。
+pub fn batch_set_enabled(mods: &[&ModInfo], enabled: bool) -> Vec<Result<PathBuf>> {
+    mods.iter().map(|m| set_enabled(m, enabled)).collect()
+}
+
+pub fn batch_delete(mods: &[&ModInfo]) -> Vec<Result<()>> {
+    mods.iter().map(|m| delete(m)).collect()
+}
+
+/// 从文件安装 Mod（PCL 的拖拽安装）：支持 .jar/.zip/.litemod，
+/// 自动去掉 `.disabled`/`.old` 后缀，复制到实例 mods 目录。
+pub fn install_from_files(files: &[PathBuf], mods_dir: &Path) -> Result<Vec<PathBuf>> {
+    use std::io::Write;
+    crate::util::create_dir_all(mods_dir)?;
+    let mut installed = Vec::new();
+    for src in files {
+        let Some(name) = src.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        // `b.jar.disabled` 的扩展名是 "disabled"，要先剥掉再判断
+        let base = name.trim_end_matches(".disabled").trim_end_matches(".old");
+        let ext = Path::new(base)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !matches!(ext.as_str(), "jar" | "zip" | "litemod") {
+            continue;
+        }
+        let clean = name.trim_end_matches(".disabled").trim_end_matches(".old");
+        let dest = mods_dir.join(clean);
+        if src.canonicalize().ok() == dest.canonicalize().ok() {
+            continue; // 已经在目录里
+        }
+        let mut out = std::fs::File::create(&dest)
+            .with_context(|| format!("创建文件失败：{}", dest.display()))?;
+        let mut input =
+            std::fs::File::open(src).with_context(|| format!("读取文件失败：{}", src.display()))?;
+        std::io::copy(&mut input, &mut out)
+            .with_context(|| format!("复制文件失败：{}", src.display()))?;
+        out.flush().ok();
+        installed.push(dest);
+    }
+    Ok(installed)
 }
 
 /// 扫描模组目录。
@@ -256,6 +340,50 @@ pub fn delete(mod_info: &ModInfo) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weighted_search_prefers_name_over_description() {
+        let mk = |name: &str, desc: &str| ModInfo {
+            path: PathBuf::from("/tmp/x.jar"),
+            file_name: "x.jar".into(),
+            enabled: true,
+            name: name.into(),
+            mod_id: "x".into(),
+            version: "1.0".into(),
+            description: desc.into(),
+            authors: vec![],
+            source: "fabric".into(),
+            size: 1,
+        };
+        let by_name = mk("Sodium", "rendering");
+        let by_desc = mk("Other", "sodium renderer");
+        assert!(by_name.match_score("sodium") > by_desc.match_score("sodium"));
+        let list = vec![by_desc, by_name.clone()];
+        let hits = fuzzy_filter(&list, "sodium", 0.35);
+        assert_eq!(hits[0].name, "Sodium");
+    }
+
+    #[test]
+    fn install_from_files_filters_non_mods() {
+        let dir = std::env::temp_dir().join(format!("bcl-modinstall-{}", std::process::id()));
+        let src = dir.join("src");
+        let dst = dir.join("mods");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.jar"), b"jar").unwrap();
+        std::fs::write(src.join("b.jar.disabled"), b"jar").unwrap();
+        std::fs::write(src.join("readme.txt"), b"x").unwrap();
+        let files: Vec<PathBuf> = std::fs::read_dir(&src)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let installed = install_from_files(&files, &dst).unwrap();
+        assert_eq!(installed.len(), 2);
+        assert!(dst.join("a.jar").is_file());
+        assert!(dst.join("b.jar").is_file());
+        assert!(!dst.join("readme.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn classifies_jar_and_disabled() {
