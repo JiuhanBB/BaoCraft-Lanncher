@@ -19,9 +19,23 @@ fn main() -> eframe::Result {
     log::info!("游戏目录：{}", PATHS.game.display());
     log::info!("配置目录：{}", PATHS.appdata.display());
 
+    // H5：窗口尺寸记忆（PCL `WindowWidth` / `WindowHeight`）
+    let settings = bcl_core::config::Settings::load(&PATHS.appdata).ok();
+    let (w, h, maximized) = settings
+        .as_ref()
+        .map(|s| {
+            (
+                s.get_i64("WindowWidth").clamp(860, 3840) as f32,
+                s.get_i64("WindowHeight").clamp(540, 2160) as f32,
+                s.get_bool("UiWindowMaximized"),
+            )
+        })
+        .unwrap_or((1040.0, 660.0, false));
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1040.0, 660.0])
+            .with_inner_size([w, h])
+            .with_maximized(maximized)
             .with_min_inner_size([860.0, 540.0])
             .with_decorations(false)
             .with_transparent(false)

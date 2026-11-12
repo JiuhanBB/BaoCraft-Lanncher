@@ -49,6 +49,8 @@ pub struct Sources {
     /// 版本清单专用的源偏好（PCL 的 `ToolDownloadVersion` 与
     /// `ToolDownloadSource` 分开，因为镜像常缺刚发布的版本）。
     pub manifest_preference: SourcePreference,
+    /// 是否严格验证 TLS 证书（PCL `ToolDownloadCert`）。
+    pub verify_tls: bool,
 }
 
 impl Default for Sources {
@@ -57,6 +59,7 @@ impl Default for Sources {
             preference: SourcePreference::Auto,
             mirror: MIRROR_BMCLAPI.to_string(),
             manifest_preference: SourcePreference::Auto,
+            verify_tls: false,
         }
     }
 }
@@ -78,6 +81,7 @@ impl Sources {
             preference,
             mirror,
             manifest_preference,
+            verify_tls: settings.get_bool("ToolDownloadCert"),
         }
     }
 
@@ -223,7 +227,8 @@ impl HttpClient {
             .timeout(Duration::from_secs(timeout_secs.max(5)))
             .connect_timeout(Duration::from_secs(10))
             .pool_max_idle_per_host(64)
-            .tcp_nodelay(true);
+            .tcp_nodelay(true)
+            .danger_accept_invalid_certs(!sources.verify_tls);
 
         if let Some(proxy) = proxy.filter(|p| !p.trim().is_empty()) {
             builder =
@@ -395,6 +400,7 @@ mod tests {
             preference: SourcePreference::Auto,
             mirror: MIRROR_BMCLAPI.into(),
             manifest_preference: SourcePreference::Auto,
+            verify_tls: false,
         };
         let urls = s.version_json("1.20.1", Some("https://official/x.json"));
         assert_eq!(urls[0], "https://official/x.json");
@@ -407,6 +413,7 @@ mod tests {
             preference: SourcePreference::Official,
             mirror: MIRROR_BMCLAPI.into(),
             manifest_preference: SourcePreference::Auto,
+            verify_tls: false,
         };
         let urls = s.version_json("1.20.1", Some("https://official/x.json"));
         assert_eq!(urls.len(), 1);
@@ -418,6 +425,7 @@ mod tests {
             preference: SourcePreference::Mirror,
             mirror: MIRROR_BMCLAPI.into(),
             manifest_preference: SourcePreference::Auto,
+            verify_tls: false,
         };
         let urls = s.client_jar("1.20.1", "https://official/client.jar");
         assert_eq!(urls.len(), 1);

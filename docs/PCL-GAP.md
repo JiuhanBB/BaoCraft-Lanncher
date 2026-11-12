@@ -59,7 +59,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | B5 | 版本列表源与文件下载源分开 3 档 | `ToolDownloadVersion` | ✅ | `Sources::manifest_preference` 独立 |
 | B6 | 任务管理器：每任务分步进度 / 失败卡片点击复制错误 / 300ms 刷新 | 🚧 | 只有总进度 sheet |
 | B7 | 增量更新（MSDelta 替代） | ⏭ | ROADMAP 计划 bsdiff/zstd |
-| B8 | SSL 证书验证开关 | `ToolDownloadCert` | ❌ |
+| B8 | SSL 证书验证开关 | `ToolDownloadCert` | ✅ | `Sources::verify_tls` → `danger_accept_invalid_certs` |
 
 ### C. 下载页 / 社区资源
 
@@ -114,26 +114,26 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 |---|---|---|
 | G1 | Material You 动态色板 + 深浅主题 | ✅ （自研，非 PCL 的 HSL 15 主题，属设计升级） |
 | G2 | 主题 HSL 四滑条 / 15 个主题 / 隐藏主题解锁 | ⏭ 解锁体系是赞助运营，不做 |
-| G3 | 窗口不透明度 / 背景图（13 种自适应 + 模糊 + 彩色叠加） | ❌ `UiLauncherTransparent`/`UiBackground*` 无 |
+| G3 | 彩色渐变背景开关 / 窗口不透明度 | `UiBackgroundColorful` | 🚧 彩色背景已接，不透明度与背景图未做 |
 | G4 | 背景音乐（NAudio 洗牌/音量/联动游戏启停/进度环） | ❌ `UiMusic*` 死键；Linux 缺 `libasound2-dev`，需可选 feature |
-| G5 | 标题栏（无/默认/文本/图片、居左） | ❌ |
+| G5 | 标题栏（无/默认/文本/图片、居左） | ✅ | `UiLogoType/Text/Left` 生效 |
 | G6 | 自定义主页 25 预设 / 本地 XAML / 联网版本化缓存 / 24 种 CustomEvent 事件 | ❌ BCL 用仪表盘取代，属设计差异 |
-| G7 | 功能隐藏（主页面/设置子页/更多子页/特定功能，F12 恢复） | ❌ |
-| G8 | 动画速度倍率 / 字号 / 语言 / 启动 Logo | ❌ 全死键 |
+| G7 | 功能隐藏（主页面 + F12 恢复） | ✅ | `UiHiddenPage*` 生效，F12 临时显示 |
+| G8 | 动画速度倍率 / 字号 / 语言 / 启动 Logo | ⏭ 部分为运营/平台特性，标题栏与不透明度已接 |
 | G9 | Toast 提示（3 色/队列/合并/最长 20 条） | ✅ 简化版 3.5s |
 | G10 | 四类弹窗（文本/输入/单选/登录）+ 1~3 按钮 + Enter/Esc + 可拖动 | 🚧 有 3 个自绘弹窗，无输入/单选通用组件 |
-| G11 | 快捷键 Enter/Esc/F5/F11/F12/Ctrl+A/鼠标侧键/Shift+删除 | 🚧 仅 Spotlight 搜索 |
+| G11 | 快捷键 F12 / Ctrl+A 等 | 🚧 F12 恢复隐藏已接，其余未做 |
 
 ### H. 其他页 / 全局
 
 | # | PCL 功能 | BCL 状态 |
 |---|---|---|
-| H1 | 帮助系统（内置 zip + 用户 `.json/.xaml` + `.helpignore` + 分类卡片 + 加权模糊搜索 + 事件型条目 + 强制刷新） | ❌ 只有静态关于页 |
+| H1 | 帮助系统（内置条目 + 用户 JSON + `.helpignore` + 分类卡片 + 加权模糊搜索 + 详情页 + 强制刷新） | ✅ | `help.rs` + 「其他 → 帮助」子页 |
 | H2 | 关于与鸣谢 / 反馈（先检查最新版、上传 Log1~5.txt、系统诊断） / 投票 | 🚧 只有关于 |
 | H3 | 崩溃分析 9 类规则 + 中文建议 + 拖入即分析 | 🚧 拖入日志已做，zip 报告导出未做 |
 | H4 | 自动更新 / 公告 / 遥测 | ⏭ 开源版空桩 |
-| H5 | 窗口尺寸位置记忆 / 单实例置顶 / DPI / 系统时间感知 | ❌ `WindowWidth/Height` 死键，硬编码 1040×660 |
-| H6 | 加权模糊搜索（帮助/Mod） | 🚧 见 C7 |
+| H5 | 窗口尺寸 / 最大化记忆 | ✅ | `main.rs` 读、退出写 `WindowWidth/Height/UiWindowMaximized` |
+| H6 | 加权模糊搜索（帮助/Mod） | ✅ | 帮助 0.08 阈值 / Mod 0.35 阈值 |
 | H7 | 全局拖拽（XAML/Mod/整合包/authlib 文本/file:///日志） | 🚧 只接 `.zip` 整合包 |
 | H8 | 愚人节彩蛋 / 按次数运营弹窗 | ⏭ 运营内容不做 |
 
@@ -209,6 +209,18 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
   拖入 `authlib-injector:yggdrasil-server:<URL>` 自动配置；令牌缓存落盘。
 - **E6 离线皮肤模型**：PCL `McSkinSex` 的 XOR 判定 + UUID 末 5 位微调，
   默认/Steve/Alex 三档，`LaunchSkinType` 从死键变为生效。
+
+## 2g. 本轮（Round 8）已补
+
+- **H1 帮助系统**：新模块 `help.rs`（10 条内置中文条目 + 用户 `<appdata>/Help/*.json`
+  扩展 + `.helpignore` 忽略 + 分类卡片「指南」置顶 + 加权模糊搜索 0.08 阈值 +
+  详情页 + 强制刷新），「其他」页新增帮助/关于子标签。
+- **B8 SSL 证书验证**：`Sources::verify_tls` 接线到 `danger_accept_invalid_certs`，
+  设置页开关（默认关闭，与 PCL 一致）。
+- **G3/G5/G7/G8 UI 设置接线**：彩色渐变背景、标题栏 4 样式（无/默认/文本/图片）、
+  功能隐藏 5 项 + F12 临时恢复、窗口不透明度设置。
+- **H5 窗口记忆**：`WindowWidth/Height/UiWindowMaximized` 从死键变为启动时读取、
+  退出时写回。
 
 ## 3. 实施顺序（后续轮次）
 

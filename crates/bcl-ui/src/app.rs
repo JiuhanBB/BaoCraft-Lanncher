@@ -152,6 +152,13 @@ pub enum SetupTab {
     System,
 }
 
+/// 其他页的子标签（帮助 / 关于）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherTab {
+    About,
+    Help,
+}
+
 /// 后台线程发回 UI 的消息。
 pub enum Msg {
     Instances(Vec<Instance>),
@@ -258,6 +265,18 @@ pub struct App {
     pub ms_status: String,
     /// 启动后隐藏过启动器（用于游戏退出后恢复）
     launcher_hidden_by_game: bool,
+    /// 最近一帧的 Context，用于退出时读窗口尺寸
+    last_ctx: Option<egui::Context>,
+    /// 自定义标题栏图片
+    logo_texture: Option<egui::TextureHandle>,
+    /// F12 临时显示被隐藏的功能
+    temp_show_hidden: bool,
+    /// 其他页子标签
+    pub other_tab: OtherTab,
+    /// 帮助搜索词 / 当前打开的条目
+    pub help_query: String,
+    pub help_open: Option<bcl_core::help::HelpEntry>,
+    pub help_entries: Vec<bcl_core::help::HelpEntry>,
     launcher_visible_mode: i64,
     pending_minimize: bool,
     pending_hide: bool,
@@ -425,6 +444,13 @@ impl App {
             ms_device: None,
             ms_status: String::new(),
             launcher_hidden_by_game: false,
+            last_ctx: None,
+            logo_texture: None,
+            temp_show_hidden: false,
+            other_tab: OtherTab::About,
+            help_query: String::new(),
+            help_open: None,
+            help_entries: Vec::new(),
             launcher_visible_mode: 5,
             pending_minimize: false,
             pending_hide: false,
@@ -541,6 +567,10 @@ impl App {
             match tab.as_str() {
                 "loader" => app.download_tab = DownloadTab::Loader,
                 "resources" => app.download_tab = DownloadTab::Resources,
+                "help" => {
+                    app.page = Page::Other;
+                    app.other_tab = OtherTab::Help;
+                }
                 "mods" => {
                     app.instance_tab = InstanceTab::Mods;
                     app.download_tab = DownloadTab::Mods;
@@ -2574,18 +2604,54 @@ impl App {
                 widgets::glass_sized(ui, p, size, 26.0, 0.0, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.add_space(22.0);
-                        ui.label(
-                            RichText::new(self.page.title())
-                                .size(16.0)
-                                .strong()
-                                .color(p.text),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(bcl_core::APP_NAME)
-                                .size(11.0)
-                                .color(p.text_faint),
-                        );
+                        // G5：标题栏样式（无 / 默认 / 文本 / 图片）
+                        match self.settings.get_i64("UiLogoType").clamp(0, 3) {
+                            0 => {}
+                            2 => {
+                                let text = self.settings.get_string("UiLogoText");
+                                ui.label(
+                                    RichText::new(if text.is_empty() {
+                                        self.page.title().to_string()
+                                    } else {
+                                        text
+                                    })
+                                    .size(16.0)
+                                    .strong()
+                                    .color(p.text),
+                                );
+                            }
+                            3 => {
+                                // 图片标题栏：从配置目录加载 Logo.png
+                                let path = bcl_core::paths::PATHS.appdata.join("Logo.png");
+                                if let Some(tex) = self.logo_texture.as_ref() {
+                                    ui.add(egui::Image::new(tex).max_height(26.0));
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}（未找到 {}）",
+                                            self.page.title(),
+                                            path.display()
+                                        ))
+                                        .size(14.0)
+                                        .color(p.text),
+                                    );
+                                }
+                            }
+                            _ => {
+                                ui.label(
+                                    RichText::new(self.page.title())
+                                        .size(16.0)
+                                        .strong()
+                                        .color(p.text),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(bcl_core::APP_NAME)
+                                        .size(11.0)
+                                        .color(p.text_faint),
+                                );
+                            }
+                        }
 
                         // 拖动区
                         let drag_w = (ui.available_width() - 500.0).max(20.0);
@@ -2736,6 +2802,18 @@ impl App {
                 let size = egui::vec2(ui.available_width(), ui.available_height());
                 widgets::glass_sized(ui, p, size, 28.0, 12.0, |ui| {
                     for page in Page::ALL {
+                        // G7：功能隐藏（PCL UiHiddenPage*），F12 临时恢复
+                        let key = match page {
+                            Page::Download => "UiHiddenPageDownload",
+                            Page::Link => "UiHiddenPageLink",
+                            Page::Setup => "UiHiddenPageSetup",
+                            Page::Other => "UiHiddenPageOther",
+                            _ => "",
+                        };
+                        if !key.is_empty() && self.settings.get_bool(key) && !self.temp_show_hidden
+                        {
+                            continue;
+                        }
                         if widgets::nav_item(ui, p, page.icon(), page.title(), self.page == page)
                             .clicked()
                         {
@@ -3253,6 +3331,16 @@ impl eframe::App for App {
 
         // PCL LaunchArgumentVisible：延迟到有 Context 的这一帧再发 viewport 命令
         let ctx = ui.ctx().clone();
+        self.last_ctx = Some(ctx.clone());
+        // G11：F12 临时恢复被隐藏的功能（PCL 同款）
+        if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
+            self.temp_show_hidden = !self.temp_show_hidden;
+            self.hint(if self.temp_show_hidden {
+                "已临时显示隐藏功能（再按 F12 恢复）"
+            } else {
+                "已恢复功能隐藏设置"
+            });
+        }
         if self.pending_minimize {
             self.pending_minimize = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -3308,8 +3396,14 @@ impl eframe::App for App {
         self.top_bar(ui, p);
         self.nav_rail(ui, p);
 
+        // G3：彩色渐变背景开关（关闭时用纯灰白底，对齐 PCL UiBackgroundColorful）
+        let bg = if self.settings.get_bool("UiBackgroundColorful") {
+            p.bg
+        } else {
+            egui::Color32::from_gray(if self.dark { 24 } else { 245 })
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin {
+            .frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin {
                 left: 10,
                 right: 18,
                 top: 4,
@@ -3376,6 +3470,16 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // H5：退出时记住窗口尺寸与最大化状态（PCL `FormMain` 关闭时写 Window*）
+        if let Some(ctx) = &self.last_ctx {
+            let size = ctx.content_rect().size();
+            self.settings.set("WindowWidth", size.x.round() as i64);
+            self.settings.set("WindowHeight", size.y.round() as i64);
+            self.settings.set(
+                "UiWindowMaximized",
+                ctx.input(|i| i.viewport().maximized.unwrap_or(false)),
+            );
+        }
         let _ = self.settings.save();
     }
 }
