@@ -142,6 +142,17 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
             false,
             "默认版本隔离（0 关闭 / 1 仅可装 Mod / 2 仅非正式版 / 3 两者 / 4 全部）"
         ),
+        def!("LaunchAdvanceDisableJLW", json!(false), Normal, false, "禁用 Java Launch Wrapper"),
+        def!("LaunchAdvanceDisableLUA", json!(false), Normal, false, "禁用 LWJGL Unsafe Agent"),
+        def!("LaunchAdvanceGraphicCard", json!(true), Normal, false, "自动设置高性能 GPU"),
+        def!(
+            "ToolDownloadTranslateV2",
+            json!(1),
+            Normal,
+            false,
+            "资源文件名格式（0 【译名】原名 / 1 [译名] 原名 / 2 译名-原名 / 3 原名-译名 / 4 仅原名）"
+        ),
+        def!("ToolModLocalNameStyle", json!(0), Normal, false, "Mod 显示样式（0 译名优先 / 1 文件名优先）"),
         def!(
             "LaunchArgumentInfo",
             json!(""),
@@ -280,6 +291,20 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("LoginThirdCache", json!({}), User, true, "第三方登录令牌缓存"),
         def!("VersionServerNide", json!(""), Instance, false, "统一通行证服务器 ID"),
         def!("VersionServerAuthServer", json!(""), Instance, false, "第三方认证服务器完整地址"),
+        def!(
+            "VersionArgumentJavaV2",
+            json!(0),
+            Instance,
+            false,
+            "Java 选择模式（0 自动 / 1 版本区间 / 2 版本文件夹内 Java / 3 指定路径）"
+        ),
+        def!(
+            "VersionServerLogin",
+            json!(0),
+            Instance,
+            false,
+            "该版本登录方式（0 正版或离线 / 1 仅正版 / 2 仅离线 / 3 统一通行证 / 4 第三方）"
+        ),
         // ---- 下载 ----
         def!("DownloadThread", json!(64), Normal, false, "最大下载线程"),
         def!(

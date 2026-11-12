@@ -1954,6 +1954,25 @@ impl App {
             }
         };
 
+        // A4：PCL 的 VersionArgumentJavaV2 四模式
+        // 2 = 使用版本文件夹里的 Java（先扫 inst.dir）
+        let java_mode = inst.load_settings().get_i64("VersionArgumentJavaV2", 0);
+        if java_mode == 2 {
+            for found in bcl_core::java::scan_root(&inst.dir, 3) {
+                if let Ok(j) =
+                    tokio::task::block_in_place(|| self.rt.block_on(bcl_core::java::probe(&found)))
+                {
+                    if j.major >= required {
+                        return Ok(j);
+                    }
+                }
+            }
+            return Err(format!(
+                "版本设置要求使用版本文件夹中的 Java，但 {} 里没有找到合适的 Java。",
+                inst.dir.display()
+            ));
+        }
+
         // 版本独立设置优先于全局设置（PCL 的 VersionArgumentJavaV2=3）
         let explicit = if instance_java_override.trim().is_empty() {
             self.settings.get_string("LaunchArgumentJava")
@@ -2097,6 +2116,49 @@ impl App {
         if inst.state != bcl_core::instance::InstanceState::Ready {
             self.hint_error(format!("{} 尚未就绪：{}", inst.id, inst.info));
             return;
+        }
+
+        // E8：按版本限制登录方式（PCL VersionServerLogin 五档）
+        let login_mode = inst.load_settings().get_i64("VersionServerLogin", 0);
+        let is_premium = self.auth.user_type == "msa" || self.auth.user_type == "mojang";
+        let is_offline = self.auth.user_type == "legacy";
+        let mismatch = match login_mode {
+            1 => !is_premium,                         // 仅正版
+            2 => !is_offline,                         // 仅离线
+            3 | 4 => self.auth.user_type != "mojang", // 统一通行证 / 第三方
+            _ => false,
+        };
+        if mismatch {
+            self.launch_error = Some(format!(
+                "{} 的登录方式被限制为「{}」，当前账号是「{}」。\n\
+                 请到启动页切换账号后再启动。",
+                inst.display_name(),
+                match login_mode {
+                    1 => "仅正版",
+                    2 => "仅离线",
+                    3 => "统一通行证",
+                    _ => "第三方认证",
+                },
+                if is_premium {
+                    "正版"
+                } else if is_offline {
+                    "离线"
+                } else {
+                    "其它"
+                }
+            ));
+            return;
+        }
+
+        // PCL McLaunchPrecheck：游戏路径不能含 ! 或 ;（老版 Forge 会炸）
+        for path in [&inst.dir, &bcl_core::paths::PATHS.game] {
+            let text = path.to_string_lossy();
+            if text.contains('!') || text.contains(';') {
+                self.launch_error = Some(format!(
+                    "游戏路径不可包含 ! 或 ;：{text}\n请把游戏目录移到不含这两个符号的位置。"
+                ));
+                return;
+            }
         }
 
         // 版本独立设置（内存 / Java / JVM / 游戏参数 / 启动命令 / GC）
@@ -2245,6 +2307,10 @@ impl App {
             },
             priority: self.settings.get_i64("LaunchArgumentPriority").clamp(0, 2) as i32,
             game_dir: Some(inst.game_dir(self.settings.get_i64("LaunchArgumentIndieV2"))),
+            disable_jlw: self.settings.get_bool("LaunchAdvanceDisableJLW")
+                || inst_settings.get_bool("VersionAdvanceDisableJLW", false),
+            disable_lua: self.settings.get_bool("LaunchAdvanceDisableLUA")
+                || inst_settings.get_bool("VersionAdvanceDisableLUA", false),
         };
 
         let auth = self.auth.clone();

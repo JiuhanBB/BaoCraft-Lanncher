@@ -442,6 +442,8 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         } else {
             -1
         };
+        let mut java_mode = settings.get_i64("VersionArgumentJavaV2", 0).clamp(0, 3);
+        let mut login_mode = settings.get_i64("VersionServerLogin", 0).clamp(0, 4);
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("内存").size(13.0).color(p.text_dim));
@@ -558,6 +560,64 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             }
         });
         ui.add_space(6.0);
+        ui.label(RichText::new("Java 选择模式").size(12.5).color(p.text_dim));
+        egui::ComboBox::from_id_salt("inst-java-mode")
+            .selected_text(
+                RichText::new(match java_mode {
+                    1 => "按版本区间",
+                    2 => "版本文件夹内 Java",
+                    3 => "指定路径",
+                    _ => "自动（跟随全局）",
+                })
+                .size(12.5),
+            )
+            .width(260.0)
+            .show_ui(ui, |ui| {
+                for (v, label) in [
+                    (0i64, "自动（跟随全局）"),
+                    (1, "按版本区间"),
+                    (2, "版本文件夹内 Java"),
+                    (3, "指定路径"),
+                ] {
+                    if ui
+                        .selectable_label(java_mode == v, RichText::new(label).size(12.5))
+                        .clicked()
+                    {
+                        java_mode = v;
+                    }
+                }
+            });
+        ui.add_space(6.0);
+        ui.label(RichText::new("登录方式限制").size(12.5).color(p.text_dim));
+        egui::ComboBox::from_id_salt("inst-login-mode")
+            .selected_text(
+                RichText::new(match login_mode {
+                    1 => "仅正版",
+                    2 => "仅离线",
+                    3 => "统一通行证",
+                    4 => "第三方认证",
+                    _ => "正版或离线",
+                })
+                .size(12.5),
+            )
+            .width(260.0)
+            .show_ui(ui, |ui| {
+                for (v, label) in [
+                    (0i64, "正版或离线"),
+                    (1, "仅正版"),
+                    (2, "仅离线"),
+                    (3, "统一通行证"),
+                    (4, "第三方认证"),
+                ] {
+                    if ui
+                        .selectable_label(login_mode == v, RichText::new(label).size(12.5))
+                        .clicked()
+                    {
+                        login_mode = v;
+                    }
+                }
+            });
+        ui.add_space(6.0);
         ui.label(
             RichText::new("留空 = 跟随全局设置；这些设置只对本版本生效，支持 {version} 等标记")
                 .size(11.0)
@@ -575,6 +635,8 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             settings.set("VersionArgumentJavaRange", java_range.clone());
             settings.set("VersionServerEnter", server_enter.clone());
             settings.set("VersionArgumentTitle", title.clone());
+            settings.set("VersionArgumentJavaV2", java_mode);
+            settings.set("VersionServerLogin", login_mode);
             if indie >= 0 {
                 settings.set("VersionArgumentIndieV2", indie != 0);
             } else {
@@ -858,8 +920,12 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                                 }
                             }
                             ui.vertical(|ui| {
+                                // C6：PCL ToolModLocalNameStyle（译名优先 / 文件名优先）
+                                let style = app.settings.get_i64("ToolModLocalNameStyle");
+                                let (title, detail) =
+                                    bcl_core::resources::mod_display(&m.name, &m.file_name, style);
                                 ui.label(
-                                    RichText::new(util::truncate(&m.name, 40))
+                                    RichText::new(util::truncate(&title, 40))
                                         .size(13.5)
                                         .color(if m.enabled { p.text } else { p.text_faint }),
                                 );
@@ -873,7 +939,15 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                                         util::format_bytes(m.size)
                                     )
                                 };
-                                ui.label(RichText::new(sub).size(11.0).color(p.text_faint));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        util::truncate(&detail, 30),
+                                        sub
+                                    ))
+                                    .size(11.0)
+                                    .color(p.text_faint),
+                                );
                             });
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

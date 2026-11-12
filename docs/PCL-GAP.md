@@ -27,7 +27,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | A1 | Java 自动搜索 + 手动导入 + 优先级 | `Configs.JavaList` | ✅ | `java::detect` |
 | A2 | 缺 Java 自动下载 Mojang 运行时 | `VersionArgumentJavaV2=0` | ✅ | **`jre.rs` 本轮新增**，真实验证 Java 21 下载成功 |
 | A3 | Java 版本区间表达式校验 `[17.0.1,25.0)` | `VersionArgumentJavaRange` | ✅ | `javarange.rs`，含 PCL 全部中文校验规则，UI 实时校验 |
-| A4 | 版本级 Java 选择 4 模式（自动/区间/版本文件夹/指定路径） | `VersionArgumentJavaV2` | 🚧 | BCL 有 `LaunchArgumentJavaSelect` 键但**写了不读** |
+| A4 | 版本级 Java 选择 4 模式 | `VersionArgumentJavaV2` | ✅ | 四模式全接（含版本文件夹扫描），实例设置页可编辑 |
 | A5 | 内存自动分配四阶段算法（按 Mod 数/OptiFine/可用内存） | `LaunchRamType=0` | ✅ | `memory.rs` 完整照搬 PCL 数值，跨平台内存探测（/proc/sysctl/GlobalMemoryStatusEx） |
 | A6 | 启动前内存优化 | `LaunchArgumentRam` / `VersionRamOptimize` | ⏭ | PCL 开源版 `MemoryOptimize` 是空桩（"开源内容中不包含百宝箱功能"），不做 |
 | A7 | 进程优先级（高/中/低） | `LaunchArgumentPriority` | ✅ | Windows creation_flags / Unix nice(2) | |
@@ -38,7 +38,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | A12 | **智能 GC 5 策略**（ZGC/分代 ZGC/G1/不指定/调优 G1）+ 按 Java 版本自动降级 + 先清除旧 GC 参数 | `LaunchAdvanceGC` / `VersionAdvanceGC` | ✅ | `GcStrategy` 5 档 + Java 版本降级 + 清除旧 GC 参数 + 设置页下拉 |
 | A13 | 全局 + 版本两级启动前命令（**版本不覆盖全局，先全局后版本**）+ 各自等待开关 | `LaunchAdvanceRun` / `VersionAdvanceRun` / `*RunWait` | ✅ | 先全局后版本顺序执行（等待开关未做） |
 | A14 | 启动后命令 | — | ✅ | `LaunchArgumentRunCommandAfter` |
-| A15 | 禁用 JLW / LUA / 高性能显卡 / SSL 证书验证 | `LaunchAdvanceDisableJLW` 等 | ❌ | |
+| A15 | 禁用 JLW / LUA / SSL 证书验证 | `LaunchAdvanceDisableJLW` 等 | ✅ | JLW 中文路径修复（自定义 javaagent 自动禁用）、LUA 3.4.1 注入、SSL 开关；高性能 GPU 注册表属 Windows 特有 | |
 | A16 | 30+ 替换标记 | — | ✅ | `markers.rs`，含 `{setup:KEY}` 敏感过滤、`{variable:}`、路径加引号 |
 | A17 | 导出启动脚本（走同一流水线） | — | ✅ | `LaunchPlan::to_script/save_script`，版本页「启动脚本」按钮 | |
 | A18 | 等待游戏窗口出现 / 动态改标题 / 任务栏进度 | `ModWatcher` | ❌ | BCL 只监视进程 + 日志 |
@@ -68,9 +68,9 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | C1 | 原版版本安装（正式/快照/预发布/远古/愚人节） | ✅ | 4 档筛选 + 徽章，923 个版本实测 |
 | C2 | Forge / NeoForge / Fabric / Fabric API / OptiFine / OptiFabric / LiteLoader 组合兼容检查 | 🚧 有 4 种加载器，无 OptiFine/LiteLoader/Fabric API、无组合检查 |
 | C3 | **5 类社区资源**：Mod / 整合包 / 数据包 / 资源包 / 光影包 | ✅ | `resources.rs` 统一层 + 下载页「社区资源」子页，真实 API 五类验证通过 |
-| C4 | 按大版本分组、来源/加载器筛选、资源详情页（多文件版本列表/依赖/复制标题+原名） | ❌ |
+| C4 | 按大版本分组 / 来源筛选 | 🚧 `group_by_major` 已实现，详情页未做 |
 | C5 | CurseForge 搜索 | ✅ | `CURSEFORGE_API_KEY` 环境变量（与 PCL 开源版一致），无 key 优雅降级 |
-| C6 | 文件名译名格式 5 档 / Mod 显示样式 2 档 | ❌ |
+| C6 | 文件名译名格式 5 档 / Mod 显示样式 2 档 | ✅ | `resources.rs` 格式化函数 + 设置页 + Mod 列表接线 |
 | C7 | 加权模糊搜索（多源加权、最低阈值、完全匹配优先） | ✅ | `ModInfo::match_score` 五字段加权，UI 本地搜索用 0.35 阈值 |
 
 ### D. 版本管理 / Mod / 整合包
@@ -97,7 +97,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | E5 | Authlib-Injector / LittleSkin | ✅ | `authlib-injector.jar` javaagent + prefetched 元数据 + 拖入链接自动配置 + 预设 |
 | E6 | 离线皮肤模型（随机/Steve/Alex） | ✅ | `McSkinSex` XOR 规则 + UUID 末 5 位微调；正版玩家名/自定义皮肤资源包未做 |
 | E7 | 皮肤 3D 预览 / 换肤 | ❌ |
-| E8 | 按版本限制登录方式 5 档 | ❌ |
+| E8 | 按版本限制登录方式 5 档 | ✅ | 启动前校验，实例设置页可编辑 |
 
 ### F. 联机
 
@@ -232,6 +232,16 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
   latest.log、debug.log 与最新 3 个崩溃报告，崩溃弹窗新增按钮。
 - **D2/G11 版本收藏与隐藏**：收藏星标 + 列表置顶、隐藏 + F11 临时显示、
   设置持久化；F12 与 F11 快捷键齐备。
+
+## 2i. 本轮（Round 10）已补
+
+- **A4 Java 选择 4 模式**：`VersionArgumentJavaV2` 全接（自动 / 版本区间 /
+  版本文件夹内 Java 扫描 / 指定路径），实例设置页下拉。
+- **A15 高级兼容选项**：JLW（中文路径修复，自定义 javaagent 时自动禁用）、
+  LUA（LWJGL 3.4.1 检测注入）、SSL 证书验证开关；设置页与启动链路接线。
+- **E8 按版本限制登录方式** 5 档 + PCL 的 `!`/`;` 路径预检。
+- **C6 资源命名**：5 档译名文件名格式、2 档 Mod 显示样式（列表接线）、
+  `group_by_major` 按大版本分组。
 
 ## 3. 实施顺序（后续轮次）
 
