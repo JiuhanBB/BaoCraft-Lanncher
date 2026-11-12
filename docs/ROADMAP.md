@@ -117,5 +117,5 @@
 | `modpack.rs` | CurseForge 走 download 端点，依赖官方重定向 | 观察稳定性 |
 | 音乐 | 需要音频后端（rodio/cpal），Linux 上要求 `libasound2-dev`。当前环境缺该库，接进来会直接编译失败，故暂缓 | 改为可选 feature |
 | `widgets.rs` | 圆角走 `rect_filled` 的圆锥圆角，还不是 iOS 那种连续曲率超椭圆 | 需要自己写三角化，计划后续 |
-| `server.rs` | 不解析 DNS SRV 记录，`2b2t.org` 这类走 SRV 的服务器需要手填真实地址 | 接 `hickory-resolver` |
+| `server.rs` | ~~不解析 DNS SRV 记录~~ 已实现（纯 Rust UDP DNS），`2b2t.org` 这类走 SRV 的服务器需要手填真实地址 | 接 `hickory-resolver` |
 | 联机 | 只做了服务器列表 + Ping，PCL 的 EasyTier P2P 组网未实现 | 需打包外部二进制，跨平台成本高 |

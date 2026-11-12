@@ -250,6 +250,12 @@ pub struct App {
     // 实例
     pub instances: Vec<Instance>,
     pub selected: usize,
+    /// 收藏的版本 id（PCL `VersionFavorites`）
+    pub version_favorites: Vec<String>,
+    /// 隐藏的版本 id（PCL F11）
+    pub version_hidden: Vec<String>,
+    /// F11 临时显示隐藏版本
+    pub temp_show_hidden_versions: bool,
 
     // Java
     pub java_list: Vec<JavaInstall>,
@@ -436,6 +442,9 @@ impl App {
             hints: Vec::new(),
             instances: Vec::new(),
             selected: 0,
+            version_favorites: Vec::new(),
+            version_hidden: Vec::new(),
+            temp_show_hidden_versions: false,
             java_list: Vec::new(),
             java_scanning: false,
             auth: auth::offline_with_skin(&login_name, auth::OfflineSkin::from_i64(skin_type)),
@@ -539,6 +548,27 @@ impl App {
             .map(|arr| {
                 arr.iter()
                     .filter_map(|v| serde_json::from_value::<ServerEntry>(v.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        app.version_favorites = app
+            .settings
+            .get("VersionFavorites")
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        app.version_hidden = app
+            .settings
+            .get("VersionHidden")
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
                     .collect()
             })
             .unwrap_or_default();
@@ -1206,12 +1236,29 @@ impl App {
                 let tx = tx.clone();
                 set.spawn(async move {
                     let key = entry.display_address();
-                    let status = bcl_core::server::ping(
-                        &entry.address,
-                        entry.port,
+                    // F2：先解析 SRV（DNS 是阻塞调用，放 spawn_blocking 里）
+                    let addr = entry.address.clone();
+                    let port = entry.port;
+                    let resolved =
+                        tokio::task::spawn_blocking(move || bcl_core::server::resolve_srv(&addr))
+                            .await
+                            .ok()
+                            .flatten();
+                    let (host, target_port, srv) = match resolved {
+                        Some(t) => (t.host.clone(), t.port, Some(t)),
+                        None => (entry.address.clone(), port, None),
+                    };
+                    let mut status = bcl_core::server::ping(
+                        &host,
+                        target_port,
                         std::time::Duration::from_secs(6),
                     )
                     .await;
+                    if let Ok(st) = &mut status {
+                        if let Some(t) = srv {
+                            st.srv_target = Some(format!("{}:{}", t.host, t.port));
+                        }
+                    }
                     let _ = tx.send(Msg::ServerState(key, status.ok().map(Box::new)));
                 });
             }
@@ -3270,6 +3317,22 @@ impl App {
                             Err(e) => self.hint_error(format!("保存失败：{e}")),
                         }
                     }
+                    if widgets::ghost_button(ui, p, "导出 zip 报告").clicked() {
+                        let path = bcl_core::paths::PATHS.logs.join(format!(
+                            "crash-report-{}.zip",
+                            chrono::Local::now().format("%Y%m%d-%H%M%S")
+                        ));
+                        let inst_dir = self
+                            .running_instance
+                            .as_ref()
+                            .and_then(|id| self.instances.iter().find(|i| &i.id == id))
+                            .map(|i| i.dir.clone())
+                            .or_else(|| self.current_instance().map(|i| i.dir.clone()));
+                        match report.save_zip(&path, inst_dir.as_deref(), &self.log) {
+                            Ok(()) => self.hint_success(format!("已导出：{}", path.display())),
+                            Err(e) => self.hint_error(format!("导出失败：{e}")),
+                        }
+                    }
                     if widgets::ghost_button(ui, p, "关闭").clicked() {
                         self.show_crash = false;
                     }
@@ -3339,6 +3402,15 @@ impl eframe::App for App {
                 "已临时显示隐藏功能（再按 F12 恢复）"
             } else {
                 "已恢复功能隐藏设置"
+            });
+        }
+        // G11：F11 临时显示被隐藏的版本（PCL 同款）
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.temp_show_hidden_versions = !self.temp_show_hidden_versions;
+            self.hint(if self.temp_show_hidden_versions {
+                "已临时显示隐藏版本（再按 F11 恢复）"
+            } else {
+                "已恢复版本隐藏设置"
             });
         }
         if self.pending_minimize {

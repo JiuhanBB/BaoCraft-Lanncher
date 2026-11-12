@@ -231,6 +231,14 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     widgets::chip(ui, p, &format!("{} ms", s.latency_ms), p.primary);
                     widgets::chip(ui, p, &s.version_name, p.text_dim);
                 });
+                if let Some(srv) = &s.srv_target {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("SRV → {srv}"))
+                            .size(11.5)
+                            .color(p.text_faint),
+                    );
+                }
                 ui.add_space(8.0);
                 widgets::separator(ui, p);
                 ui.add_space(8.0);
@@ -259,7 +267,7 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             "「加入服务器」会用 --server 参数直接启动游戏，登录后自动进入。",
             "需要先在「启动」页选好版本、并确认能正常启动。",
             "Ping 走的是官方 Server List Ping 协议（1.7+），不依赖任何外部程序。",
-            "暂不支持 SRV 记录解析：如果服务器用的是 _minecraft._tcp 重定向，请直接填 SRV 指向的地址。",
+            "域名会自动解析 _minecraft._tcp SRV 记录（如 2b2t.org / hypixel.net），无需手填真实地址。",
         ] {
             ui.label(
                 RichText::new(format!("· {text}"))
