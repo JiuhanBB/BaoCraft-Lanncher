@@ -72,6 +72,16 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("UiBlur", json!(true), Normal, false, "背景模糊"),
         def!("UiFontSize", json!(14), Normal, false, "界面字号"),
         def!("UiLanguage", json!("zh_CN"), Normal, false, "界面语言"),
+        def!("UiLogoType", json!(1), Normal, false, "标题栏样式（0 无 / 1 默认 / 2 文本 / 3 图片）"),
+        def!("UiLogoText", json!(""), Normal, false, "标题栏自定义文本"),
+        def!("UiLogoLeft", json!(false), Normal, false, "标题栏居左"),
+        def!("UiLauncherTransparent", json!(1000), Normal, false, "窗口不透明度（400~1000）"),
+        def!("UiBackgroundColorful", json!(true), Normal, false, "彩色渐变背景"),
+        def!("UiHiddenPageDownload", json!(false), Normal, false, "隐藏下载页"),
+        def!("UiHiddenPageLink", json!(false), Normal, false, "隐藏服务器页"),
+        def!("UiHiddenPageSetup", json!(false), Normal, false, "隐藏设置页"),
+        def!("UiHiddenPageOther", json!(false), Normal, false, "隐藏更多页"),
+        def!("UiHiddenFunctionSelect", json!(false), Normal, false, "隐藏版本选择入口"),
         def!("UiLastPage", json!("Launch"), User, false, "上次停留的页面"),
         def!("UiWindowMaximized", json!(false), User, false, "窗口最大化"),
         // ---- 启动 ----
@@ -375,6 +385,13 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
             "关闭到托盘"
         ),
         def!("SystemProxy", json!(""), Normal, false, "代理地址"),
+        def!(
+            "ToolDownloadCert",
+            json!(false),
+            Normal,
+            false,
+            "正版登录时验证 SSL 证书（默认关闭，规避国内网络环境问题）"
+        ),
         // ---- 多游戏目录（PCL 的 LaunchFolders / LaunchFolderSelect）----
         def!(
             "LaunchFolders",

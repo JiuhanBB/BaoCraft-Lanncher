@@ -564,6 +564,16 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         }
         ui.add_space(4.0);
+        let mut cert = app.settings.get_bool("ToolDownloadCert");
+        if widgets::toggle(ui, p, &mut cert, "验证 SSL 证书（正版登录）").changed() {
+            app.settings.set("ToolDownloadCert", cert);
+        }
+        ui.label(
+            RichText::new("默认关闭以规避部分网络环境的证书问题；关闭后请自行确认来源可信")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+        ui.add_space(6.0);
         let mut reuse = app.settings.get_bool("DownloadReuseFiles");
         if widgets::toggle(ui, p, &mut reuse, "启用跨目录复用").changed() {
             app.settings.set("DownloadReuseFiles", reuse);
@@ -663,6 +673,88 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 // ---------------------------------------------------------------------------
 
 fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    widgets::card_titled(ui, p, "标题栏与窗口", |ui| {
+        let mut logo_type = app.settings.get_i64("UiLogoType").clamp(0, 3);
+        ui.label(RichText::new("标题栏样式").size(12.5).color(p.text_dim));
+        ui.horizontal(|ui| {
+            for (v, label) in [(0i64, "无"), (1, "默认"), (2, "文本"), (3, "图片")] {
+                if ui
+                    .radio_value(&mut logo_type, v, RichText::new(label).size(12.0))
+                    .changed()
+                {
+                    app.settings.set("UiLogoType", logo_type);
+                }
+            }
+        });
+        if logo_type == 2 {
+            let mut text = app.settings.get_string("UiLogoText");
+            if widgets::text_input(ui, p, &mut text, "标题栏文本（最长 100 字）", 320.0).changed()
+            {
+                text.truncate(100);
+                app.settings.set("UiLogoText", text);
+            }
+        }
+        if logo_type == 3 {
+            ui.label(
+                RichText::new(format!(
+                    "把图片放到 {}，重启后生效",
+                    bcl_core::paths::PATHS.appdata.join("Logo.png").display()
+                ))
+                .size(11.0)
+                .color(p.text_faint),
+            );
+        }
+        let mut left = app.settings.get_bool("UiLogoLeft");
+        if widgets::toggle(ui, p, &mut left, "标题栏居左").changed() {
+            app.settings.set("UiLogoLeft", left);
+        }
+        ui.add_space(6.0);
+        let mut opacity = app
+            .settings
+            .get_i64("UiLauncherTransparent")
+            .clamp(400, 1000);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("窗口不透明度").size(12.5).color(p.text_dim));
+            ui.add(
+                egui::Slider::new(&mut opacity, 400..=1000).clamping(egui::SliderClamping::Always),
+            );
+        });
+        if ui
+            .add(egui::Slider::new(&mut opacity, 400..=1000).clamping(egui::SliderClamping::Always))
+            .changed()
+        {
+            app.settings.set("UiLauncherTransparent", opacity);
+        }
+        let mut colorful = app.settings.get_bool("UiBackgroundColorful");
+        if widgets::toggle(ui, p, &mut colorful, "彩色渐变背景").changed() {
+            app.settings.set("UiBackgroundColorful", colorful);
+        }
+    });
+
+    ui.add_space(12.0);
+
+    widgets::card_titled(ui, p, "功能隐藏", |ui| {
+        ui.label(
+            RichText::new("隐藏不用的页面；按 F12 可临时全部显示")
+                .size(12.0)
+                .color(p.text_dim),
+        );
+        for (key, label) in [
+            ("UiHiddenPageDownload", "下载页"),
+            ("UiHiddenPageLink", "服务器页"),
+            ("UiHiddenPageSetup", "设置页"),
+            ("UiHiddenPageOther", "更多页"),
+            ("UiHiddenFunctionSelect", "版本选择入口"),
+        ] {
+            let mut hidden = app.settings.get_bool(key);
+            if widgets::toggle(ui, p, &mut hidden, label).changed() {
+                app.settings.set(key, hidden);
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "外观", |ui| {
         let mut dark = app.dark;
         if widgets::toggle(ui, p, &mut dark, "深色模式").changed() {

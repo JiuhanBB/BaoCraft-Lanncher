@@ -1,21 +1,161 @@
 //! 其他页 —— 对应 PCL 的 `PageOtherLeft` / `PageOtherAbout`。
 
-use crate::app::App;
+use crate::app::{App, OtherTab};
 use crate::theme::Palette;
 use crate::widgets;
 use bcl_core::util;
-use egui::RichText;
+use egui::{Align, Layout, RichText};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.label(RichText::new("其他").size(24.0).strong().color(p.text));
     ui.add_space(2.0);
     ui.label(
-        RichText::new("关于 BCL 与运行环境")
+        RichText::new("关于、帮助与运行环境")
             .size(12.5)
             .color(p.text_dim),
     );
-    ui.add_space(14.0);
+    ui.add_space(12.0);
 
+    ui.horizontal(|ui| {
+        for (tab, label) in [(OtherTab::About, "关于"), (OtherTab::Help, "帮助")] {
+            let selected = app.other_tab == tab;
+            let btn = egui::Button::new(RichText::new(label).size(13.5).color(if selected {
+                p.primary
+            } else {
+                p.text_dim
+            }))
+            .fill(if selected {
+                p.primary_bg
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .corner_radius(crate::theme::RADIUS_BUTTON)
+            .min_size(egui::Vec2::new(72.0, 28.0));
+            if ui.add(btn).clicked() {
+                app.other_tab = tab;
+                if tab == OtherTab::Help && app.help_entries.is_empty() {
+                    app.help_entries =
+                        bcl_core::help::all_entries(&bcl_core::paths::PATHS.appdata, true);
+                }
+            }
+        }
+    });
+    ui.add_space(12.0);
+
+    match app.other_tab {
+        OtherTab::Help => help_tab(app, ui, p),
+        OtherTab::About => about_tab(app, ui, p),
+    }
+}
+
+/// 帮助页（PCL PageOtherHelp：分类卡片 + 加权模糊搜索 + 详情页）。
+fn help_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    if app.help_entries.is_empty() {
+        app.help_entries = bcl_core::help::all_entries(&bcl_core::paths::PATHS.appdata, true);
+    }
+    if let Some(entry) = app.help_open.clone() {
+        ui.horizontal(|ui| {
+            if widgets::ghost_button(ui, p, "← 返回列表").clicked() {
+                app.help_open = None;
+            }
+        });
+        ui.add_space(8.0);
+        widgets::card_titled(ui, p, &entry.title, |ui| {
+            ui.label(
+                RichText::new(&entry.description)
+                    .size(12.5)
+                    .color(p.text_dim),
+            );
+            ui.add_space(8.0);
+            widgets::separator(ui, p);
+            ui.add_space(8.0);
+            for line in entry.content.lines() {
+                ui.label(RichText::new(line).size(12.5).color(p.text));
+            }
+        });
+        return;
+    }
+
+    ui.horizontal(|ui| {
+        widgets::text_input(
+            ui,
+            p,
+            &mut app.help_query,
+            "搜索帮助（标题 / 关键词 / 正文）…",
+            320.0,
+        );
+        if widgets::ghost_button(ui, p, "刷新帮助").clicked() {
+            app.help_entries = bcl_core::help::all_entries(&bcl_core::paths::PATHS.appdata, true);
+            app.hint("已重新加载帮助");
+        }
+        if widgets::ghost_button(ui, p, "打开帮助目录").clicked() {
+            let dir = bcl_core::help::help_dir(&bcl_core::paths::PATHS.appdata);
+            std::fs::create_dir_all(&dir).ok();
+            let _ = util::open_folder(&dir);
+        }
+    });
+    ui.label(
+        RichText::new("可在「帮助目录」放 .json 自定义条目，.helpignore 可按标题忽略")
+            .size(11.0)
+            .color(p.text_faint),
+    );
+    ui.add_space(10.0);
+
+    let query = app.help_query.clone();
+    let hits: Vec<bcl_core::help::HelpEntry> = if query.trim().is_empty() {
+        app.help_entries.clone()
+    } else {
+        bcl_core::help::search(&app.help_entries, &query, 0.08, 20)
+            .into_iter()
+            .cloned()
+            .collect()
+    };
+
+    let mut to_open: Option<bcl_core::help::HelpEntry> = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if hits.is_empty() {
+                widgets::card(ui, p, |ui| {
+                    widgets::empty_state(ui, p, "没有匹配的帮助条目");
+                });
+                return;
+            }
+            let cats = bcl_core::help::categories(&hits);
+            for cat in cats {
+                widgets::card_titled(ui, p, &cat, |ui| {
+                    let in_cat: Vec<&bcl_core::help::HelpEntry> = hits
+                        .iter()
+                        .filter(|e| e.categories.contains(&cat))
+                        .collect();
+                    for e in in_cat {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&e.title).size(13.0).color(p.text));
+                                ui.label(
+                                    RichText::new(util::truncate(&e.description, 70))
+                                        .size(11.0)
+                                        .color(p.text_faint),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::ghost_button(ui, p, "查看").clicked() {
+                                    to_open = Some(e.clone());
+                                }
+                            });
+                        });
+                        ui.add_space(2.0);
+                    }
+                });
+                ui.add_space(8.0);
+            }
+        });
+    if let Some(e) = to_open {
+        app.help_open = Some(e);
+    }
+}
+
+fn about_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
