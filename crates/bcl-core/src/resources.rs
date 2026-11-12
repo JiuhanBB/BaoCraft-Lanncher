@@ -350,6 +350,46 @@ fn urlencode(s: &str) -> String {
     out
 }
 
+/// PCL `ToolDownloadTranslateV2` 的 5 档资源文件名格式。
+pub fn format_resource_name(original: &str, translated: &str, style: i64) -> String {
+    if translated.trim().is_empty() || translated == original {
+        return original.to_string();
+    }
+    let t = translated.trim();
+    let o = original.trim();
+    match style {
+        0 => format!("【{t}】{o}"),
+        2 => format!("{t}-{o}"),
+        3 => format!("{o}-{t}"),
+        4 => o.to_string(),
+        _ => format!("[{t}] {o}"),
+    }
+}
+
+/// PCL `ToolModLocalNameStyle`：0 译名优先（标题+详情文件名），1 文件名优先。
+pub fn mod_display(display_name: &str, file_name: &str, style: i64) -> (String, String) {
+    if style == 1 {
+        (file_name.to_string(), display_name.to_string())
+    } else {
+        (display_name.to_string(), file_name.to_string())
+    }
+}
+
+/// PCL 下载页按大版本分组（1.21 / 1.20 / …），折叠老版本。
+pub fn group_by_major(version: &str) -> String {
+    let v = version.trim_start_matches("1.");
+    let minor: i32 = v
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if minor >= 6 {
+        format!("1.{minor}")
+    } else {
+        "1.5 及更早".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +431,41 @@ mod tests {
         assert!(safe.ends_with(".jar"));
         let dest = install_dir(Path::new("/game"), ResourceKind::Mod).join(safe);
         assert!(dest.starts_with("/game/mods"));
+    }
+
+    #[test]
+    fn filename_styles_match_pcl() {
+        assert_eq!(
+            format_resource_name("Sodium.jar", "钠", 0),
+            "【钠】Sodium.jar"
+        );
+        assert_eq!(
+            format_resource_name("Sodium.jar", "钠", 1),
+            "[钠] Sodium.jar"
+        );
+        assert_eq!(format_resource_name("Sodium.jar", "钠", 2), "钠-Sodium.jar");
+        assert_eq!(format_resource_name("Sodium.jar", "钠", 3), "Sodium.jar-钠");
+        assert_eq!(format_resource_name("Sodium.jar", "钠", 4), "Sodium.jar");
+        assert_eq!(format_resource_name("Sodium.jar", "", 0), "Sodium.jar");
+    }
+
+    #[test]
+    fn mod_display_style_swaps_title_and_detail() {
+        assert_eq!(
+            mod_display("钠", "sodium.jar", 0),
+            ("钠".into(), "sodium.jar".into())
+        );
+        assert_eq!(
+            mod_display("钠", "sodium.jar", 1),
+            ("sodium.jar".into(), "钠".into())
+        );
+    }
+
+    #[test]
+    fn groups_versions_by_major() {
+        assert_eq!(group_by_major("1.21.4"), "1.21");
+        assert_eq!(group_by_major("1.20.1"), "1.20");
+        assert_eq!(group_by_major("1.16.5"), "1.16");
+        assert_eq!(group_by_major("b1.7.3"), "1.5 及更早");
     }
 }

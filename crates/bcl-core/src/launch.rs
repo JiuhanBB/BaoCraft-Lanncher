@@ -223,6 +223,10 @@ pub struct LaunchParams {
     pub priority: i32,
     /// 游戏数据目录（`--gameDir` / `${game_directory}`），由版本隔离决定。
     pub game_dir: Option<PathBuf>,
+    /// 是否禁用 Java Launch Wrapper（A15）。
+    pub disable_jlw: bool,
+    /// 是否禁用 LWJGL Unsafe Agent（A15）。
+    pub disable_lua: bool,
 }
 
 impl Default for LaunchParams {
@@ -242,6 +246,8 @@ impl Default for LaunchParams {
             custom_info: None,
             priority: 1,
             game_dir: None,
+            disable_jlw: false,
+            disable_lua: false,
         }
     }
 }
@@ -380,6 +386,25 @@ pub fn build_plan(
 
     // 用户自定义
     args.extend(extra_jvm.iter().cloned());
+
+    // A15：JLW（Java Launch Wrapper）—— 修复 Java 18- 中文路径启动失败。
+    // PCL 在用户已有自定义 javaagent 时会自动禁用 JLW，这里照搬。
+    let has_custom_agent = extra_jvm.iter().any(|a| a.contains("-javaagent"));
+    let use_jlw = !params.disable_jlw && !has_custom_agent;
+    if use_jlw {
+        args.push(format!("-Doolloo.jlw.tmpdir={}", PATHS.base.display()));
+    }
+    // A15：LUA（LWJGL Unsafe Agent）—— 仅当依赖里含 lwjgl 3.4.1 时才注入
+    let has_lwjgl_341 = json
+        .libraries
+        .iter()
+        .any(|l| l.name.starts_with("org.lwjgl:lwjgl:3.4.1"));
+    if !params.disable_lua && has_lwjgl_341 {
+        let jar = PATHS.appdata.join("Launch").join("LwjglUnsafeAgent.jar");
+        if jar.is_file() {
+            args.push(format!("-javaagent:{}", jar.display()));
+        }
+    }
 
     // classpath 必须放在 -cp 后面
     if !args.iter().any(|a| a == "-cp" || a == "-classpath") {

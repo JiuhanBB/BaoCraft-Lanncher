@@ -237,6 +237,34 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
+    widgets::card_titled(ui, p, "高级启动兼容选项", |ui| {
+        for (key, label, hint) in [
+            (
+                "LaunchAdvanceDisableJLW",
+                "禁用 Java Launch Wrapper",
+                "修复 Java 18 及以下中文路径启动失败；使用自定义 javaagent 时自动禁用",
+            ),
+            (
+                "LaunchAdvanceDisableLUA",
+                "禁用 LWJGL Unsafe Agent",
+                "修复 LWJGL 3.4.1 性能问题（需把 LwjglUnsafeAgent.jar 放到配置目录）",
+            ),
+            (
+                "LaunchAdvanceGraphicCard",
+                "自动设置高性能 GPU",
+                "在 Windows 显卡设置里把启动器与 Java 设为高性能",
+            ),
+        ] {
+            let mut v = app.settings.get_bool(key);
+            if widgets::toggle(ui, p, &mut v, label).changed() {
+                app.settings.set(key, v);
+            }
+            ui.label(RichText::new(hint).size(11.0).color(p.text_faint));
+        }
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "版本隔离", |ui| {
         ui.label(
             RichText::new("决定存档 / Mod / 资源包放在版本目录还是共享游戏目录")
@@ -564,6 +592,43 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         }
         ui.add_space(4.0);
+        // C6：文件名译名格式 / Mod 显示样式
+        let mut name_style = app.settings.get_i64("ToolDownloadTranslateV2").clamp(0, 4);
+        ui.label(RichText::new("资源文件名格式").size(12.5).color(p.text_dim));
+        egui::ComboBox::from_id_salt("resource-name-style")
+            .selected_text(
+                RichText::new(bcl_core::resources::format_resource_name(
+                    "原名", "译名", name_style,
+                ))
+                .size(12.5),
+            )
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                for v in 0..=4i64 {
+                    let label = bcl_core::resources::format_resource_name("原名", "译名", v);
+                    if ui
+                        .selectable_label(name_style == v, RichText::new(label).size(12.5))
+                        .clicked()
+                    {
+                        name_style = v;
+                        app.settings.set("ToolDownloadTranslateV2", name_style);
+                    }
+                }
+            });
+        ui.add_space(6.0);
+        let mut mod_style = app.settings.get_i64("ToolModLocalNameStyle").clamp(0, 1);
+        ui.label(RichText::new("Mod 显示样式").size(12.5).color(p.text_dim));
+        ui.horizontal(|ui| {
+            for (v, label) in [(0i64, "译名优先"), (1, "文件名优先")] {
+                if ui
+                    .radio_value(&mut mod_style, v, RichText::new(label).size(12.0))
+                    .changed()
+                {
+                    app.settings.set("ToolModLocalNameStyle", mod_style);
+                }
+            }
+        });
+        ui.add_space(6.0);
         let mut cert = app.settings.get_bool("ToolDownloadCert");
         if widgets::toggle(ui, p, &mut cert, "验证 SSL 证书（正版登录）").changed() {
             app.settings.set("ToolDownloadCert", cert);
