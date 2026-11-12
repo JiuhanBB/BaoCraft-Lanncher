@@ -335,6 +335,8 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         // ---- 实例 ----
         def!("VersionSelect", json!(""), User, false, "当前选中的版本"),
         def!("VersionFavorites", json!([]), User, false, "收藏的版本"),
+        def!("VersionHidden", json!([]), User, false, "隐藏的版本（F11 显示）"),
+        def!("VersionDescription", json!({}), User, false, "版本描述（id → 文本）"),
         def!("VersionSort", json!("name"), Normal, false, "版本排序方式"),
         def!("VersionFilter", json!("all"), Normal, false, "版本筛选"),
         // ---- 系统 ----

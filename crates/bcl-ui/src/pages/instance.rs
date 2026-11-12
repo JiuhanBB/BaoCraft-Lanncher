@@ -102,9 +102,35 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                                     widgets::empty_state(ui, p, "还没有安装任何版本");
                                 }
                                 let mut picked = None;
-                                for (idx, inst) in app.instances.iter().enumerate() {
+                                let hidden = app.version_hidden.clone();
+                                let show_hidden = app.temp_show_hidden_versions;
+                                let favorites = app.version_favorites.clone();
+                                // 收藏的排前面（PCL 收藏夹）
+                                let mut order: Vec<usize> = (0..app.instances.len())
+                                    .filter(|&i| {
+                                        show_hidden || !hidden.contains(&app.instances[i].id)
+                                    })
+                                    .collect();
+                                order.sort_by_key(|&i| {
+                                    (
+                                        if favorites.contains(&app.instances[i].id) {
+                                            0
+                                        } else {
+                                            1
+                                        },
+                                        i,
+                                    )
+                                });
+                                for idx in order {
+                                    let inst = &app.instances[idx];
                                     let selected = app.selected == idx;
-                                    let resp = instance_row(ui, p, inst, selected);
+                                    let resp = instance_row(
+                                        ui,
+                                        p,
+                                        inst,
+                                        selected,
+                                        favorites.contains(&inst.id),
+                                    );
                                     if resp.clicked() {
                                         picked = Some(idx);
                                     }
@@ -141,6 +167,7 @@ fn instance_row(
     p: Palette,
     inst: &bcl_core::instance::Instance,
     selected: bool,
+    favorite: bool,
 ) -> egui::Response {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 46.0), egui::Sense::click());
@@ -187,7 +214,16 @@ fn instance_row(
         },
     );
 
-    // 状态小圆点
+    // 收藏星标 + 状态小圆点
+    if favorite {
+        ui.painter().text(
+            egui::pos2(rect.right() - 26.0, rect.center().y - 7.0),
+            egui::Align2::CENTER_CENTER,
+            "★",
+            egui::FontId::proportional(12.0),
+            p.warning,
+        );
+    }
     ui.painter().circle_filled(
         egui::pos2(rect.right() - 12.0, rect.center().y),
         3.5,
@@ -263,6 +299,30 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
             if widgets::ghost_button(ui, p, "打开目录").clicked() {
                 let _ = util::open_folder(&inst.dir);
+            }
+            // 收藏 / 隐藏（PCL 收藏夹与 F11）
+            let is_fav = app.version_favorites.contains(&inst.id);
+            if widgets::ghost_button(ui, p, if is_fav { "取消收藏" } else { "收藏" }).clicked()
+            {
+                if is_fav {
+                    app.version_favorites.retain(|x| x != &inst.id);
+                } else {
+                    app.version_favorites.push(inst.id.clone());
+                }
+                app.settings
+                    .set("VersionFavorites", app.version_favorites.clone());
+                let _ = app.settings.save();
+            }
+            let is_hidden = app.version_hidden.contains(&inst.id);
+            if widgets::ghost_button(ui, p, if is_hidden { "显示" } else { "隐藏" }).clicked() {
+                if is_hidden {
+                    app.version_hidden.retain(|x| x != &inst.id);
+                } else {
+                    app.version_hidden.push(inst.id.clone());
+                }
+                app.settings
+                    .set("VersionHidden", app.version_hidden.clone());
+                let _ = app.settings.save();
             }
             if widgets::ghost_button(ui, p, "复制").clicked() {
                 app.instance_action = Some(crate::app::InstanceAction::Duplicate(inst.id.clone()));

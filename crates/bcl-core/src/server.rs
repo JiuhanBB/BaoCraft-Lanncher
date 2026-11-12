@@ -93,6 +93,8 @@ pub struct ServerStatus {
     pub favicon: Option<String>,
     /// 往返延迟（毫秒）。
     pub latency_ms: u64,
+    /// 若通过 DNS SRV 解析到真实地址，记录 `host:port`。
+    pub srv_target: Option<String>,
 }
 
 impl ServerStatus {
@@ -186,6 +188,7 @@ pub async fn ping(address: &str, port: u16, timeout: Duration) -> Result<ServerS
         motd,
         favicon,
         latency_ms,
+        srv_target: None,
     })
 }
 
@@ -284,9 +287,266 @@ async fn read_string<R: AsyncReadExt + Unpin>(reader: &mut R) -> Result<String> 
     String::from_utf8(buf).context("字符串不是合法 UTF-8")
 }
 
+// ---------------------------------------------------------------------------
+// DNS SRV（`_minecraft._tcp.<host>`）
+// ---------------------------------------------------------------------------
+
+/// SRV 解析结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrvTarget {
+    pub host: String,
+    pub port: u16,
+    pub priority: u16,
+    pub weight: u16,
+}
+
+/// 解析 `_minecraft._tcp.<host>` 的 SRV 记录（纯 UDP DNS，无第三方依赖）。
+///
+/// Minecraft Java 版用 SRV 让 `example.com` 指向 `mc.example.com:25570`，
+/// 2b2t.org / Hypixel 等域名都依赖它。查询失败或无记录时返回 `None`，
+/// 调用方应退回原始地址直连。
+pub fn resolve_srv(host: &str) -> Option<SrvTarget> {
+    if host.contains(':') || host.parse::<std::net::IpAddr>().is_ok() {
+        return None; // IPv6 / 纯 IP 不走 SRV
+    }
+    let qname = format!("_minecraft._tcp.{host}");
+    let mut query = Vec::new();
+    query.extend_from_slice(&0x1234u16.to_be_bytes()); // ID
+    query.extend_from_slice(&0x0100u16.to_be_bytes()); // RD
+    query.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+    query.extend_from_slice(&[0, 0, 0, 0, 0, 0]); // ANCOUNT / NSCOUNT / ARCOUNT（各 2 字节）
+    for label in qname.split('.') {
+        if label.is_empty() {
+            continue;
+        }
+        if label.len() > 63 {
+            return None;
+        }
+        query.push(label.len() as u8);
+        query.extend_from_slice(label.as_bytes());
+    }
+    query.push(0);
+    query.extend_from_slice(&33u16.to_be_bytes()); // SRV
+    query.extend_from_slice(&1u16.to_be_bytes()); // IN
+
+    let servers = dns_servers();
+    for server in servers {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        socket
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .ok()?;
+        if socket.send_to(&query, server).is_err() {
+            continue;
+        }
+        let mut buf = [0u8; 2048];
+        let Ok((len, _)) = socket.recv_from(&mut buf) else {
+            continue;
+        };
+        if let Some(t) = parse_srv_response(&buf[..len], &query) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// 系统 DNS 服务器：Linux 读 /etc/resolv.conf，其它平台用公共 DNS。
+fn dns_servers() -> Vec<std::net::SocketAddr> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "linux")]
+    if let Ok(text) = std::fs::read_to_string("/etc/resolv.conf") {
+        for line in text.lines() {
+            let t = line.trim();
+            if let Some(ip) = t.strip_prefix("nameserver ") {
+                if let Ok(addr) = ip.trim().parse::<std::net::IpAddr>() {
+                    out.push(std::net::SocketAddr::new(addr, 53));
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        for ip in ["1.1.1.1:53", "8.8.8.8:53", "223.5.5.5:53"] {
+            if let Ok(a) = ip.parse() {
+                out.push(a);
+            }
+        }
+    }
+    out
+}
+
+/// 解析 DNS 应答，取优先级最高（同优先级取权重最大）的 SRV。
+fn parse_srv_response(resp: &[u8], query: &[u8]) -> Option<SrvTarget> {
+    if resp.len() < 12 || resp[0..2] != query[0..2] {
+        return None;
+    }
+    let flags = u16::from_be_bytes([resp[2], resp[3]]);
+    if flags & 0x000F != 0 {
+        return None; // rcode != 0
+    }
+    let qd = u16::from_be_bytes([resp[4], resp[5]]) as usize;
+    let an = u16::from_be_bytes([resp[6], resp[7]]) as usize;
+    let mut pos = 12usize;
+    for _ in 0..qd {
+        skip_name(resp, &mut pos)?;
+        pos += 4; // qtype + qclass
+    }
+    let mut best: Option<SrvTarget> = None;
+    for _ in 0..an {
+        skip_name(resp, &mut pos)?;
+        if pos + 10 > resp.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([resp[pos], resp[pos + 1]]);
+        let _class = u16::from_be_bytes([resp[pos + 2], resp[pos + 3]]);
+        let _ttl = u32::from_be_bytes([resp[pos + 4], resp[pos + 5], resp[pos + 6], resp[pos + 7]]);
+        let rdlen = u16::from_be_bytes([resp[pos + 8], resp[pos + 9]]) as usize;
+        pos += 10;
+        if pos + rdlen > resp.len() {
+            break;
+        }
+        if rtype == 33 && rdlen >= 6 {
+            let priority = u16::from_be_bytes([resp[pos], resp[pos + 1]]);
+            let weight = u16::from_be_bytes([resp[pos + 2], resp[pos + 3]]);
+            let port = u16::from_be_bytes([resp[pos + 4], resp[pos + 5]]);
+            let mut npos = pos + 6;
+            if let Some(name) = read_name(resp, &mut npos) {
+                let host = name.trim_end_matches('.').to_string();
+                let better = best
+                    .as_ref()
+                    .map(|b| priority < b.priority || (priority == b.priority && weight > b.weight))
+                    .unwrap_or(true);
+                if better {
+                    best = Some(SrvTarget {
+                        host,
+                        port,
+                        priority,
+                        weight,
+                    });
+                }
+            }
+        }
+        pos += rdlen;
+    }
+    best
+}
+
+/// 跳过（可能压缩的）域名。
+fn skip_name(data: &[u8], pos: &mut usize) -> Option<()> {
+    loop {
+        if *pos >= data.len() {
+            return None;
+        }
+        let len = data[*pos];
+        if len & 0xC0 == 0xC0 {
+            *pos += 2;
+            return Some(());
+        }
+        *pos += 1;
+        if len == 0 {
+            return Some(());
+        }
+        if len & 0xC0 != 0 {
+            return None;
+        }
+        *pos += len as usize;
+        if *pos > data.len() {
+            return None;
+        }
+    }
+}
+
+/// 读取（可能压缩的）域名。
+fn read_name(data: &[u8], pos: &mut usize) -> Option<String> {
+    let mut out = String::new();
+    let mut jumps = 0;
+    let mut next: Option<usize> = None;
+    loop {
+        if *pos >= data.len() {
+            return None;
+        }
+        let len = data[*pos];
+        if len & 0xC0 == 0xC0 {
+            if *pos + 1 >= data.len() {
+                return None;
+            }
+            let ptr = (((len & 0x3F) as usize) << 8) | data[*pos + 1] as usize;
+            *pos += 2;
+            if next.is_none() {
+                next = Some(*pos);
+            }
+            jumps += 1;
+            if jumps > 10 || ptr >= data.len() {
+                return None;
+            }
+            *pos = ptr;
+            continue;
+        }
+        *pos += 1;
+        if len == 0 {
+            break;
+        }
+        if *pos + len as usize > data.len() {
+            return None;
+        }
+        if !out.is_empty() {
+            out.push('.');
+        }
+        out.push_str(&String::from_utf8_lossy(&data[*pos..*pos + len as usize]));
+        *pos += len as usize;
+    }
+    if let Some(p) = next {
+        *pos = p;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn srv_response_parses_compressed_name() {
+        // 手搓一个 DNS 应答：1 个问题 + 1 个 SRV 回答，目标名用压缩指针指回问题
+        let mut resp = vec![
+            0x12, 0x34, // ID（和 query 一致）
+            0x81, 0x80, // flags: response + RD + RA
+            0, 1, 0, 1, 0, 0, 0, 0,
+        ];
+        // 问题：_minecraft._tcp.example.com
+        for label in ["_minecraft", "_tcp", "example", "com"] {
+            resp.push(label.len() as u8);
+            resp.extend_from_slice(label.as_bytes());
+        }
+        resp.push(0);
+        resp.extend_from_slice(&33u16.to_be_bytes());
+        resp.extend_from_slice(&1u16.to_be_bytes());
+        // 回答：名字压缩指针 -> offset 12
+        resp.extend_from_slice(&0xC00Cu16.to_be_bytes());
+        resp.extend_from_slice(&33u16.to_be_bytes()); // SRV
+        resp.extend_from_slice(&1u16.to_be_bytes()); // IN
+        resp.extend_from_slice(&60u32.to_be_bytes()); // TTL
+        let mut rdata = vec![0, 5, 0, 10]; // priority=5, weight=10
+        rdata.extend_from_slice(&25570u16.to_be_bytes());
+        // target = mc.example.com（不压缩，简单编码）
+        for label in ["mc", "example", "com"] {
+            rdata.push(label.len() as u8);
+            rdata.extend_from_slice(label.as_bytes());
+        }
+        rdata.push(0);
+        resp.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        resp.extend_from_slice(&rdata);
+        let query = vec![0x12, 0x34];
+        let got = parse_srv_response(&resp, &query).unwrap();
+        assert_eq!(got.host, "mc.example.com");
+        assert_eq!(got.port, 25570);
+        assert_eq!(got.priority, 5);
+    }
+
+    #[test]
+    fn srv_skips_ip_and_ipv6() {
+        assert!(resolve_srv("192.168.1.1").is_none());
+        assert!(resolve_srv("::1").is_none());
+    }
 
     #[test]
     fn varint_roundtrip_small() {

@@ -107,6 +107,80 @@ impl CrashReport {
         std::fs::write(path, text)
     }
 
+    /// 导出 zip 错误报告（PCL 的「导出错误报告」zip）。
+    ///
+    /// 包含：分析报告、游戏日志 latest.log、崩溃报告目录里最新的 txt、
+    /// 以及启动器运行日志。所有条目都做路径清理，避免绝对路径写进 zip。
+    pub fn save_zip(
+        &self,
+        path: &std::path::Path,
+        instance_dir: Option<&std::path::Path>,
+        launcher_logs: &[String],
+    ) -> std::io::Result<()> {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::File::create(path)?;
+        let mut zip = zip::ZipWriter::new(file);
+        let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+
+        let mut report = String::from("==== BCL 崩溃分析报告 ====\n");
+        report.push_str(&format!(
+            "生成时间：{}\n\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        ));
+        report.push_str(&self.to_text());
+        zip.start_file("crash-report.txt", opts)?;
+        zip.write_all(report.as_bytes())?;
+
+        if !launcher_logs.is_empty() {
+            zip.start_file("launcher.log", opts)?;
+            zip.write_all(launcher_logs.join("\n").as_bytes())?;
+        }
+
+        if let Some(dir) = instance_dir {
+            // 游戏日志
+            for (src, name) in [
+                (dir.join("logs").join("latest.log"), "logs/latest.log"),
+                (dir.join("logs").join("debug.log"), "logs/debug.log"),
+            ] {
+                if let Ok(data) = std::fs::read(&src) {
+                    zip.start_file(name, opts)?;
+                    zip.write_all(&data)?;
+                }
+            }
+            // 最新的 3 个崩溃报告
+            let crash_dir = dir.join("crash-reports");
+            if let Ok(rd) = std::fs::read_dir(&crash_dir) {
+                let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
+                    .flatten()
+                    .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("txt"))
+                    .filter_map(|e| {
+                        e.metadata()
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .map(|t| (t, e.path()))
+                    })
+                    .collect();
+                files.sort_by_key(|a| std::cmp::Reverse(a.0));
+                for (i, (_, p)) in files.into_iter().take(3).enumerate() {
+                    if let Ok(data) = std::fs::read(&p) {
+                        let name = p
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("crash.txt");
+                        zip.start_file(format!("crash-reports/{i}-{name}"), opts)?;
+                        zip.write_all(&data)?;
+                    }
+                }
+            }
+        }
+        zip.finish()?;
+        Ok(())
+    }
+
     /// 生成一段可读的报告。
     pub fn to_text(&self) -> String {
         if !self.is_crash {
@@ -458,6 +532,36 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
             text.contains("Java 25"),
             "报告里要写清需要 Java 25：\n{text}"
         );
+    }
+
+    #[test]
+    fn zip_report_contains_all_sections() {
+        let dir = std::env::temp_dir().join(format!("bcl-crashzip-{}", std::process::id()));
+        let inst = dir.join("instance");
+        std::fs::create_dir_all(inst.join("logs")).unwrap();
+        std::fs::create_dir_all(inst.join("crash-reports")).unwrap();
+        std::fs::write(inst.join("logs/latest.log"), b"game log line\n").unwrap();
+        std::fs::write(
+            inst.join("crash-reports/crash-1.txt"),
+            b"---- Minecraft Crash Report ----",
+        )
+        .unwrap();
+        let report = analyze("---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError\n");
+        let out = dir.join("report.zip");
+        report
+            .save_zip(&out, Some(&inst), &["launcher line".to_string()])
+            .unwrap();
+        assert!(out.is_file());
+        let f = std::fs::File::open(&out).unwrap();
+        let mut z = zip::ZipArchive::new(f).unwrap();
+        let names: Vec<String> = (0..z.len())
+            .map(|i| z.by_index(i).unwrap().name().to_string())
+            .collect();
+        assert!(names.contains(&"crash-report.txt".to_string()));
+        assert!(names.contains(&"launcher.log".to_string()));
+        assert!(names.contains(&"logs/latest.log".to_string()));
+        assert!(names.iter().any(|n| n.starts_with("crash-reports/")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
