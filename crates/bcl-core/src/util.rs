@@ -288,6 +288,14 @@ where
 // 外部程序
 // ---------------------------------------------------------------------------
 
+/// 取两个标记之间的子串（PCL `StringUtils.Between`），找不到返回 None。
+pub fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let start = text.find(open)? + open.len();
+    let rest = &text[start..];
+    let end = rest.find(close)?;
+    Some(&rest[..end])
+}
+
 /// 把浏览器拖入的 `file:///` 文本转成本地路径（PCL `DragHelper` 的等价物）。
 pub fn file_url_to_path(text: &str) -> Option<std::path::PathBuf> {
     let t = text.trim().trim_matches('"');

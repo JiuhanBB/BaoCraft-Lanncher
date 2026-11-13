@@ -105,7 +105,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 |---|---|---|
 | F1 | 服务器列表 + SLP Ping | ✅ |
 | F2 | DNS SRV 解析 | ✅ | `server.rs` 纯 Rust UDP DNS（无第三方依赖），真实验证 2b2t.org → connect.2b2t.org:25565、hypixel.net → mc.hypixel.net:25565 |
-| F3 | EasyTier P2P 组网（创建/加入房间、邀请码容错、节点、模块自动更新） | ❌ 需打包外部二进制 |
+| F3 | 邀请码容错逻辑（生成/提取/O→0 I→1/v1 兼容/HMCL 与 CE 识别/版本校验） | 🚧 `invite.rs` 已实现；EasyTier 二进制编排需外部程序，未做 |
 | F4 | 剪贴板监听自动询问加入 | ⏭ 开源版本身禁用 |
 
 ### G. 界面 / 个性化
@@ -115,7 +115,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | G1 | Material You 动态色板 + 深浅主题 | ✅ （自研，非 PCL 的 HSL 15 主题，属设计升级） |
 | G2 | 主题 HSL 四滑条 / 15 个主题 / 隐藏主题解锁 | ⏭ 解锁体系是赞助运营，不做 |
 | G3 | 彩色渐变背景开关 / 窗口不透明度 | `UiBackgroundColorful` | 🚧 彩色背景已接，不透明度与背景图未做 |
-| G4 | 背景音乐（NAudio 洗牌/音量/联动游戏启停/进度环） | ❌ `UiMusic*` 死键；Linux 缺 `libasound2-dev`，需可选 feature |
+| G4 | 背景音乐（洗牌/音量/联动游戏启停/下一曲/自动播放） | ✅ | `music.rs` 调系统播放器（ffplay/mpv/aplay/vlc），无播放器时优雅降级；进度环未做 |
 | G5 | 标题栏（无/默认/文本/图片、居左） | ✅ | `UiLogoType/Text/Left` 生效 |
 | G6 | 自定义主页 25 预设 / 本地 XAML / 联网版本化缓存 / 24 种 CustomEvent 事件 | ❌ BCL 用仪表盘取代，属设计差异 |
 | G7 | 功能隐藏（主页面 + F12 恢复） | ✅ | `UiHiddenPage*` 生效，F12 临时显示 |
@@ -269,6 +269,16 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 - **C2 组合兼容检查**：`loaders.rs` 8 组件规则（四加载器互斥、
   OptiFabric 需要 Fabric、Fabric API 需要 Fabric/Quilt、OptiFine 冲突、
   LiteLoader 仅 1.12.2- 且只配 Forge），下载页显示红色冲突并禁用安装。
+
+## 2m. 本轮（Round 14）已补
+
+- **G4 背景音乐**：新模块 `music.rs`（播放列表扫描、Fisher-Yates 洗牌、
+  避免连续重复、音量、暂停/恢复/下一曲、自动切曲、游戏启停联动），
+  调用系统播放器 ffplay/mpv/aplay/vlc，不引入音频库（避免 Linux 缺
+  `libasound2-dev` 编译失败）；顶栏控制 + 设置页卡片 + `UiMusic*` 六键全接线。
+- **F3 邀请码逻辑**：新模块 `invite.rs`（生成、从完整消息提取、O→0/I→1、
+  v1 补 `-0105E`、HMCL/PCL CE 识别、版本校验），10 个单测含真实格式往返。
+  EasyTier 二进制编排属外部程序，保留为计划项。
 
 ## 3. 实施顺序（后续轮次）
 
