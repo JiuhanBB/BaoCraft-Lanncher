@@ -62,9 +62,14 @@ fn main() -> anyhow::Result<()> {
         &cancel,
     )?;
     println!("解出 {got} 个文件");
-    for rel in ["1.16.5.json", "mods/sodium.jar", "config/a.cfg"] {
+    for rel in ["mods/sodium.jar", "config/a.cfg"] {
         anyhow::ensure!(dest.join(rel).is_file(), "{rel} 应当被还原");
     }
+    // 版本 JSON 不还原：导入时会按 mc_version + 加载器重新生成一份
+    anyhow::ensure!(
+        !dest.join("1.16.5.json").exists(),
+        "版本 JSON 不该被还原（会重新生成）"
+    );
     anyhow::ensure!(!dest.join("bcl-export.json").exists(), "元数据不应解出");
     // 被排除的 saves 不应出现（rules 里写了 saves，所以其实应该出现）
     println!(

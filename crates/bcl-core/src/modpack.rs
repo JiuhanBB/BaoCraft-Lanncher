@@ -665,6 +665,17 @@ pub fn extract_overrides_with_base(
             if name_str == "bcl-export.json" {
                 continue;
             }
+            // 根目录的版本 JSON（`<原id>.json`）不用还原：导入时会按包里的
+            // mc_version + 加载器重新装一个能用的，留着只是版本目录里一个
+            // 没人引用的多余文件。版本目录里的根级 json 只有两种：
+            // `<id>.json`（版本本体）和 `bcl-settings.json`（设置），
+            // 所以规则就是「根级 json 且不是 bcl- 开头的都跳过」。
+            if !name_str.contains('/')
+                && name_str.ends_with(".json")
+                && !name_str.starts_with("bcl-")
+            {
+                continue;
+            }
             name_str.as_str()
         } else {
             let Some(prefix) = overrides
@@ -1008,11 +1019,47 @@ mod tests {
         let cancel = crate::loader::CancelToken::new();
         let n = extract_overrides_with_base(&zip_path, &dest, &plan.overrides, &plan.base, &cancel)
             .unwrap();
-        assert_eq!(n, 3, "应解出 3 个文件（json + mods + config）");
-        assert!(dest.join("1.16.5.json").is_file());
+        // 版本 JSON 不还原（导入会重新生成），只解出 mods 与 config
+        assert_eq!(n, 2, "应解出 2 个文件（mods + config）");
+        assert!(!dest.join("1.16.5.json").exists(), "版本 JSON 不该被还原");
         assert!(dest.join("mods/a.jar").is_file());
         assert!(dest.join("config/b.cfg").is_file());
         assert!(!dest.join("bcl-export.json").exists(), "元数据不应被解出");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bcl_import_skips_version_json_but_keeps_settings() {
+        let dir = std::env::temp_dir().join(format!("bcl-mpver-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("pack.zip");
+        write_zip(
+            &zip_path,
+            &[
+                ("bcl-export.json", r#"{"name":"p","version":"1"}"#),
+                (
+                    "1.16.5.json",
+                    r#"{"id":"1.16.5","mainClass":"net.minecraft.client.main.Main"}"#,
+                ),
+                ("bcl-settings.json", r#"{"VersionRam":4096}"#),
+                ("mods/a.jar", "jar"),
+            ],
+        );
+        let plan = parse(&zip_path).unwrap();
+        assert_eq!(plan.info.as_ref().unwrap().format, ModpackFormat::Bcl);
+        let dest = dir.join("out");
+        let cancel = crate::loader::CancelToken::new();
+        let n = extract_overrides_with_base(&zip_path, &dest, &plan.overrides, &plan.base, &cancel)
+            .unwrap();
+        // 只解出 mods 与设置，共 2 个
+        assert_eq!(n, 2, "实际解出 {n} 个");
+        assert!(dest.join("mods/a.jar").is_file());
+        assert!(dest.join("bcl-settings.json").is_file(), "设置文件必须保留");
+        assert!(
+            !dest.join("1.16.5.json").exists(),
+            "版本 JSON 不该被还原（会重新生成）"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
