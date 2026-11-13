@@ -55,7 +55,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     ui,
                     p,
                     &mut app.modpack_path,
-                    "/home/user/Downloads/整合包.zip",
+                    "/home/user/Downloads/整合包.zip 或 .mrpack",
                     460.0,
                 );
                 let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -71,9 +71,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             });
             ui.add_space(4.0);
             ui.label(
-                RichText::new("支持 CurseForge / Modrinth / MultiMC / 通用压缩包")
-                    .size(11.0)
-                    .color(p.text_faint),
+                RichText::new(
+                    "支持 CurseForge / Modrinth(.mrpack) / HMCL / MCBBS / MultiMC / 通用压缩包",
+                )
+                .size(11.0)
+                .color(p.text_faint),
             );
         });
     }

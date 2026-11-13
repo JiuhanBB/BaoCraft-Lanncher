@@ -1167,8 +1167,18 @@ impl App {
         };
 
         let loader = self.loader_kind;
-        // Forge / NeoForge 需要 Java
-        let java_path = bcl_core::java::select_best(&self.java_list, 8).map(|j| j.path.clone());
+        // Forge / NeoForge 的 installer 需要用目标游戏版本要求的 Java 跑
+        // （1.20 的 Forge 安装器要 Java 17+，固定用 Java 8 会直接失败）
+        let required_major = bcl_core::java::required_major_for(&mc);
+        let java_path =
+            bcl_core::java::select_best(&self.java_list, required_major).map(|j| j.path.clone());
+        if loader.needs_installer() && java_path.is_none() {
+            self.hint_error(format!(
+                "没有找到满足要求的 Java {required_major}，装 {:?} 会失败；请先在设置里安装 Java",
+                loader.name()
+            ));
+            return;
+        }
         if loader.needs_installer() && java_path.is_none() {
             self.hint_error("安装 Forge/NeoForge 需要先配置 Java");
             return;
@@ -2390,8 +2400,9 @@ impl App {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
-        if ext != "zip" {
-            self.hint_error("整合包需要是 .zip 文件");
+        // Modrinth 的官方后缀是 .mrpack；CurseForge / HMCL / MCBBS 用 .zip
+        if ext != "zip" && ext != "mrpack" {
+            self.hint_error("整合包需要是 .zip 或 .mrpack 文件");
             return;
         }
 
@@ -2402,7 +2413,22 @@ impl App {
                 return;
             }
         };
-        let java_path = bcl_core::java::select_best(&self.java_list, 8).map(|j| j.path.clone());
+        // 先解析一遍拿到游戏版本，按它选 Java（1.20 的 Forge 安装器要 Java 17+，
+        // 固定用 Java 8 会直接失败）
+        let required_major = bcl_core::modpack::parse(&path)
+            .ok()
+            .and_then(|p| p.info)
+            .and_then(|i| i.mc_version)
+            .map(|v| bcl_core::java::required_major_for(&v))
+            .unwrap_or(8);
+        let java_path =
+            bcl_core::java::select_best(&self.java_list, required_major).map(|j| j.path.clone());
+        if java_path.is_none() {
+            self.hint_error(format!(
+                "没有找到满足要求的 Java {required_major}，导入会失败；请先在设置里安装 Java"
+            ));
+            return;
+        }
 
         let name = path
             .file_stem()
