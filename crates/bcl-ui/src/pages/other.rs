@@ -241,6 +241,41 @@ fn about_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
             ui.add_space(12.0);
 
+            widgets::card_titled(ui, p, "反馈", |ui| {
+                ui.label(
+                    RichText::new("提交问题前请附上日志，并先搜索是否已有相同 Issue")
+                        .size(12.0)
+                        .color(p.text_dim),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if widgets::ghost_button(ui, p, "GitHub Issues").clicked() {
+                        let _ = util::open_url(
+                            "https://github.com/JiuhanBB/BaoCraft-Lanncher/issues",
+                        );
+                    }
+                    if widgets::ghost_button(ui, p, "打开日志目录").clicked() {
+                        let _ = util::open_folder(&bcl_core::paths::PATHS.logs);
+                    }
+                    if widgets::ghost_button(ui, p, "复制系统诊断").clicked() {
+                        let info = bcl_core::util::system_diagnostics().join("\n");
+                        bcl_core::util::copy_to_clipboard(&info);
+                        app.log("已输出系统诊断信息到日志");
+                        for line in bcl_core::util::system_diagnostics() {
+                            app.log(line);
+                        }
+                        app.hint_success("系统诊断已复制到剪贴板");
+                    }
+                });
+                ui.label(
+                    RichText::new("提示：上传 bcl-YYYY-MM-DD.log 而不是截图")
+                        .size(11.0)
+                        .color(p.text_faint),
+                );
+            });
+
+            ui.add_space(12.0);
+
             widgets::card_titled(ui, p, "路线图", |ui| {
                 for (done, text) in [
                     (true, "Windows / Linux 桌面端"),
