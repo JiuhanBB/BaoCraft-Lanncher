@@ -388,6 +388,9 @@ pub struct App {
     pub server_pinging: bool,
     pub server_input: String,
     pub server_name_input: String,
+    /// 邀请码输入与解析结果（F3）
+    pub invite_input: String,
+    pub invite_result: Option<String>,
 
     // 加载器安装
     pub loader_kind: LoaderKind,
@@ -554,6 +557,8 @@ impl App {
             server_pinging: false,
             server_input: String::new(),
             server_name_input: String::new(),
+            invite_input: String::new(),
+            invite_result: None,
             loader_kind: LoaderKind::Fabric,
             loader_mc: String::new(),
             loader_versions: Vec::new(),
