@@ -380,9 +380,15 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
-    // 标签切换
-    ui.horizontal(|ui| {
-        for (tab, label) in [(InstanceTab::Overview, "概览"), (InstanceTab::Mods, "模组")] {
+    // 标签切换（D3：PCL 版本设置 6 子页里的 5 个）
+    ui.horizontal_wrapped(|ui| {
+        for (tab, label) in [
+            (InstanceTab::Overview, "概览"),
+            (InstanceTab::Mods, "模组"),
+            (InstanceTab::Settings, "设置"),
+            (InstanceTab::Modify, "修改"),
+            (InstanceTab::Export, "导出"),
+        ] {
             let selected = app.instance_tab == tab;
             let color = if selected { p.primary } else { p.text_dim };
             let resp = ui.add(
@@ -409,7 +415,150 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     match app.instance_tab {
         InstanceTab::Overview => overview(app, ui, p, &inst),
         InstanceTab::Mods => mods_tab(app, ui, p, &inst),
+        InstanceTab::Settings => settings_tab(app, ui, p, &inst),
+        InstanceTab::Modify => modify_tab(app, ui, p, &inst),
+        InstanceTab::Export => export_tab(app, ui, p, &inst),
     }
+}
+
+/// D3：版本设置子页（把原来概览里的独立设置搬过来，并补常用项）。
+fn settings_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
+    widgets::card_titled(ui, p, "启动选项", |ui| {
+        let mut settings = inst.load_settings();
+        widgets::kv_row(ui, p, "版本 ID", &inst.id);
+        widgets::kv_row(ui, p, "游戏版本", &inst.mc_version);
+        widgets::kv_row(ui, p, "加载器", inst.loader.name());
+        widgets::kv_row(ui, p, "所需 Java", &format!("Java {}", inst.java_major));
+        ui.add_space(8.0);
+        let mut ram = settings.get_i64("VersionRam", 0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("内存（MB，0=跟随全局）")
+                    .size(12.5)
+                    .color(p.text_dim),
+            );
+            ui.add(egui::Slider::new(&mut ram, 0..=32768).clamping(egui::SliderClamping::Always));
+        });
+        let mut server = settings.get_string("VersionServerEnter");
+        widgets::text_input(ui, p, &mut server, "启动后自动进入服务器", 320.0);
+        let mut title = settings.get_string("VersionArgumentTitle");
+        widgets::text_input(ui, p, &mut title, "窗口标题（支持 {version} 标记）", 320.0);
+        let mut login = settings.get_i64("VersionServerLogin", 0).clamp(0, 4);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("登录方式").size(12.5).color(p.text_dim));
+            egui::ComboBox::from_id_salt("settings-login")
+                .selected_text(
+                    RichText::new(match login {
+                        1 => "仅正版",
+                        2 => "仅离线",
+                        3 => "统一通行证",
+                        4 => "第三方认证",
+                        _ => "正版或离线",
+                    })
+                    .size(12.5),
+                )
+                .show_ui(ui, |ui| {
+                    for (v, label) in [
+                        (0i64, "正版或离线"),
+                        (1, "仅正版"),
+                        (2, "仅离线"),
+                        (3, "统一通行证"),
+                        (4, "第三方认证"),
+                    ] {
+                        ui.selectable_value(&mut login, v, label);
+                    }
+                });
+        });
+        ui.add_space(10.0);
+        if widgets::primary_button(ui, p, "保存设置").clicked() {
+            settings.set("VersionRam", ram);
+            settings.set("VersionServerEnter", server);
+            settings.set("VersionArgumentTitle", title);
+            settings.set("VersionServerLogin", login);
+            match inst.save_settings(&settings) {
+                Ok(()) => app.hint_success("已保存版本设置"),
+                Err(e) => app.hint_error(format!("保存失败：{e}")),
+            }
+        }
+        ui.label(
+            RichText::new("更完整的 Java 区间 / GC / JVM 参数 / 版本隔离在「概览」页")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+    });
+}
+
+/// D3：版本修改子页（补全 / 重装 / 换加载器）。
+fn modify_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
+    widgets::card_titled(ui, p, "版本修改", |ui| {
+        ui.label(
+            RichText::new("这里的操作会改动本地文件，请先确认版本不再需要旧数据")
+                .size(12.0)
+                .color(p.warning),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if widgets::primary_button(ui, p, "补全文件").clicked() {
+                app.repair_instance();
+            }
+            if widgets::ghost_button(ui, p, "重装客户端 jar").clicked() {
+                app.reinstall_instance(&inst.id);
+            }
+            if widgets::ghost_button(ui, p, "更换加载器").clicked() {
+                app.change_loader(&inst.id);
+            }
+        });
+        ui.add_space(10.0);
+        widgets::kv_row(
+            ui,
+            p,
+            "主类",
+            inst.json
+                .as_ref()
+                .and_then(|j| j.main_class.as_deref())
+                .unwrap_or("—"),
+        );
+        widgets::kv_row(
+            ui,
+            p,
+            "依赖库",
+            &format!(
+                "{} 个",
+                inst.json.as_ref().map(|j| j.libraries.len()).unwrap_or(0)
+            ),
+        );
+        widgets::kv_row(ui, p, "目录", &inst.dir.to_string_lossy());
+    });
+}
+
+/// D3：导出子页。
+fn export_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
+    widgets::card_titled(ui, p, "导出整合包", |ui| {
+        ui.label(
+            RichText::new("按勾选规则打包，或直接导出完整版本目录")
+                .size(12.0)
+                .color(p.text_dim),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if widgets::primary_button(ui, p, "配置并导出").clicked() {
+                app.open_export_config();
+            }
+            if widgets::ghost_button(ui, p, "快速导出（全部）").clicked() {
+                app.export_instance();
+            }
+            if widgets::ghost_button(ui, p, "导出启动脚本").clicked() {
+                app.export_launch_script(inst);
+            }
+        });
+        ui.add_space(8.0);
+        widgets::kv_row(ui, p, "占用", &bcl_core::util::format_bytes(inst.size));
+        ui.label(
+            RichText::new("导出配置保存在版本目录的 bcl-export.json")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+    });
 }
 
 fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {

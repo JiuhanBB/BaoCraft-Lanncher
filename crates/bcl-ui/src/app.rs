@@ -80,6 +80,12 @@ impl Page {
 pub enum InstanceTab {
     Overview,
     Mods,
+    /// 版本设置（D3）
+    Settings,
+    /// 版本修改（D3）
+    Modify,
+    /// 整合包导出（D3）
+    Export,
 }
 
 /// 下载页的子标签。
