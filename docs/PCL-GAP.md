@@ -383,6 +383,15 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 五类资源安装 | 只有 `Mod + Modrinth` 有安装按钮，`download_resource` 零调用 | `resources::install` 统一入口，资源包/光影/数据包真实落盘（真机验证 `SodiumTranslations.zip`、`ReShaded …zip`） |
 | CurseForge 安装 | 只能搜、永远装不了 | `/v1/mods/{id}/files` + CDN 兜底，无 key 明确报错 |
 
+### Round 9 已修（日志脱敏对齐 PCL）
+
+| 项 | 说明 |
+|---|---|
+| 隐私打码 | 新增 `privacy.rs`，复刻 PCL `FilterAccessToken` / `FilterUserName`：`accessToken xxx` 保留首尾 5 位、当前登录令牌大小写不敏感替换（`uuid == token` 时跳过）、`\Users\xxx` 与 `/Users/xxx` 路径用户名等长打码 |
+| 接入点 | `CrashReport::save_filtered` / `save_zip_filtered`：分析报告、`launcher.log`、`logs/latest.log`、`debug.log`、`crash-reports/*.txt` **全部**脱敏；UI 导出时传入 `auth.access_token` 与 `auth.uuid` |
+| 为什么重要 | 之前用户把错误报告发到群里，里面的 `--accessToken` 是可直接登录的正版令牌，属于**凭据泄露**；这是本轮发现的真实安全问题 |
+| 验证 | 6 个单测（含真实 GBK 无关的令牌边界、大小写、`uuid==token` 跳过、Windows/Unix 路径、短令牌全掩码）+ 1 个 zip 回读测试（断言 zip 内无完整令牌、无用户名） |
+
 ### Round 8 已修（编码处理对齐 PCL）
 
 | 项 | 说明 |

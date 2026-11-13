@@ -47,6 +47,7 @@ pub mod modrinth;
 pub mod mods;
 pub mod music;
 pub mod paths;
+pub mod privacy;
 pub mod resources;
 pub mod server;
 pub mod skin;

@@ -250,13 +250,23 @@ impl CrashReport {
 
     /// 把分析结果写成报告文件（对标 PCL 的 `CrashAnalyzer.Output`）。
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        self.save_filtered(path, None, None)
+    }
+
+    /// 保存分析报告，并按 [`crate::privacy::sanitize`] 脱敏令牌与用户名。
+    pub fn save_filtered(
+        &self,
+        path: &std::path::Path,
+        token: Option<&str>,
+        uuid: Option<&str>,
+    ) -> std::io::Result<()> {
         let mut text = String::new();
         text.push_str("==== BCL 崩溃分析报告 ====\n");
         text.push_str(&format!(
             "生成时间：{}\n\n",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
         ));
-        text.push_str(&self.to_text());
+        text.push_str(&crate::privacy::sanitize(&self.to_text(), token, uuid));
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -273,6 +283,18 @@ impl CrashReport {
         instance_dir: Option<&std::path::Path>,
         launcher_logs: &[String],
     ) -> std::io::Result<()> {
+        self.save_zip_filtered(path, instance_dir, launcher_logs, None, None)
+    }
+
+    /// 同 [`Self::save_zip`]，但把所有文本先做脱敏（分享给别人时用）。
+    pub fn save_zip_filtered(
+        &self,
+        path: &std::path::Path,
+        instance_dir: Option<&std::path::Path>,
+        launcher_logs: &[String],
+        token: Option<&str>,
+        uuid: Option<&str>,
+    ) -> std::io::Result<()> {
         use std::io::Write;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -287,13 +309,14 @@ impl CrashReport {
             "生成时间：{}\n\n",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
         ));
-        report.push_str(&self.to_text());
+        report.push_str(&crate::privacy::sanitize(&self.to_text(), token, uuid));
         zip.start_file("crash-report.txt", opts)?;
         zip.write_all(report.as_bytes())?;
 
         if !launcher_logs.is_empty() {
             zip.start_file("launcher.log", opts)?;
-            zip.write_all(launcher_logs.join("\n").as_bytes())?;
+            let logs = crate::privacy::sanitize(&launcher_logs.join("\n"), token, uuid);
+            zip.write_all(logs.as_bytes())?;
         }
 
         if let Some(dir) = instance_dir {
@@ -304,7 +327,10 @@ impl CrashReport {
             ] {
                 if let Ok(data) = std::fs::read(&src) {
                     zip.start_file(name, opts)?;
-                    zip.write_all(&data)?;
+                    // 游戏日志同样可能带令牌/路径，一并脱敏
+                    let text =
+                        crate::privacy::sanitize(&String::from_utf8_lossy(&data), token, uuid);
+                    zip.write_all(text.as_bytes())?;
                 }
             }
             // 最新的 3 个崩溃报告
@@ -328,7 +354,9 @@ impl CrashReport {
                             .and_then(|s| s.to_str())
                             .unwrap_or("crash.txt");
                         zip.start_file(format!("crash-reports/{i}-{name}"), opts)?;
-                        zip.write_all(&data)?;
+                        let text =
+                            crate::privacy::sanitize(&String::from_utf8_lossy(&data), token, uuid);
+                        zip.write_all(text.as_bytes())?;
                     }
                 }
             }
@@ -863,6 +891,45 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
             text.contains("Java 25"),
             "报告里要写清需要 Java 25：\n{text}"
         );
+    }
+
+    #[test]
+    fn zip_report_masks_tokens_and_user_names() {
+        let dir = std::env::temp_dir().join(format!("bcl-crzipmask-{}", std::process::id()));
+        let inst = dir.join("inst");
+        std::fs::create_dir_all(inst.join("logs")).unwrap();
+        let token = "0f3a9b8c7d6e5f4a3b2c1d0e9f8a7b6c";
+        std::fs::write(
+            inst.join("logs/latest.log"),
+            format!("--accessToken {token}\nC:/Users/bob/game\n"),
+        )
+        .unwrap();
+        let report = analyze("---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError\n");
+        let zip_path = dir.join("r.zip");
+        report
+            .save_zip_filtered(
+                &zip_path,
+                Some(&inst),
+                &[format!("launcher --accessToken {token}")],
+                Some(token),
+                Some("uuid-x"),
+            )
+            .unwrap();
+        // 读回 zip 检查
+        let f = std::fs::File::open(&zip_path).unwrap();
+        let mut z = zip::ZipArchive::new(f).unwrap();
+        let mut all = String::new();
+        for i in 0..z.len() {
+            use std::io::Read;
+            let mut e = z.by_index(i).unwrap();
+            let mut s = String::new();
+            e.read_to_string(&mut s).unwrap();
+            all.push_str(&s);
+        }
+        assert!(!all.contains(token), "zip 里不应出现完整令牌");
+        assert!(!all.contains("bob"), "zip 里不应出现用户名");
+        assert!(all.contains("*****") || all.contains("**"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

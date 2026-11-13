@@ -4464,7 +4464,10 @@ impl App {
                             "crash-{}.txt",
                             chrono::Local::now().format("%Y%m%d-%H%M%S")
                         ));
-                        match report.save(&path) {
+                        // 分享给别人前先脱敏（令牌 / 用户名）
+                        let token = self.auth.access_token.clone();
+                        let uuid = self.auth.uuid.clone();
+                        match report.save_filtered(&path, Some(&token), Some(&uuid)) {
                             Ok(()) => self.hint_success(format!("已保存：{}", path.display())),
                             Err(e) => self.hint_error(format!("保存失败：{e}")),
                         }
@@ -4480,7 +4483,15 @@ impl App {
                             .and_then(|id| self.instances.iter().find(|i| &i.id == id))
                             .map(|i| i.dir.clone())
                             .or_else(|| self.current_instance().map(|i| i.dir.clone()));
-                        match report.save_zip(&path, inst_dir.as_deref(), &self.log) {
+                        let token = self.auth.access_token.clone();
+                        let uuid = self.auth.uuid.clone();
+                        match report.save_zip_filtered(
+                            &path,
+                            inst_dir.as_deref(),
+                            &self.log,
+                            Some(&token),
+                            Some(&uuid),
+                        ) {
                             Ok(()) => self.hint_success(format!("已导出：{}", path.display())),
                             Err(e) => self.hint_error(format!("导出失败：{e}")),
                         }
