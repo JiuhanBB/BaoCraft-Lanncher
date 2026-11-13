@@ -467,6 +467,8 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 现代版本 | 正确 | `AssetMode::Objects` 保持原样 |
 | 验证 | — | `examples/asset_mode_check` 用**真实 Mojang 索引**断言三种模式：1.6.4 → Virtual、1.5.2 → Resources、1.20.1 → Objects，并打印映射后的真实路径；另有 3 个单测 |
 
+补充：整合包实例现在**强制开启版本隔离**（`VersionArgumentIndieV2=true`）。否则覆盖文件与 Mod 落在版本目录里、游戏却读全局目录，等于白装（PCL 对整合包实例同样强制隔离）。`examples/modpack_rollback` 里加了断言，实测写入成功。
+
 ### Round 13 已修（MCBBS addons / 加载器链 / 失败回滚 / 移除 CI）
 
 | 项 | 之前 | 现在 |

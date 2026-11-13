@@ -104,5 +104,22 @@ async fn main() -> anyhow::Result<()> {
             "✗ 成功路径异常"
         }
     );
+
+    // 整合包实例必须开版本隔离，否则覆盖文件与 Mod 落在版本目录里却读不到
+    let settings_path = made.join("bcl-settings.json");
+    let settings = std::fs::read_to_string(&settings_path).unwrap_or_default();
+    let indie = serde_json::from_str::<serde_json::Value>(&settings)
+        .ok()
+        .and_then(|v| v["VersionArgumentIndieV2"].as_bool())
+        .unwrap_or(false);
+    println!("版本隔离已开启：{indie}");
+    println!(
+        "{}",
+        if indie {
+            "✓ 整合包实例已强制隔离"
+        } else {
+            "✗ 未写入隔离设置"
+        }
+    );
     Ok(())
 }

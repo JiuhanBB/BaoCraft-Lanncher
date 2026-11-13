@@ -1088,18 +1088,26 @@ pub async fn install(
     let instance_dir = PATHS.version_dir(&instance_id);
     crate::util::create_dir_all(&instance_dir)?;
 
-    // 整合包自带的 JVM / 游戏参数写进版本设置（PCL 写 Setup.ini 的同类信息）
-    if !info.java_args.is_empty() || !info.game_args.is_empty() {
+    // 版本设置：整合包必须开版本隔离，否则覆盖文件/Mod 落在版本目录里
+    // 但游戏读的是全局目录，等于白装（PCL 对整合包实例同样强制隔离）；
+    // 顺带把整合包自带的 JVM / 游戏参数写进去。
+    {
         let inst = crate::instance::Instance::new(&instance_id, &instance_dir);
         let mut settings = inst.load_settings();
+        settings.set("VersionArgumentIndieV2", true);
         if !info.java_args.is_empty() {
             settings.set("VersionAdvanceJvm", info.java_args.clone());
         }
         if !info.game_args.is_empty() {
             settings.set("VersionAdvanceGame", info.game_args.clone());
         }
-        let _ = inst.save_settings(&settings);
-        task.set_message("写入整合包启动参数");
+        match inst.save_settings(&settings) {
+            Ok(()) => {
+                task.set_message("写入整合包版本设置");
+                log::info!("整合包实例 {instance_id}：已开启版本隔离");
+            }
+            Err(e) => log::warn!("写入版本设置失败：{e}"),
+        }
     }
 
     // 4~5. 下载模组 + 解压覆盖文件
