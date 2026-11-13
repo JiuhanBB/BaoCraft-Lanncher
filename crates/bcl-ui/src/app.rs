@@ -390,6 +390,8 @@ pub struct App {
     pending_relaunch_after_java: bool,
     /// N8：待恢复的上次选中版本 id
     pending_version_select: String,
+    /// 从「无法启动」弹窗点了「自动下载 Java」：装好后自动重试启动
+    retry_launch_after_java: bool,
     /// BCL_AUTOLAUNCH：等实例和 Java 都就绪后再自动启动（截图 / 自动化用）
     pending_autolaunch: bool,
 
@@ -584,6 +586,7 @@ impl App {
             java_needed: None,
             pending_relaunch_after_java: false,
             pending_version_select: String::new(),
+            retry_launch_after_java: false,
             pending_autolaunch: std::env::var("BCL_AUTOLAUNCH").is_ok(),
             download_tab: DownloadTab::Game,
             manifest: None,
@@ -917,6 +920,12 @@ impl App {
                     configured.push(std::path::PathBuf::from(v));
                 }
             }
+            // 当前列表里的（含刚装好的）也要探测，避免只信任可能过期的持久化数据
+            for j in &self.java_list {
+                configured.push(j.path.clone());
+            }
+            configured.sort();
+            configured.dedup();
             let removed: Vec<String> = self
                 .settings
                 .get("SystemJavaRemoved")
@@ -3326,12 +3335,21 @@ impl App {
                     self.java_list.push((*j).clone());
                     self.java_list.sort_by_key(|a| std::cmp::Reverse(a.major));
                 }
+                // 先落盘：关闭「自动搜索」时 refresh_java 会按持久化列表重建，
+                // 不先写进去，刚装好的 Java 会被覆盖掉。
+                self.persist_java_list();
                 self.launch_error = None;
                 self.java_needed = None;
                 self.pending_relaunch_after_java = false;
                 self.refresh_java();
                 self.refresh_instances();
-                self.hint("Java 已就绪，现在可以直接点「启动游戏」");
+                if self.retry_launch_after_java {
+                    self.retry_launch_after_java = false;
+                    self.hint("Java 已就绪，正在重试启动…");
+                    self.launch_game();
+                } else {
+                    self.hint("Java 已就绪，现在可以直接点「启动游戏」");
+                }
             }
             Msg::Java(list) => {
                 self.java_scanning = false;
@@ -4297,6 +4315,9 @@ impl App {
                     }
                     if let Some(major) = self.java_needed {
                         if widgets::primary_button(ui, p, "自动下载 Java").clicked() {
+                            // PCL 的 SelectOrDownloadJava 是内嵌在启动流程里的：
+                            // 下载完会继续启动，用户不用再点一次
+                            self.retry_launch_after_java = true;
                             self.auto_install_java(major);
                         }
                     }
@@ -4307,6 +4328,7 @@ impl App {
                     if widgets::ghost_button(ui, p, "关闭").clicked() {
                         self.launch_error = None;
                         self.java_needed = None;
+                        self.retry_launch_after_java = false;
                     }
                 });
             });

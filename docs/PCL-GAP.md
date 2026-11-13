@@ -469,6 +469,8 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **jar 需求与版本上限冲突** | `pick_java` 用 jar 的 `java_major` 做 `required`，但区间下限来自版本号 → 若 jar 是 Java 21、版本号称最高 8，会给出自相矛盾的错误 | 下限取 `max(版本下限, jar 需求)`；若与上限冲突则以 jar 为准并丢掉上限（打 warning），不再自相矛盾 |
 | **缺 Java 时给错建议** | "无法启动"弹窗统一用 `inst.java_major` 作为建议版本；1.8.9+OptiFine 需要 Java 8 时，它却建议下载 Java 21（等于白装） | `pick_java` 改为返回 `JavaPickError{message, suggested_major}`：上限冲突时建议 `upper-1`（Java 8），其它情况建议 `min`。弹窗的「自动下载 Java」据此装**正确的版本** |
 | **Java 8 能否自动下载** | 未验证过 | 实测 `choose_component(8)` → `jre-legacy`，并**真实下载安装成功**（`~/.local/share/BCL/runtime/jre-legacy/bin/java` → `1.8.0_202`） |
+| **装完 Java 还要手点一次启动** | PCL 的 `SelectOrDownloadJava` 内嵌在启动流程里，下载完会继续启动；我们只提示"可以点启动游戏" | 从「无法启动」弹窗点「自动下载 Java」会置 `retry_launch_after_java`，装好后**自动重试启动**（用户主动关闭弹窗则清掉意图） |
+| **自动搜索关闭时新装 Java 被覆盖** | `Msg::JavaInstalled` 先塞进列表，紧接着 `refresh_java()`（自动搜索关闭时按持久化列表重建）把它覆盖掉 → 新装的 Java 消失，再启动还是失败 | 安装完成后**先 `persist_java_list()` 再重扫**；重扫时额外把当前列表里的路径一起探测（双保险） |
 | **重复下载 Java** | `auto_install_java` 每次点都重新下载（~40MB）；即使 `runtime/` 里已装好同样的 Java，或另一个版本也需要它 | 对齐 PCL `SelectOrDownloadJava` 的「先选后下」：①`java_list` 里有同主版本直接复用并提示；②否则先查 `jre::installed_matching(major)`（扫描 `runtime/*/bin/java` 并 probe），命中就跳过下载 |
 | **Java 安装失败留空壳** | 下载中断会在 `runtime/<组件>/` 留半成品，没有清理 | `install_component` 包一层：仅当目录是**本次新建**时，失败后删掉；用户原有的运行时绝不动 |
 | **老版本整条链路** | 只验证过"判定"，没验证"选中的 Java 真能跑" | `examples/java8_chain`：扫描到 `[25, 21, 8]` → 1.12.2+OptiFine 区间 `[8..9)` → 选中 8 → 用 `javac --release 8` 编的探针真实运行，输出 `JAVA=1.8.0_202` / `PROBE8-END`；同时验证 1.20.6 仍选 21、1.8.9+OptiFine 选 8 |

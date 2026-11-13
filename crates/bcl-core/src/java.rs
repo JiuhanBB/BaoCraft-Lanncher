@@ -771,4 +771,16 @@ mod tests {
         // 没有发布时间时退回版本号规则
         assert_eq!(bounds_for_release("自定义版本", None, false, None).0, 8);
     }
+
+    #[tokio::test]
+    async fn probe_paths_ignores_missing_files() {
+        // 关闭「自动搜索」后只探测持久化列表：路径失效时必须安静地过滤掉，
+        // 不能报错、也不能返回不存在的条目。
+        let list = probe_paths(vec![
+            std::path::PathBuf::from("/definitely/missing/bcl/java"),
+            std::path::PathBuf::from("/tmp"),
+        ])
+        .await;
+        assert!(list.is_empty(), "不存在的路径不应产生结果：{list:?}");
+    }
 }
