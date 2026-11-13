@@ -404,7 +404,16 @@ pub fn build_classpath(json: &VersionJson, instance: &Instance) -> Vec<PathBuf> 
         log::warn!("客户端 jar 缺失：{}", jar.display());
     }
 
-    cp
+    dedupe_paths(cp)
+}
+
+/// 按首次出现顺序去重（classpath 用）。
+pub fn dedupe_paths(items: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    items
+        .into_iter()
+        .filter(|p| seen.insert(p.clone()))
+        .collect()
 }
 
 /// 构造启动计划。
@@ -1499,5 +1508,24 @@ mod tests {
             assert!(script.starts_with("#!/usr/bin/env bash"));
             assert!(script.contains("cd \"/tmp/我的 世界\""));
         }
+    }
+
+    #[test]
+    fn dedupe_paths_keeps_first_order() {
+        let items = vec![
+            PathBuf::from("/l/a.jar"),
+            PathBuf::from("/l/b.jar"),
+            PathBuf::from("/l/a.jar"),
+            PathBuf::from("/l/c.jar"),
+        ];
+        let out = dedupe_paths(items);
+        assert_eq!(
+            out,
+            vec![
+                PathBuf::from("/l/a.jar"),
+                PathBuf::from("/l/b.jar"),
+                PathBuf::from("/l/c.jar")
+            ]
+        );
     }
 }
