@@ -273,6 +273,15 @@ MIT
 
 ## 自行验证（不依赖 CI）
 
+一键跑完所有门禁与端到端例子：
+
+```bash
+./scripts/verify.sh          # 12 项：fmt / clippy / test / release / 本地端到端
+./scripts/verify.sh --net    # 21 项：额外跑需要联网的例子（下载、Mojang API）
+```
+
+下面是单独运行每个例子的说明：
+
 仓库不使用 GitHub Actions。下面这些都是可本地运行的例子（`cargo run --release -p bcl-core --example <名字>`）：
 
 | 例子 | 验证内容 |
