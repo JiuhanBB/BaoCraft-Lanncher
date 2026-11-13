@@ -466,6 +466,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **`${primary_jar}`** | 未替换 | 指向 `versions/<id>/<id>.jar`（PCL #6942 同款） |
 | **`${pure_directory}`** | 未替换 | 启动器自身目录（PCL 自定义标记，JLW 等场景用） |
 | **启动链路本身** | 一直只验证"计划正确"，没验证过**真的能把进程拉起来** | 新 `examples/launch_probe`：用 javac 现编一个 Java 探针类当「游戏」，走真实 `launch()`（spawn → 读日志 → 退出码），实测输出 `ARGS=10`、`ARG:Steve`、`ARG:--width 854`、`ENC=UTF-8`、`PROBE-END`、`✓ 启动链路打通` |
+| **jar 需求与版本上限冲突** | `pick_java` 用 jar 的 `java_major` 做 `required`，但区间下限来自版本号 → 若 jar 是 Java 21、版本号称最高 8，会给出自相矛盾的错误 | 下限取 `max(版本下限, jar 需求)`；若与上限冲突则以 jar 为准并丢掉上限（打 warning），不再自相矛盾 |
 | **缺 Java 时给错建议** | "无法启动"弹窗统一用 `inst.java_major` 作为建议版本；1.8.9+OptiFine 需要 Java 8 时，它却建议下载 Java 21（等于白装） | `pick_java` 改为返回 `JavaPickError{message, suggested_major}`：上限冲突时建议 `upper-1`（Java 8），其它情况建议 `min`。弹窗的「自动下载 Java」据此装**正确的版本** |
 | **Java 8 能否自动下载** | 未验证过 | 实测 `choose_component(8)` → `jre-legacy · Java 8 (8u202)`，即点按钮真的能下到 Java 8（Mojang 官方运行时） |
 | **非标准版本名的 Java 需求** | 只看版本号解析 → 自定义整合包名（`我的整合包`、怪快照名）一律当 Java 8 | 新增 `bounds_for_release`：版本号解析不出时用 `ReleaseTime` 与 PCL 的四个时间分界（2024-04-02→21 / 2021-11-16→17 / 2021-06-11→16 / 2017→8）兜底 |

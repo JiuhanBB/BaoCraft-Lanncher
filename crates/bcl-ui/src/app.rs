@@ -2817,12 +2817,27 @@ impl App {
         });
         // 非标准版本名（自定义整合包）按发布时间判定 Java 需求
         let release_time = inst.json.as_ref().and_then(|j| j.release_time.clone());
-        let (min, upper) = bcl_core::java::bounds_for_release(
+        let (bounds_min, bounds_upper) = bcl_core::java::bounds_for_release(
             &inst.mc_version,
             release_time.as_deref(),
             has_optifine,
             json_major,
         );
+        // 客户端 jar 的 class 版本是硬事实（用户可能换过 jar），下限取两者较大值；
+        // 若这样会和"上限"冲突（例如 jar 是 Java 21 而版本号称最高 8），
+        // 以 jar 为准并丢掉上限，否则会给出自相矛盾的提示。
+        let min = bounds_min.max(required);
+        let upper = match bounds_upper {
+            Some(u) if min >= u => {
+                log::warn!(
+                    "{} 的 jar 需要 Java {min}，但版本规则说最高 {}，以 jar 为准",
+                    inst.id,
+                    u - 1
+                );
+                None
+            }
+            other => other,
+        };
 
         let majors: Vec<i32> = candidates.iter().map(|j| j.major).collect();
         match bcl_core::java::pick_major(&majors, min, upper) {
