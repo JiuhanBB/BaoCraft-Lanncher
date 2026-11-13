@@ -178,7 +178,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                                         )
                                     }),
                                 }
-                                for idx in order {
+                                for &idx in &order {
                                     let inst = &app.instances[idx];
                                     let selected = app.selected == idx;
                                     let resp = instance_row(
@@ -193,6 +193,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                                     }
                                 }
                                 if let Some(idx) = picked {
+                                    app.selected = idx;
+                                    app.refresh_mods();
+                                } else if let Some(idx) =
+                                    clamp_visible_selection(&order, app.selected)
+                                {
+                                    // 当前选中的版本被「收藏」筛选或隐藏掉了：
+                                    // 跳到第一个可见项，避免右侧显示一个列表里没有的版本
                                     app.selected = idx;
                                     app.refresh_mods();
                                 }
@@ -655,6 +662,16 @@ fn export_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::ins
                 .color(p.text_faint),
         );
     });
+}
+
+/// 选中的下标不在可见集合里时，返回应该改选的下标（第一个可见项）。
+///
+/// 用在「收藏」筛选或隐藏版本之后：否则右侧详情会显示一个列表里看不到的版本。
+pub fn clamp_visible_selection(order: &[usize], selected: usize) -> Option<usize> {
+    if order.contains(&selected) {
+        return None;
+    }
+    order.first().copied()
 }
 
 fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
@@ -1266,5 +1283,20 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                 Err(e) => app.hint_error(format!("删除失败：{e}")),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_picks_first_visible_when_selected_hidden() {
+        // 选中项在可见集合里 → 不改
+        assert_eq!(clamp_visible_selection(&[2, 0, 5], 0), None);
+        // 选中项被筛掉 → 跳到第一个可见项
+        assert_eq!(clamp_visible_selection(&[2, 0, 5], 3), Some(2));
+        // 列表为空 → 不改（调用方保持原下标）
+        assert_eq!(clamp_visible_selection(&[], 1), None);
     }
 }

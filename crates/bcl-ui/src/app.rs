@@ -394,6 +394,10 @@ pub struct App {
     retry_launch_after_java: bool,
     /// 版本列表是否已经至少加载过一次（区分"还没扫完"和"真的没有版本"）
     instances_loaded: bool,
+    /// 正在扫描版本列表（避免连续调用叠加多次全盘扫描）
+    instances_scanning: bool,
+    /// 扫描期间又有人要求刷新 → 扫完再补一次
+    instances_rescan_pending: bool,
     /// BCL_AUTOLAUNCH：等实例和 Java 都就绪后再自动启动（截图 / 自动化用）
     pending_autolaunch: bool,
 
@@ -590,6 +594,8 @@ impl App {
             pending_version_select: String::new(),
             retry_launch_after_java: false,
             instances_loaded: false,
+            instances_scanning: false,
+            instances_rescan_pending: false,
             pending_autolaunch: std::env::var("BCL_AUTOLAUNCH").is_ok(),
             download_tab: DownloadTab::Game,
             manifest: None,
@@ -886,6 +892,12 @@ impl App {
     // -----------------------------------------------------------------------
 
     pub fn refresh_instances(&mut self) {
+        // 装完一个组件会连着触发多次刷新；合并成一次扫描，扫完再补扫
+        if self.instances_scanning {
+            self.instances_rescan_pending = true;
+            return;
+        }
+        self.instances_scanning = true;
         let tx = self.sender();
         self.rt.spawn(async move {
             let list = tokio::task::spawn_blocking(|| {
@@ -3286,6 +3298,7 @@ impl App {
     fn handle_msg(&mut self, msg: Msg) {
         match msg {
             Msg::Instances(list) => {
+                self.instances_scanning = false;
                 let prev = self.current_instance().map(|i| i.id.clone());
                 self.instances = list;
                 if let Some(prev) = prev {
@@ -3342,6 +3355,10 @@ impl App {
                     self.analyze_crash();
                 }
                 self.maybe_autolaunch();
+                if self.instances_rescan_pending {
+                    self.instances_rescan_pending = false;
+                    self.refresh_instances();
+                }
             }
             Msg::JavaInstalled(j) => {
                 self.task = None;
