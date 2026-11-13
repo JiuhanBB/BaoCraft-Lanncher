@@ -342,10 +342,7 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 app.export_launch_script(&inst);
             }
             if widgets::danger_button(ui, p, "删除").clicked() {
-                let path = inst.dir.clone();
-                std::fs::remove_dir_all(&path).ok();
-                app.hint(format!("已删除 {}", inst.id));
-                app.refresh_instances();
+                app.confirm_delete_instance(inst.id.clone());
             }
         });
     });

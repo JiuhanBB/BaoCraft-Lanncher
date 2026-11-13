@@ -816,6 +816,152 @@ pub fn log_view(ui: &mut egui::Ui, p: Palette, lines: &[String], max_height: f32
         });
 }
 
+// ---------------------------------------------------------------------------
+// 通用弹窗（PCL 的 MyMsgBox 四类：文本 / 输入 / 单选 / 登录）
+// ---------------------------------------------------------------------------
+
+/// 一条弹窗按钮（PCL 的 1~3 按钮，可带回调决定是否关窗）。
+#[derive(Debug, Clone)]
+pub struct DialogButton {
+    pub label: String,
+    /// 主按钮用实心主色，警告用红色。
+    pub primary: bool,
+    pub danger: bool,
+}
+
+impl DialogButton {
+    pub fn new(label: impl Into<String>) -> Self {
+        DialogButton {
+            label: label.into(),
+            primary: false,
+            danger: false,
+        }
+    }
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+}
+
+/// 弹窗规格（由调用方持有，widget 只负责画）。
+#[derive(Debug, Clone)]
+pub enum DialogKind {
+    /// 纯文本
+    Text,
+    /// 文本输入（带校验提示）
+    Input {
+        value: String,
+        hint: String,
+        error: Option<String>,
+    },
+    /// 单选
+    Select {
+        options: Vec<String>,
+        selected: usize,
+    },
+}
+
+/// 通用弹窗返回值：被点击的按钮索引（0-based），未点击为 None；
+/// 输入/单选的内容通过 `&mut DialogKind` 原地回写。
+#[allow(clippy::too_many_arguments)]
+pub fn msg_box(
+    ctx: &egui::Context,
+    p: Palette,
+    title: &str,
+    body: &str,
+    kind: &mut DialogKind,
+    buttons: &[DialogButton],
+    warn: bool,
+    open: &mut bool,
+) -> Option<usize> {
+    if !*open {
+        return None;
+    }
+    let mut clicked = None;
+    let mut dialog_open = *open;
+    egui::Window::new(title)
+        .open(&mut dialog_open)
+        .title_bar(false)
+        .frame(dialog_frame(p))
+        .collapsible(false)
+        .resizable(false)
+        .default_width(420.0)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                ui.painter().circle_filled(
+                    dot.center(),
+                    5.0,
+                    if warn { p.danger } else { p.primary },
+                );
+                ui.add_space(2.0);
+                ui.label(RichText::new(title).size(16.0).strong().color(p.text));
+            });
+            ui.add_space(10.0);
+            for line in body.lines() {
+                ui.label(RichText::new(line).size(12.5).color(p.text_dim));
+            }
+            ui.add_space(12.0);
+
+            match kind {
+                DialogKind::Text => {}
+                DialogKind::Input { value, hint, error } => {
+                    text_input(ui, p, value, hint, 380.0);
+                    if let Some(e) = error {
+                        ui.label(RichText::new(e.as_str()).size(11.5).color(p.danger));
+                    }
+                }
+                DialogKind::Select { options, selected } => {
+                    for (i, opt) in options.iter().enumerate() {
+                        if ui
+                            .radio_value(&mut *selected, i, RichText::new(opt.as_str()).size(12.5))
+                            .changed()
+                        {}
+                    }
+                }
+            }
+            ui.add_space(14.0);
+
+            // 1~3 按钮；回车 = 第一个，Esc = 最后一个（PCL 语义）
+            let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let mut picked = None;
+            ui.horizontal(|ui| {
+                for (i, b) in buttons.iter().take(3).enumerate() {
+                    let resp = if b.danger {
+                        danger_button(ui, p, &b.label)
+                    } else if b.primary {
+                        primary_button(ui, p, &b.label)
+                    } else {
+                        ghost_button(ui, p, &b.label)
+                    };
+                    if resp.clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+            if picked.is_none() {
+                if enter && !buttons.is_empty() {
+                    picked = Some(0);
+                } else if esc && !buttons.is_empty() {
+                    picked = Some(buttons.len().min(3) - 1);
+                }
+            }
+            if let Some(i) = picked {
+                clicked = Some(i);
+            }
+        });
+    if !dialog_open {
+        *open = false;
+    }
+    clicked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
