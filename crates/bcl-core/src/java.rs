@@ -419,6 +419,98 @@ pub fn required_major_for(mc_version: &str) -> i32 {
     }
 }
 
+/// 某个版本允许的 Java 主版本区间：`(最低, 最高上限(不含))`。
+///
+/// 对应 PCL `ModJava.vb:142-195` 的 `AddConstraint`：
+///
+/// | 情况 | 区间 |
+/// |---|---|
+/// | 1.20.5+ / 24w14a+ | `>= 21` |
+/// | 1.18+ | `>= 17` |
+/// | 1.17 | `>= 16` |
+/// | 1.12+ | `>= 8` |
+/// | 1.5.2 及更早 | `< 9`（老版本用不了新 Java） |
+/// | OptiFine 1.8~1.11 | `= 8`（PCL 明确要求恰好 8） |
+/// | OptiFine 1.12 / <1.7 | `< 9` |
+///
+/// 只有下限时 `upper` 为 `None`。
+pub fn bounds_for(
+    mc_version: &str,
+    has_optifine: bool,
+    json_major: Option<i32>,
+) -> (i32, Option<i32>) {
+    let min = required_major_for(mc_version);
+    let mut upper: Option<i32> = None;
+
+    // 老版本：1.5.2 及更早只支持到 Java 8
+    let mut parts = mc_version.trim().split('.');
+    let _one = parts.next();
+    let minor: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch: i32 = parts
+        .next()
+        .and_then(|s| s.split('-').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if mc_version.starts_with("1.") && (minor < 5 || (minor == 5 && patch <= 2)) && minor > 0 {
+        upper = Some(9);
+    }
+
+    if has_optifine && mc_version.starts_with("1.") {
+        if minor < 7 {
+            upper = Some(9);
+        } else if (8..=11).contains(&minor) {
+            // 1.8 ~ 1.11：必须恰好 Java 8
+            return (8, Some(9));
+        } else if minor == 12 {
+            upper = Some(9);
+        }
+    }
+
+    // 版本 JSON 声明要更新的 Java 时抬高下限（PCL 只认 >= 22 的情况，这里更保守）
+    if let Some(j) = json_major.filter(|j| *j >= 22) {
+        if j > min {
+            return (j, upper);
+        }
+    }
+    (min, upper)
+}
+
+/// 在候选主版本里挑一个：满足 `[min, upper)` 且**尽量低**（越新越容易和老 Mod 冲突）。
+///
+/// 返回 `PickResult`：
+/// * `Ok(Some(major))` 选中
+/// * `Ok(None)` 没有任何候选
+/// * `Err` 有候选但全部超出上限（需要明确告诉用户"这个版本最高只支持 Java 8"）
+pub fn pick_major(majors: &[i32], min: i32, upper: Option<i32>) -> Result<Option<i32>, String> {
+    let mut sorted: Vec<i32> = majors.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let within: Vec<i32> = sorted
+        .iter()
+        .copied()
+        .filter(|m| *m >= min && upper.map(|u| *m < u).unwrap_or(true))
+        .collect();
+    if let Some(best) = within.first() {
+        return Ok(Some(*best));
+    }
+    // 有 Java，但都比上限高
+    let too_new: Vec<i32> = sorted.iter().copied().filter(|m| *m >= min).collect();
+    if !too_new.is_empty() {
+        if let Some(u) = upper {
+            return Err(format!(
+                "该版本最高只支持 Java {}，但当前装的是 Java {}",
+                u - 1,
+                too_new
+                    .iter()
+                    .map(|m| m.to_string())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
+        }
+    }
+    Ok(None)
+}
+
 /// 从客户端 jar 里读出实际使用的 Java 主版本。
 ///
 /// 版本 JSON 的 `javaVersion` 偶尔会落后于 jar（Mojang 改运行时没同步、或者
@@ -572,5 +664,43 @@ mod tests {
         // 24 年以后的快照按 21 处理
         assert_eq!(required_major_for("24w14a"), 21);
         assert_eq!(required_major_for("25w03a"), 21);
+    }
+
+    #[test]
+    fn java_bounds_cover_old_versions_and_optifine() {
+        // 1.20.6：>= 21，无上限
+        assert_eq!(bounds_for("1.20.6", false, None), (21, None));
+        // 1.12.2：>= 8，无上限
+        assert_eq!(bounds_for("1.12.2", false, None), (8, None));
+        // 1.5.2 及更早：最高 Java 8
+        assert_eq!(bounds_for("1.5.2", false, None), (8, Some(9)));
+        assert_eq!(bounds_for("1.4.7", false, None), (8, Some(9)));
+        // OptiFine 1.8~1.11：必须恰好 Java 8
+        assert_eq!(bounds_for("1.8.9", true, None), (8, Some(9)));
+        assert_eq!(bounds_for("1.11.2", true, None), (8, Some(9)));
+        // OptiFine 1.12 / <1.7：最高 8
+        assert_eq!(bounds_for("1.12.2", true, None), (8, Some(9)));
+        assert_eq!(bounds_for("1.6.4", true, None), (8, Some(9)));
+        // OptiFine 新版本不加限制
+        assert_eq!(bounds_for("1.16.5", true, None), (8, None));
+        // JSON 声明 22+ 时抬高下限
+        assert_eq!(bounds_for("1.20.1", false, Some(22)), (22, None));
+    }
+
+    #[test]
+    fn pick_major_prefers_lowest_and_reports_too_new() {
+        // 有 17/21 时，需要 17 → 选 17（新版更容易和老 Mod 冲突）
+        assert_eq!(pick_major(&[21, 17, 8], 17, None).unwrap(), Some(17));
+        // 只有 21 而需要 17 → 仍是 21（够用即可）
+        assert_eq!(pick_major(&[21], 17, None).unwrap(), Some(21));
+        // 1.8 且上限 <9 → 21 太新，要报错而不是硬选
+        let err = pick_major(&[21], 8, Some(9)).unwrap_err();
+        assert!(err.contains("最高只支持 Java 8"), "{err}");
+        // 有 8 时正常选中
+        assert_eq!(pick_major(&[8, 21], 8, Some(9)).unwrap(), Some(8));
+        // 一个都没有
+        assert_eq!(pick_major(&[], 17, None).unwrap(), None);
+        // 全部低于下限 → 交给调用方提示"没有合适的 Java"
+        assert_eq!(pick_major(&[8], 17, None).unwrap(), None);
     }
 }

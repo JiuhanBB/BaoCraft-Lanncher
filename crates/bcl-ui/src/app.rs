@@ -2747,8 +2747,38 @@ impl App {
             })
             .cloned()
             .collect();
-        if let Some(j) = bcl_core::java::select_best(&candidates, required) {
-            return Ok(j.clone());
+
+        // 上限：老版本（1.5.2-）与 OptiFine 1.8~1.11 都只支持 Java 8，
+        // 装了 Java 21 也不能用（PCL `ModJava.vb:167-195` 同样加这个约束）。
+        let has_optifine = inst.loader == bcl_core::instance::LoaderKind::OptiFine
+            || inst
+                .json
+                .as_ref()
+                .map(|j| {
+                    j.libraries.iter().any(|l| l.name.contains("optifine"))
+                        || j.main_class
+                            .as_deref()
+                            .map(|m| m.contains("OptiFine"))
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false);
+        let json_major = inst.json.as_ref().and_then(|j| {
+            j.java_version
+                .as_ref()
+                .map(|v| v.major_version)
+                .filter(|m| *m > 0)
+        });
+        let (min, upper) = bcl_core::java::bounds_for(&inst.mc_version, has_optifine, json_major);
+
+        let majors: Vec<i32> = candidates.iter().map(|j| j.major).collect();
+        match bcl_core::java::pick_major(&majors, min, upper) {
+            Ok(Some(best)) => {
+                if let Some(j) = candidates.iter().find(|j| j.major == best) {
+                    return Ok(j.clone());
+                }
+            }
+            Ok(None) => {}
+            Err(msg) => return Err(format!("{msg}。\n请安装对应版本的 Java 后重试。")),
         }
 
         let have = if self.java_list.is_empty() {
