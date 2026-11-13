@@ -42,6 +42,12 @@ pub struct VersionJson {
     pub id: String,
     #[serde(default)]
     pub inherits_from: Option<String>,
+    /// 显式指定使用哪个版本的客户端 jar（官方规范字段 `jar`）。
+    ///
+    /// Forge / OptiFine 这类"继承版本"有时会写 `"jar": "1.12.2"`，
+    /// 表示客户端 jar 用原版那个，而不是自己的 id。
+    #[serde(default)]
+    pub jar: Option<String>,
     #[serde(default)]
     pub main_class: Option<String>,
     #[serde(default)]
@@ -405,6 +411,9 @@ pub fn merge(parent: &VersionJson, child: &VersionJson) -> VersionJson {
     }
     if child.minecraft_arguments.is_some() {
         merged.minecraft_arguments = child.minecraft_arguments.clone();
+    }
+    if child.jar.is_some() {
+        merged.jar = child.jar.clone();
     }
 
     // 依赖库：父在前，子在后；同名（group:artifact）以子为准

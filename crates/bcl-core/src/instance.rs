@@ -249,6 +249,14 @@ impl Instance {
     /// Fabric / Forge 这类继承版本通常没有自己的 jar，要沿着 `inheritsFrom` 链往上找。
     pub fn jar_path(&self) -> PathBuf {
         let own = self.dir.join(format!("{}.jar", self.id));
+        // 官方规范里的 `jar` 字段最权威：它显式说明"用哪个版本的客户端 jar"，
+        // 优先于自己目录里的同名 jar（PCL 的 JarPath 也是这么取的）。
+        if let Some(want) = read_raw_jar_field(&self.json_path) {
+            let path = PATHS.version_dir(&want).join(format!("{want}.jar"));
+            if path.is_file() {
+                return path;
+            }
+        }
         if own.is_file() {
             return own;
         }
@@ -521,6 +529,17 @@ pub fn export_to_zip(id: &str, target: &Path) -> Result<u64> {
 }
 
 /// 只读原始 JSON 里的 `inheritsFrom`，不做合并。
+/// 读取版本 JSON 里的 `jar` 字段（用哪个版本的客户端 jar）。
+fn read_raw_jar_field(json_path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(json_path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("jar")?
+        .as_str()
+        .map(str::to_string)
+        .filter(|s| !s.trim().is_empty())
+}
+
 fn read_raw_inherits_from(json_path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(json_path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -618,5 +637,21 @@ mod tests {
         assert_eq!(choose_default_index(&only_bad, ""), None);
         // 空列表
         assert_eq!(choose_default_index(&[], "1.20.1"), None);
+    }
+
+    #[test]
+    fn reads_jar_field_from_json() {
+        let dir = std::env::temp_dir().join(format!("bcl-jarfield-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("v.json");
+        std::fs::write(&p, r#"{"id":"x","jar":"1.16.5"}"#).unwrap();
+        assert_eq!(read_raw_jar_field(&p), Some("1.16.5".to_string()));
+        // 没有 jar 字段 / 空串 → None
+        std::fs::write(&p, r#"{"id":"x"}"#).unwrap();
+        assert_eq!(read_raw_jar_field(&p), None);
+        std::fs::write(&p, r#"{"id":"x","jar":"  "}"#).unwrap();
+        assert_eq!(read_raw_jar_field(&p), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

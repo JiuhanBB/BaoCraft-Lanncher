@@ -469,6 +469,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **jar 需求与版本上限冲突** | `pick_java` 用 jar 的 `java_major` 做 `required`，但区间下限来自版本号 → 若 jar 是 Java 21、版本号称最高 8，会给出自相矛盾的错误 | 下限取 `max(版本下限, jar 需求)`；若与上限冲突则以 jar 为准并丢掉上限（打 warning），不再自相矛盾 |
 | **缺 Java 时给错建议** | "无法启动"弹窗统一用 `inst.java_major` 作为建议版本；1.8.9+OptiFine 需要 Java 8 时，它却建议下载 Java 21（等于白装） | `pick_java` 改为返回 `JavaPickError{message, suggested_major}`：上限冲突时建议 `upper-1`（Java 8），其它情况建议 `min`。弹窗的「自动下载 Java」据此装**正确的版本** |
 | **Java 8 能否自动下载** | 未验证过 | 实测 `choose_component(8)` → `jre-legacy`，并**真实下载安装成功**（`~/.local/share/BCL/runtime/jre-legacy/bin/java` → `1.8.0_202`） |
+| **忽略版本 JSON 的 `jar` 字段** | 官方规范里 `jar` 表示"用哪个版本的客户端 jar"（Forge/OptiFine 会写）。我们完全没有这个字段，只用「自己目录同名 jar」→若版本目录里也有个 jar，就会用错客户端 | `VersionJson` 增加 `jar`；`merge` 子版本优先；`jar_path()` 改为 **`jar` 字段 > 同名 jar > 继承链**（与 PCL `JarPath` 一致）。端到端 `examples/jar_field` 验证两种情形 |
 | **导出的启动脚本会坏掉** | `to_command_line` 只在"含空格"时加双引号。①Unix 双引号里 `$` 仍会展开（模组路径/参数里的 `$` 被吃掉）；②Windows 批处理里 `%` 当变量、`&` 切断命令；③带单引号的参数直接破坏语法 | 新增 `quote_arg()` 按平台转义：Unix 用单引号（`'` 用 `'\''` 拼接），Windows 一律引号 + 内部引号翻倍；批处理里 `%` → `%%`。`to_command_line` 改为逐参数调用它 |
 | **脚本能否真的跑** | 没验证过 | `examples/script_probe`：目录带空格+中文、参数里带 `$HOME`，导出脚本后用 `bash` 真跑 → 输出 `FOO=$HOME 的值`（`$` 未展开）、`SCRIPT-END`、退出码 0 → 「✓ 导出的脚本可执行，且 $ 未被展开」 |
 | **Windows 上无法覆盖损坏文件** | 提交临时文件用 `std::fs::rename`，Windows 下不能覆盖已存在文件 → 「补全文件」修损坏 jar 会直接失败（Unix 正常，所以本机测不出来） | 新增 `commit_part()`：先尽力删目标再 rename，失败则退回复制并清理 part。**端到端测试** `corrupt_target_is_redownloaded`：目标预置为损坏内容 + sha1 不符 → 本地 HTTP 重新下载 → 断言内容被替换 |
