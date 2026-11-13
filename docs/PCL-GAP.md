@@ -383,11 +383,17 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 五类资源安装 | 只有 `Mod + Modrinth` 有安装按钮，`download_resource` 零调用 | `resources::install` 统一入口，资源包/光影/数据包真实落盘（真机验证 `SodiumTranslations.zip`、`ReShaded …zip`） |
 | CurseForge 安装 | 只能搜、永远装不了 | `/v1/mods/{id}/files` + CDN 兜底，无 key 明确报错 |
 
+### Round 2 已修
+
+| 项 | 说明 |
+|---|---|
+| N1 译名 | 新增 `translate.rs`：内置 60+ 常见 Mod/光影/资源包中文名，`normalize` + 候选回退（`sodium-fabric-0.5.8.jar` → `钠`），用户 `translate.json` 覆盖优先；MCIM 在本机解析到代理 fake-IP 不可达，故设计为离线优先 + 可选远程。真机验证：资源包落盘为 `[钠 汉化包] SodiumTranslations.zip`；原名已含译名时不重复叠加（`ReShaded …zip` 保持原样） |
+
 ### 仍是空壳 / 缺失（按优先级）
 
 | # | 项 | 现状 | 计划 |
 |---|---|---|---|
-| N1 | **资源译名** | `format_resource_name` 只在设置页预览；无 MCIM/MC百科数据源 | 接 MCIM 开放 API，安装时查译名 |
+| N1 | **资源译名** | ✅ 已修：`translate.rs` 离线词表(60+) + 用户 `translate.json` + 可选远程；安装路径真实生效 | — |
 | N2 | **EasyTier 组网** | 只有邀请码校验，无任何网络能力 | 下载 EasyTier 二进制 + 进程管理 + 创建/加入房间（PCL 同款） |
 | N3 | **系统计数 / 上次版本** | `SystemCount`、`SystemLastVersion` 死键 | 启动计数、记录上次运行版本 |
 | N4 | **Java 列表持久化** | `SystemJavaList/Removed/AutoSearch` 死键，每次冷启动重扫 | 落盘 + 尊重「自动搜索」开关 + 记住手动移除 |

@@ -50,6 +50,7 @@ pub mod resources;
 pub mod server;
 pub mod skin;
 pub mod stats;
+pub mod translate;
 pub mod util;
 pub mod yggdrasil;
 

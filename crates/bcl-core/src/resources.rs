@@ -447,7 +447,8 @@ async fn install_from_modrinth(
     }
     // 注意：`version.name` 是版本名而不是译名，不能当译名用（否则文件名会变成
     // "[Sodium 0.5.8] sodium-fabric-0.5.8.jar"）。译名来自 MCIM，见 `translate`。
-    let name = display_file_name(&file_name, translate_for(&file_name), kind);
+    let translated = translate_for(&file_name);
+    let name = display_file_name(&file_name, &translated, kind);
     let path = download_resource(client, &file_url, &name, dest_dir, task, cancel).await?;
     Ok(vec![path
         .file_name()
@@ -505,7 +506,8 @@ async fn install_from_curseforge(
     if candidates.is_empty() {
         anyhow::bail!("CurseForge 未提供下载地址（作者可能禁止第三方分发）");
     }
-    let name = display_file_name(&file_name, translate_for(&file_name), kind);
+    let translated = translate_for(&file_name);
+    let name = display_file_name(&file_name, &translated, kind);
     let mut last_err: Option<anyhow::Error> = None;
     for url in &candidates {
         match download_resource(client, url, &name, dest_dir, task, cancel).await {
@@ -543,11 +545,9 @@ pub fn curseforge_cdn_urls(file_id: u64, file_name: &str) -> Vec<String> {
     ]
 }
 
-/// 译名查询占位：目前没有译名数据源，返回空串（文件名保持原名）。
-///
-/// PCL 会查 MC 百科 / MCIM 的译名表；BCL 后续接 MCIM 开放 API 后填进这里。
-fn translate_for(_original: &str) -> &str {
-    ""
+/// 查译名（内置词表 + 用户 `translate.json`）。查不到返回空串，保持原名。
+fn translate_for(original: &str) -> String {
+    crate::translate::lookup(original).unwrap_or_default()
 }
 
 /// 按 `ToolDownloadTranslateV2` 与资源类型决定落盘文件名（保留原扩展名）。
@@ -565,7 +565,16 @@ fn display_file_name(original: &str, translated: &str, kind: ResourceKind) -> St
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(original);
-    let pretty = format_resource_name(stem, translated, style);
+    // 原名里已经含译名时不要再叠一层（否则会得到 "[ReShaded] ReShaded [v1.3]…"）
+    let already = !translated.trim().is_empty()
+        && stem
+            .to_lowercase()
+            .contains(&translated.trim().to_lowercase());
+    let pretty = if already {
+        stem.to_string()
+    } else {
+        format_resource_name(stem, translated, style)
+    };
     let _ = kind;
     crate::paths::sanitize_file_name(&format!("{pretty}.{ext}"))
 }
@@ -712,6 +721,19 @@ mod tests {
             "https://mediafilez.forgecdn.net/files/1234/567/mod.jar"
         );
         assert!(curseforge_cdn_urls(0, "mod.jar").is_empty());
+    }
+
+    #[test]
+    fn translated_name_is_not_duplicated_when_already_present() {
+        // 原名已含译名时不应叠加前缀
+        assert_eq!(
+            display_file_name(
+                "ReShaded [v.1.3] 1.21.2-1.21.5.zip",
+                "ReShaded",
+                ResourceKind::Shader
+            ),
+            "ReShaded [v.1.3] 1.21.2-1.21.5.zip"
+        );
     }
 
     #[test]
