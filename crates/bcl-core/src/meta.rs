@@ -787,4 +787,36 @@ mod tests {
             re.is_match(&parse_windows_ver("Microsoft Windows [Version 10.0.19045.4046]").unwrap())
         );
     }
+
+    #[test]
+    fn rules_filter_by_arch_and_os() {
+        // 本机是什么架构，就用"另一种"架构的规则来验证会被拒绝
+        let other_arch = if cfg!(target_arch = "aarch64") {
+            "x86_64"
+        } else {
+            "arm64"
+        };
+        let rule: Rule = serde_json::from_str(&format!(
+            r#"{{"action":"allow","os":{{"name":"{}","arch":"{other_arch}"}}}}"#,
+            crate::paths::os_name()
+        ))
+        .unwrap();
+        assert!(!rule_matches(&rule), "其它架构的规则不应命中");
+
+        // 同架构 + 同系统 → 命中
+        let same: Rule = serde_json::from_str(&format!(
+            r#"{{"action":"allow","os":{{"name":"{}","arch":"{}"}}}}"#,
+            crate::paths::os_name(),
+            crate::paths::os_arch()
+        ))
+        .unwrap();
+        assert!(rule_matches(&same));
+        assert!(rules_allow(Some(&vec![same])));
+
+        // disallow 覆盖 allow（后者优先）
+        let allow: Rule = serde_json::from_str(r#"{"action":"allow"}"#).unwrap();
+        let deny: Rule = serde_json::from_str(r#"{"action":"disallow"}"#).unwrap();
+        assert!(!rules_allow(Some(&vec![allow, deny])));
+        assert!(rules_allow(None));
+    }
 }
