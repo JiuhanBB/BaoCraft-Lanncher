@@ -383,6 +383,14 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 五类资源安装 | 只有 `Mod + Modrinth` 有安装按钮，`download_resource` 零调用 | `resources::install` 统一入口，资源包/光影/数据包真实落盘（真机验证 `SodiumTranslations.zip`、`ReShaded …zip`） |
 | CurseForge 安装 | 只能搜、永远装不了 | `/v1/mods/{id}/files` + CDN 兜底，无 key 明确报错 |
 
+### Round 6 已修（N2 模块分发）
+
+| 项 | 说明 |
+|---|---|
+| 模块自动下载 | `link::download_module(_to)`：下载 zip → 解压（拒绝路径穿越）→ **拍平一层顶层目录**（官方 zip 布局）→ chmod +x → 返回可执行文件。来源可配（`LinkModuleUrl`），也支持手动放到 `<appdata>/EasyTier/` 或 `LinkEasyTierPath` |
+| 验证方式 | **本地 HTTP 服务器**端到端：造 zip → 起服务 → 下载解压 → 断言二进制存在可执行、`EasyTier.zip` 已清理、桩程序能跑出 `stub`。不依赖外网，也验证了 Downloader 的多次连接探测+分片 |
+| 已知边界 | 没有 EasyTier 公网节点，**真实 P2P 连通未验证**；只验证了编排与分发 |
+
 ### Round 5 已修（N2 编排层）
 
 | 项 | 说明 |
@@ -421,7 +429,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | # | 项 | 现状 | 计划 |
 |---|---|---|---|
 | N1 | **资源译名** | ✅ 已修：`translate.rs` 离线词表(60+) + 用户 `translate.json` + 可选远程；安装路径真实生效 | — |
-| N2 | **EasyTier 组网** | ✅ 编排已完成：`link.rs`（端口分配/参数/进程/日志事件/清理）+ 服务器页会话卡片；二进制需用户放置（PCL 从私有配置服务下发，开源仓库无地址） | 待补：二进制自动下载（可配 URL） |
+| N2 | **EasyTier 组网** | ✅ 编排 + 模块分发都已完成：`link.rs`（参数/端口/进程/日志/清理/`download_module` 下载解压拍平）+ 服务器页会话卡片 + 可配下载地址 | 真二进制 P2P 连通性未在本机验证（无公网节点） |
 | N3 | **系统计数 / 上次版本** | ✅ 已修：启动成功时 `SystemCount++`、写 `SystemLastVersion` 与 `VersionSelect` | — |
 | N4 | **Java 列表持久化** | ✅ 已修：`SystemJavaList` 落盘；关闭 `SystemJavaAutoSearch` 时只探测持久化列表（`java::probe_paths`），并过滤 `SystemJavaRemoved` | — |
 | N5 | **多微软账号** | ✅ 已修：`auth::MsAccounts`（`LoginMsJson` 映射 + 单账号键双写）+ `switch_ms_account()` 静默切换 | — |

@@ -428,6 +428,7 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("LinkCustomPeer", json!(""), Normal, false, "自定义联机节点（逗号分隔）"),
         def!("LinkLatencyMode", json!(0), Normal, false, "联机连接模式（0 优先直连 / 1 优先低延迟）"),
         def!("LinkEasyTierPath", json!(""), Normal, false, "联机模块目录（留空则自动查找）"),
+        def!("LinkModuleUrl", json!(""), Normal, false, "联机模块下载地址（zip，留空则不自动下载）"),
         def!(
             "ToolDownloadCert",
             json!(false),

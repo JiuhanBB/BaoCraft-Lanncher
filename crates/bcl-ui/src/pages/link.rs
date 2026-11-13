@@ -143,6 +143,39 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     app.join_link(&code);
                 }
             });
+            // 联机模块（EasyTier）来源
+            let mut module_url = app.settings.get_string("LinkModuleUrl");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if widgets::text_input(
+                    ui,
+                    p,
+                    &mut module_url,
+                    "联机模块 zip 下载地址（可留空，手动放到 EasyTier/）",
+                    300.0,
+                )
+                .changed()
+                {
+                    app.settings.set("LinkModuleUrl", module_url);
+                }
+                if widgets::ghost_button(ui, p, "下载模块").clicked() {
+                    app.download_link_module();
+                }
+            });
+            let mut et_path = app.settings.get_string("LinkEasyTierPath");
+            ui.horizontal(|ui| {
+                if widgets::text_input(ui, p, &mut et_path, "自定义模块目录（可留空）", 300.0)
+                    .changed()
+                {
+                    app.settings.set("LinkEasyTierPath", et_path);
+                }
+                if widgets::ghost_button(ui, p, "打开目录").clicked() {
+                    let dir = bcl_core::paths::PATHS.appdata.join("EasyTier");
+                    std::fs::create_dir_all(&dir).ok();
+                    let _ = bcl_core::util::open_folder(&dir);
+                }
+            });
+
             let mut peer = app.settings.get_string("LinkCustomPeer");
             ui.add_space(4.0);
             if widgets::text_input(

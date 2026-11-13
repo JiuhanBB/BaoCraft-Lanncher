@@ -1641,6 +1641,45 @@ impl App {
         }
     }
 
+    /// 按设置里的下载地址拉取联机模块（EasyTier），完成后提示可用。
+    pub fn download_link_module(&mut self) {
+        let url = self.settings.get_string("LinkModuleUrl");
+        if url.trim().is_empty() {
+            self.hint_error("请先填写联机模块下载地址（zip）");
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+        let title = "下载联机模块".to_string();
+        let task = Task::new(title.clone());
+        self.task = Some(task.clone());
+        self.task_title = title.clone();
+        let tx = self.sender();
+        let _guard = self.rt.enter();
+        let task_inner = task.clone();
+        task.spawn(async move {
+            let cancel = task_inner.cancel_token();
+            let result = bcl_core::link::download_module(&client, &url, &task_inner, &cancel).await;
+            let msg = match result {
+                Ok(path) => Msg::Done {
+                    title: title.clone(),
+                    result: Ok(format!("联机模块已就绪：{}", path.display())),
+                },
+                Err(e) => Msg::Done {
+                    title: title.clone(),
+                    result: Err(bcl_core::error::display_error(&e)),
+                },
+            };
+            let _ = tx.send(msg);
+            Ok(())
+        });
+    }
+
     /// 关闭联机会话。
     pub fn stop_link(&mut self) {
         if let Some(mut p) = self.link.take() {
