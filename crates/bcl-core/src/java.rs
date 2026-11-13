@@ -439,7 +439,38 @@ pub fn bounds_for(
     has_optifine: bool,
     json_major: Option<i32>,
 ) -> (i32, Option<i32>) {
-    let min = required_major_for(mc_version);
+    bounds_for_release(mc_version, None, has_optifine, json_major)
+}
+
+/// 同 [`bounds_for`]，但能带上发布时间。
+///
+/// 非标准版本号（自定义整合包名、怪名字的快照）单看版本号判不出 Java 需求，
+/// PCL 这时改用 `ReleaseTime` 与几个时间分界点比较。
+pub fn bounds_for_release(
+    mc_version: &str,
+    release_time: Option<&str>,
+    has_optifine: bool,
+    json_major: Option<i32>,
+) -> (i32, Option<i32>) {
+    let looks_standard = mc_version
+        .strip_prefix("1.")
+        .and_then(|rest| rest.chars().next())
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false);
+    let min = if looks_standard {
+        required_major_for(mc_version)
+    } else {
+        match release_time.and_then(parse_date) {
+            // 24w14a（2024-04-02）起要 Java 21
+            Some((y, m, d)) if (y, m, d) >= (2024, 4, 2) => 21,
+            // 1.18 pre2（2021-11-16）起要 Java 17
+            Some((y, m, d)) if (y, m, d) >= (2021, 11, 16) => 17,
+            // 1.17（2021-06-11）起要 Java 16
+            Some((y, m, d)) if (y, m, d) >= (2021, 6, 11) => 16,
+            Some((y, _, _)) if y >= 2017 => 8,
+            _ => required_major_for(mc_version),
+        }
+    };
     let mut upper: Option<i32> = None;
 
     // 老版本：1.5.2 及更早只支持到 Java 8
@@ -493,7 +524,6 @@ pub fn pick_major(majors: &[i32], min: i32, upper: Option<i32>) -> Result<Option
     if let Some(best) = within.first() {
         return Ok(Some(*best));
     }
-    // 有 Java，但都比上限高
     let too_new: Vec<i32> = sorted.iter().copied().filter(|m| *m >= min).collect();
     if !too_new.is_empty() {
         if let Some(u) = upper {
@@ -509,6 +539,16 @@ pub fn pick_major(majors: &[i32], min: i32, upper: Option<i32>) -> Result<Option
         }
     }
     Ok(None)
+}
+
+/// 解析 `2023-06-12T10:00:00+08:00` / `2023-06-12` 形式的日期。
+fn parse_date(text: &str) -> Option<(i32, u32, u32)> {
+    let date = text.split('T').next()?.trim();
+    let mut parts = date.split('-');
+    let y = parts.next()?.parse().ok()?;
+    let m = parts.next()?.parse().ok()?;
+    let d = parts.next()?.parse().ok()?;
+    Some((y, m, d))
 }
 
 /// 从客户端 jar 里读出实际使用的 Java 主版本。
@@ -702,5 +742,33 @@ mod tests {
         assert_eq!(pick_major(&[], 17, None).unwrap(), None);
         // 全部低于下限 → 交给调用方提示"没有合适的 Java"
         assert_eq!(pick_major(&[8], 17, None).unwrap(), None);
+    }
+
+    #[test]
+    fn release_time_decides_for_non_standard_versions() {
+        // 非标准版本名（整合包自定义名）只能靠发布时间判断
+        assert_eq!(
+            bounds_for_release("我的整合包", Some("2024-06-12T00:00:00+08:00"), false, None).0,
+            21
+        );
+        assert_eq!(
+            bounds_for_release("自定义版本", Some("2021-12-01T00:00:00+08:00"), false, None).0,
+            17
+        );
+        assert_eq!(
+            bounds_for_release("自定义版本", Some("2021-07-01T00:00:00+08:00"), false, None).0,
+            16
+        );
+        assert_eq!(
+            bounds_for_release("自定义版本", Some("2019-01-01T00:00:00+08:00"), false, None).0,
+            8
+        );
+        // 标准版本号仍然按版本号算（发布时间只是兜底）
+        assert_eq!(
+            bounds_for_release("1.12.2", Some("2024-06-12T00:00:00+08:00"), false, None).0,
+            8
+        );
+        // 没有发布时间时退回版本号规则
+        assert_eq!(bounds_for_release("自定义版本", None, false, None).0, 8);
     }
 }

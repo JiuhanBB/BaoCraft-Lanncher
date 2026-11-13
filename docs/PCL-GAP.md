@@ -466,6 +466,8 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **`${primary_jar}`** | 未替换 | 指向 `versions/<id>/<id>.jar`（PCL #6942 同款） |
 | **`${pure_directory}`** | 未替换 | 启动器自身目录（PCL 自定义标记，JLW 等场景用） |
 | **启动链路本身** | 一直只验证"计划正确"，没验证过**真的能把进程拉起来** | 新 `examples/launch_probe`：用 javac 现编一个 Java 探针类当「游戏」，走真实 `launch()`（spawn → 读日志 → 退出码），实测输出 `ARGS=10`、`ARG:Steve`、`ARG:--width 854`、`ENC=UTF-8`、`PROBE-END`、`✓ 启动链路打通` |
+| **非标准版本名的 Java 需求** | 只看版本号解析 → 自定义整合包名（`我的整合包`、怪快照名）一律当 Java 8 | 新增 `bounds_for_release`：版本号解析不出时用 `ReleaseTime` 与 PCL 的四个时间分界（2024-04-02→21 / 2021-11-16→17 / 2021-06-11→16 / 2017→8）兜底 |
+| **OptiFine 检测** | 只看 loader / 库 / 主类，**漏了老格式**：1.12- 的 OptiFine 把 tweakClass 写在 `minecraftArguments` 字符串里 → 检测失败 → 上限约束不生效 | 同时检查 `minecraftArguments` 与 `arguments.game/jvm`。用真实装出来的 `1.12.2 + OptiFine` 实例验证：`optifine=true`、区间 `[8..9)`、只有 Java 21 时给出「该版本最高只支持 Java 8，但当前装的是 Java 21」 |
 | **Java 需求上限** | 只算下限（`required_major_for`），于是 1.8~1.11 带 OptiFine、1.5.2 及更早这些"只支持 Java 8"的组合会被塞上 Java 21 → 启动即崩 | 新增 `java::bounds_for`（复刻 PCL `ModJava.vb:142-195` 的 AddConstraint）与 `java::pick_major`：按 `[min, upper)` 选**尽量低**的 Java；若只有超上限的 Java，直接给出「该版本最高只支持 Java 8，但当前装的是 Java 21」而不是硬着头皮启动 |
 | **Java 区间生效条件** | 只要 `VersionArgumentJavaRange` 非空就套用 → 用户把模式切回「自动」后仍被旧区间卡住，出现「明明装了 Java 却说没有」 | 对齐 PCL `ModJava.vb:131`：只有 `VersionArgumentJavaV2 = 1`（按版本区间）才应用；抽出 `javarange::should_apply` 并加单测 |
 | **Java 版本映射** | `required_major_for` 只按 minor 判断 → **1.20.6 被判成 Java 17**（实际要 21），会直接 `UnsupportedClassVersionError`；快照（`24w14a`）一律当 Java 8 | 改为按 `(major, minor, patch)` 判定：`>= 1.20.5` → 21、`1.18~1.20.4` → 17、`1.17` → 16、更早 → 8；24 年及以后的快照按 21 |

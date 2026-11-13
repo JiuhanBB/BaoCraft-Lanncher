@@ -2760,6 +2760,23 @@ impl App {
                             .as_deref()
                             .map(|m| m.contains("OptiFine"))
                             .unwrap_or(false)
+                        // OptiFine 走 launchwrapper 时参数里带 tweakClass：
+                        // 新格式在 arguments.game，老格式（1.12-）在
+                        // minecraftArguments 字符串里
+                        || j.minecraft_arguments
+                            .as_deref()
+                            .map(|s| s.contains("optifine.OptiFineTweaker"))
+                            .unwrap_or(false)
+                        || j.arguments
+                            .as_ref()
+                            .map(|a| {
+                                a.game.iter().chain(a.jvm.iter()).any(|v| {
+                                    v.as_str()
+                                        .map(|s| s.contains("optifine.OptiFineTweaker"))
+                                        .unwrap_or(false)
+                                })
+                            })
+                            .unwrap_or(false)
                 })
                 .unwrap_or(false);
         let json_major = inst.json.as_ref().and_then(|j| {
@@ -2768,7 +2785,14 @@ impl App {
                 .map(|v| v.major_version)
                 .filter(|m| *m > 0)
         });
-        let (min, upper) = bcl_core::java::bounds_for(&inst.mc_version, has_optifine, json_major);
+        // 非标准版本名（自定义整合包）按发布时间判定 Java 需求
+        let release_time = inst.json.as_ref().and_then(|j| j.release_time.clone());
+        let (min, upper) = bcl_core::java::bounds_for_release(
+            &inst.mc_version,
+            release_time.as_deref(),
+            has_optifine,
+            json_major,
+        );
 
         let majors: Vec<i32> = candidates.iter().map(|j| j.major).collect();
         match bcl_core::java::pick_major(&majors, min, upper) {
