@@ -45,6 +45,164 @@ impl LoaderVersion {
 }
 
 // ---------------------------------------------------------------------------
+// 组合兼容检查（PCL `ModDownloadLib` 的自动兼容检查）
+// ---------------------------------------------------------------------------
+
+/// 一个待安装的加载器组合。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Component {
+    Fabric,
+    Quilt,
+    Forge,
+    NeoForge,
+    FabricApi,
+    OptiFine,
+    OptiFabric,
+    LiteLoader,
+}
+
+impl Component {
+    pub fn name(self) -> &'static str {
+        match self {
+            Component::Fabric => "Fabric",
+            Component::Quilt => "Quilt",
+            Component::Forge => "Forge",
+            Component::NeoForge => "NeoForge",
+            Component::FabricApi => "Fabric API",
+            Component::OptiFine => "OptiFine",
+            Component::OptiFabric => "OptiFabric",
+            Component::LiteLoader => "LiteLoader",
+        }
+    }
+}
+
+/// 检查一组组件是否互相兼容，返回人类可读的冲突说明（空 vec = 兼容）。
+///
+/// 规则与 PCL 下载页一致：
+/// * Fabric / Quilt / Forge / NeoForge 四者互斥（同属模组加载器）
+/// * OptiFabric 需要 Fabric，且不能与 Quilt / Forge 同装
+/// * Fabric API 需要 Fabric（或 Quilt 通过兼容层）
+/// * OptiFine 与 Fabric / Quilt 本体冲突（需 OptiFabric 才能共存）
+/// * LiteLoader 只支持 1.12.2 及以下，且与 Forge 之外的加载器冲突
+pub fn check_compatibility(parts: &[Component], mc_version: &str) -> Vec<String> {
+    let has = |c: Component| parts.contains(&c);
+    let mut errors = Vec::new();
+    let loaders: Vec<Component> = parts
+        .iter()
+        .copied()
+        .filter(|c| {
+            matches!(
+                c,
+                Component::Fabric | Component::Quilt | Component::Forge | Component::NeoForge
+            )
+        })
+        .collect();
+    if loaders.len() > 1 {
+        let names: Vec<&str> = loaders.iter().map(|c| c.name()).collect();
+        errors.push(format!("{} 不能同时安装", names.join(" / ")));
+    }
+    if has(Component::FabricApi) && !(has(Component::Fabric) || has(Component::Quilt)) {
+        errors.push("Fabric API 需要 Fabric 或 Quilt".into());
+    }
+    if has(Component::OptiFabric) && !has(Component::Fabric) {
+        errors.push("OptiFabric 需要 Fabric".into());
+    }
+    if has(Component::OptiFabric)
+        && (has(Component::Quilt) || has(Component::Forge) || has(Component::NeoForge))
+    {
+        errors.push("OptiFabric 不能与 Quilt / Forge / NeoForge 同装".into());
+    }
+    if has(Component::OptiFine)
+        && (has(Component::Fabric) || has(Component::Quilt))
+        && !has(Component::OptiFabric)
+    {
+        errors.push("OptiFine 与 Fabric / Quilt 直接同装会冲突，请加装 OptiFabric".into());
+    }
+    if has(Component::LiteLoader) {
+        let minor = mc_version
+            .trim_start_matches("1.")
+            .split('.')
+            .next()
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(0);
+        if minor > 12 {
+            errors.push("LiteLoader 只支持 Minecraft 1.12.2 及以下".into());
+        }
+        if loaders.iter().any(|c| *c != Component::Forge) {
+            errors.push("LiteLoader 只能与 Forge 搭配".into());
+        }
+    }
+    errors
+}
+
+/// 判断某个组合是否缺少必需前置，返回提示（PCL 的红色「缺失依赖」提示）。
+pub fn missing_requirements(parts: &[Component]) -> Vec<&'static str> {
+    let has = |c: Component| parts.contains(&c);
+    let mut out = Vec::new();
+    if has(Component::FabricApi) && !has(Component::Fabric) && !has(Component::Quilt) {
+        out.push("缺少 Fabric / Quilt");
+    }
+    if has(Component::OptiFabric) && !has(Component::Fabric) {
+        out.push("缺少 Fabric");
+    }
+    out
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn mutually_exclusive_loaders_are_rejected() {
+        let e = check_compatibility(&[Component::Fabric, Component::Forge], "1.20.1");
+        assert!(e.iter().any(|x| x.contains("不能同时安装")));
+    }
+
+    #[test]
+    fn optifabric_needs_fabric() {
+        assert!(!check_compatibility(&[Component::OptiFabric], "1.20.1").is_empty());
+        assert!(
+            check_compatibility(&[Component::Fabric, Component::OptiFabric], "1.20.1").is_empty()
+        );
+    }
+
+    #[test]
+    fn optifine_needs_optifabric_with_fabric() {
+        assert!(
+            !check_compatibility(&[Component::Fabric, Component::OptiFine], "1.20.1").is_empty()
+        );
+        assert!(check_compatibility(
+            &[
+                Component::Fabric,
+                Component::OptiFine,
+                Component::OptiFabric
+            ],
+            "1.20.1"
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn liteloader_only_old_mc_with_forge() {
+        assert!(
+            !check_compatibility(&[Component::LiteLoader, Component::Forge], "1.20.1").is_empty()
+        );
+        assert!(
+            check_compatibility(&[Component::LiteLoader, Component::Forge], "1.12.2").is_empty()
+        );
+    }
+
+    #[test]
+    fn missing_requirements_reports_fabric_api() {
+        assert_eq!(
+            missing_requirements(&[Component::FabricApi]),
+            vec!["缺少 Fabric / Quilt"]
+        );
+        assert!(missing_requirements(&[Component::Fabric, Component::FabricApi]).is_empty());
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Fabric / Quilt
 // ---------------------------------------------------------------------------
 

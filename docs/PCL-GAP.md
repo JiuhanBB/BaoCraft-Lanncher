@@ -55,7 +55,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | B1 | 多文件并发 + 单文件分片 + 断点 + 竞速 + SHA1 | ✅ | |
 | B2 | **全局限速**（非线性 0~42 档） | `DownloadSpeedLimit` | ✅ | 共享虚拟时钟令牌桶，真实验证 4 流 200KB/s 耗时 2s |
 | B3 | 跨 `.minecraft` 目录复用已有文件 | `DownloadReuseFiles` | ✅ | `LaunchFolders` 配置 + `game_root` 接通 |
-| B4 | 动态加减线程（按实时速度） | ❌ | 固定切 N 片 |
+| B4 | 动态加减线程（按实时速度） | ✅ | 3 倍分片 + `threads` 个 worker 工作窃取，真实 smoke 验证通过 |
 | B5 | 版本列表源与文件下载源分开 3 档 | `ToolDownloadVersion` | ✅ | `Sources::manifest_preference` 独立 |
 | B6 | 任务管理器：状态/耗时/并发详情 / 失败点复制错误 | ✅ | 底部面板补充分步信息 + 复制错误按钮 |
 | B7 | 增量更新（MSDelta 替代） | ⏭ | ROADMAP 计划 bsdiff/zstd |
@@ -66,7 +66,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | # | PCL 功能 | BCL 状态 |
 |---|---|---|
 | C1 | 原版版本安装（正式/快照/预发布/远古/愚人节） | ✅ | 4 档筛选 + 徽章，923 个版本实测 |
-| C2 | Forge / NeoForge / Fabric / Fabric API / OptiFine / OptiFabric / LiteLoader 组合兼容检查 | 🚧 有 4 种加载器，无 OptiFine/LiteLoader/Fabric API、无组合检查 |
+| C2 | 组合兼容检查（8 组件规则） | ✅ | `loaders.rs::check_compatibility` + 下载页红色冲突提示并禁用安装；OptiFine/LiteLoader 安装器本身未做 |
 | C3 | **5 类社区资源**：Mod / 整合包 / 数据包 / 资源包 / 光影包 | ✅ | `resources.rs` 统一层 + 下载页「社区资源」子页，真实 API 五类验证通过 |
 | C4 | 按大版本分组 / 来源筛选 | 🚧 `group_by_major` 已实现，详情页未做 |
 | C5 | CurseForge 搜索 | ✅ | `CURSEFORGE_API_KEY` 环境变量（与 PCL 开源版一致），无 key 优雅降级 |
@@ -260,6 +260,15 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
   语义、可关闭；App 侧 `GenericDialog` + `DialogAction`，删除版本改为二次确认。
 - **B6 任务管理器详情**：底部面板显示状态 / 耗时 / 并发设置，
   失败时「复制错误」按钮把错误详情写进剪贴板。
+
+## 2l. 本轮（Round 13）已补
+
+- **B4 动态加减线程**：`download_chunked` 改成 3 倍分片 + `threads` 个 worker
+  共享队列工作窃取，快 worker 自然多取，慢/失败的不拖整体；真实 smoke
+  （分片下载 + SHA1 + 复用 + 取消）全部通过。
+- **C2 组合兼容检查**：`loaders.rs` 8 组件规则（四加载器互斥、
+  OptiFabric 需要 Fabric、Fabric API 需要 Fabric/Quilt、OptiFine 冲突、
+  LiteLoader 仅 1.12.2- 且只配 Forge），下载页显示红色冲突并禁用安装。
 
 ## 3. 实施顺序（后续轮次）
 
