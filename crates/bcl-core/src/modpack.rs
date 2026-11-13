@@ -664,6 +664,29 @@ mod tests {
         assert_eq!(n, 2, "应解出 config 与 mods 两个文件");
         assert!(dest.join("config/a.cfg").is_file());
         assert!(dest.join("mods/local.jar").is_file());
+
+        // 扁平布局（无顶层目录）也要照常工作
+        let flat = dir.join("flat.zip");
+        write_zip(
+            &flat,
+            &[
+                ("manifest.json", manifest),
+                ("overrides/config/b.cfg", "k=v"),
+            ],
+        );
+        let plan_flat = parse(&flat).unwrap();
+        assert_eq!(plan_flat.base, "");
+        let dest2 = dir.join("out2");
+        let n2 = extract_overrides_with_base(
+            &flat,
+            &dest2,
+            &plan_flat.overrides,
+            &plan_flat.base,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(n2, 1);
+        assert!(dest2.join("config/b.cfg").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
