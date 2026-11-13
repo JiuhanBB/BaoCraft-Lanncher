@@ -202,6 +202,19 @@ pub fn export_with_config(
                 continue;
             };
             let name = rel.to_string_lossy().replace('\\', "/");
+            // 客户端 jar 不打包：它是游戏本体（几十 MB），导入时会重新下载，
+            // 放进去只会让整合包体积翻倍（PCL 的整合包同样不含本体）。
+            if let Some(id) = instance_dir.file_name().and_then(|s| s.to_str()) {
+                if name == format!("{id}.jar") {
+                    continue;
+                }
+            }
+            // 版本目录里本来就存着导出配置（bcl-export.json），
+            // 而压缩包根目录的同名文件是"元数据清单"。两者重名会导致
+            // zip 里出现重复条目、导入时读到的可能是配置而不是清单。
+            if name == "bcl-export.json" {
+                continue;
+            }
             if !config.should_include(&name) {
                 continue;
             }
@@ -307,5 +320,40 @@ mod tests {
         assert!(names.contains(&"options.txt".to_string()));
         assert!(!names.contains(&"saves/level.dat".to_string())); // 默认不含 saves
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_skips_client_jar_and_existing_config() {
+        let root = std::env::temp_dir().join(format!("bcl-exp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let inst = root.join("1.16.5");
+        for (p, b) in [
+            ("1.16.5.json", b"{}".as_slice()),
+            ("1.16.5.jar", b"client".as_slice()),
+            ("bcl-export.json", br#"{"name":"old"}"#.as_slice()),
+            ("mods/a.jar", b"m".as_slice()),
+        ] {
+            let path = inst.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b).unwrap();
+        }
+        let cfg = ExportConfig {
+            rules: vec!["mods".into()],
+            extra_paths: vec!["1.16.5.json".into(), "1.16.5.jar".into()],
+            ..Default::default()
+        };
+        let zip = root.join("out.zip");
+        export_with_config(&inst, &zip, &cfg).unwrap();
+        let f = std::fs::File::open(&zip).unwrap();
+        let mut z = zip::ZipArchive::new(f).unwrap();
+        let names: Vec<String> = z.file_names().map(str::to_string).collect();
+        assert!(!names.iter().any(|n| n == "1.16.5.jar"), "{names:?}");
+        assert_eq!(names.iter().filter(|n| *n == "bcl-export.json").count(), 1);
+        use std::io::Read;
+        let mut e = z.by_name("bcl-export.json").unwrap();
+        let mut text = String::new();
+        e.read_to_string(&mut text).unwrap();
+        assert!(!text.contains("old"), "不应读到实例里的旧配置：{text}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

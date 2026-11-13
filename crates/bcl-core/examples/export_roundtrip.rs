@@ -14,6 +14,12 @@ fn main() -> anyhow::Result<()> {
     std::fs::write(inst.join("config/a.cfg"), b"k=v")?;
     std::fs::write(inst.join("saves/world/level.dat"), b"level")?;
 
+    // 版本目录里通常已经存着导出配置：导出时不能把它塞进包里（会和清单重名）
+    std::fs::write(
+        inst.join("bcl-export.json"),
+        r#"{"name":"实例里的旧配置","version":"0"}"#,
+    )?;
+
     let mut cfg = bcl_core::export::ExportConfig {
         name: "往返测试包".into(),
         version: "9.9".into(),
@@ -22,7 +28,7 @@ fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
     cfg.rules = vec!["mods".into(), "config".into(), "saves".into()];
-    cfg.extra_paths = vec!["1.16.5.json".into()];
+    cfg.extra_paths = vec!["1.16.5.json".into(), "1.16.5.jar".into()];
 
     let zip = root.join("out/往返测试包.zip");
     let n = bcl_core::export::export_with_config(&inst, &zip, &cfg)?;
@@ -65,6 +71,29 @@ fn main() -> anyhow::Result<()> {
         "saves 是否还原：{}",
         dest.join("saves/world/level.dat").is_file()
     );
+    // 客户端 jar 必须被排除
+    {
+        let f = std::fs::File::open(&zip)?;
+        let mut z = zip::ZipArchive::new(f)?;
+        let names: Vec<String> = z.file_names().map(str::to_string).collect();
+        anyhow::ensure!(
+            !names.iter().any(|n| n == "1.16.5.jar"),
+            "客户端 jar 不应被打包：{names:?}"
+        );
+        println!("客户端 jar 已排除：{names:?}");
+        // 清单只能有一份，且内容必须是本次导出的配置
+        let dup = names.iter().filter(|n| *n == "bcl-export.json").count();
+        anyhow::ensure!(dup == 1, "bcl-export.json 出现了 {dup} 次");
+        use std::io::Read;
+        let mut entry = z.by_name("bcl-export.json")?;
+        let mut text = String::new();
+        entry.read_to_string(&mut text)?;
+        anyhow::ensure!(
+            text.contains("往返测试包"),
+            "清单内容应是本次导出的配置，实际：{text}"
+        );
+    }
+
     // 模组版本的情况：文件名里带 -forge- 时应推断出加载器
     let modded = root.join("versions/1.16.5-forge-36.2.0");
     std::fs::create_dir_all(modded.join("mods"))?;
