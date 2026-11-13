@@ -35,6 +35,7 @@ pub mod java;
 pub mod javarange;
 pub mod jre;
 pub mod launch;
+pub mod link;
 pub mod loader;
 pub mod loaders;
 pub mod logger;

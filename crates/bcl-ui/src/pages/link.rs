@@ -77,6 +77,102 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
+    // 联机会话（EasyTier 进程编排）
+    widgets::card_titled(ui, p, "联机会话", |ui| {
+        if app.link.is_some() {
+            ui.label(RichText::new(&app.link_status).size(12.5).color(p.success));
+            if !app.link_code.is_empty() {
+                ui.label(
+                    RichText::new(format!("邀请码：{}", app.link_code))
+                        .size(12.0)
+                        .color(p.primary),
+                );
+            }
+            if !app.link_game_address.is_empty() {
+                ui.label(
+                    RichText::new(format!("游戏地址：{}", app.link_game_address))
+                        .size(11.5)
+                        .color(p.text_dim),
+                );
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if !app.link_code.is_empty() && widgets::ghost_button(ui, p, "复制邀请码").clicked()
+                {
+                    bcl_core::util::copy_to_clipboard(&format!(
+                        "在 BCL 启动器中输入邀请码【{}】，即可加入联机房间！",
+                        app.link_code
+                    ));
+                    app.hint("已复制");
+                }
+                if widgets::primary_button(ui, p, "进入游戏").clicked() {
+                    app.launch_server = app.link_game_address.clone();
+                    app.page = crate::app::Page::Launch;
+                }
+                if widgets::danger_button(ui, p, "关闭房间").clicked() {
+                    app.stop_link();
+                }
+            });
+        } else {
+            ui.label(
+                RichText::new("需要 EasyTier 联机模块；把二进制放到配置目录的 EasyTier/ 下")
+                    .size(11.5)
+                    .color(p.text_faint),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let mut port = app.settings.get_i64("LinkServerPort").clamp(1024, 65535);
+                ui.label(RichText::new("房主端口").size(12.0).color(p.text_dim));
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut port)
+                            .range(1024..=65535)
+                            .speed(1.0),
+                    )
+                    .changed()
+                {
+                    app.settings.set("LinkServerPort", port);
+                }
+                if widgets::primary_button(ui, p, "创建房间").clicked() {
+                    app.start_link_host();
+                }
+                if !app.invite_input.trim().is_empty()
+                    && widgets::ghost_button(ui, p, "加入房间").clicked()
+                {
+                    let code = app.invite_input.clone();
+                    app.join_link(&code);
+                }
+            });
+            let mut peer = app.settings.get_string("LinkCustomPeer");
+            ui.add_space(4.0);
+            if widgets::text_input(
+                ui,
+                p,
+                &mut peer,
+                "自定义节点，如 tcp://1.2.3.4:11010",
+                360.0,
+            )
+            .changed()
+            {
+                app.settings.set("LinkCustomPeer", peer);
+            }
+            let mut latency = app.settings.get_i64("LinkLatencyMode").clamp(0, 1);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("连接模式").size(11.5).color(p.text_faint));
+                for (v, label) in [(0i64, "优先直连"), (1, "优先低延迟")] {
+                    if ui
+                        .radio_value(&mut latency, v, RichText::new(label).size(11.5))
+                        .changed()
+                    {
+                        app.settings.set("LinkLatencyMode", latency);
+                    }
+                }
+            });
+        }
+    });
+
+    ui.add_space(12.0);
+
     // 添加表单
     widgets::card(ui, p, |ui| {
         ui.horizontal(|ui| {

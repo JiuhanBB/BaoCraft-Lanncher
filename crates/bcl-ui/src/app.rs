@@ -409,6 +409,11 @@ pub struct App {
     /// 邀请码输入与解析结果（F3）
     pub invite_input: String,
     pub invite_result: Option<String>,
+    /// 联机会话（EasyTier 进程）
+    pub link: Option<bcl_core::link::LinkProcess>,
+    pub link_status: String,
+    pub link_code: String,
+    pub link_game_address: String,
 
     // 加载器安装
     pub loader_kind: LoaderKind,
@@ -582,6 +587,10 @@ impl App {
             server_name_input: String::new(),
             invite_input: String::new(),
             invite_result: None,
+            link: None,
+            link_status: String::new(),
+            link_code: String::new(),
+            link_game_address: String::new(),
             loader_kind: LoaderKind::Fabric,
             loader_mc: String::new(),
             loader_versions: Vec::new(),
@@ -1531,6 +1540,172 @@ impl App {
             }
             while set.join_next().await.is_some() {}
         });
+    }
+
+    /// 联机：作为房主创建房间（启动 EasyTier + 生成邀请码）。
+    pub fn start_link_host(&mut self) {
+        if self.link.is_some() {
+            self.hint("已有联机会话在运行");
+            return;
+        }
+        let port = self.settings.get_i64("LinkServerPort").clamp(1024, 65535) as u16;
+        let Some(bin) = self.link_binary() else {
+            return;
+        };
+        let ports = match bcl_core::link::free_ports(port) {
+            Ok(p) => p,
+            Err(e) => {
+                self.hint_error(e.to_string());
+                return;
+            }
+        };
+        let random = |n: usize| -> String {
+            let seed = bcl_core::util::now_ms() as u64;
+            let base = format!("{seed:x}{:x}", std::process::id());
+            base.chars()
+                .rev()
+                .take(n)
+                .collect::<String>()
+                .to_uppercase()
+        };
+        let name = random(5);
+        let secret = random(5);
+        let cfg = bcl_core::link::LinkConfig {
+            server_port: port,
+            network_name: name.clone(),
+            network_secret: secret.clone(),
+            role: bcl_core::link::Role::Host,
+            peers: self.link_peers(),
+            latency_first: self.settings.get_i64("LinkLatencyMode") == 1,
+            identify: self.machine_identify(),
+        };
+        match bcl_core::link::LinkProcess::spawn(&bin, &cfg, ports) {
+            Ok(p) => {
+                self.link_code = bcl_core::invite::make_invite_code(port, &name, &secret, -1);
+                // 立刻复制完整邀请文案，方便发给朋友
+                bcl_core::util::copy_to_clipboard(&format!(
+                    "在 BCL 启动器中输入邀请码【{}】，即可加入联机房间！",
+                    self.link_code
+                ));
+                self.link_game_address = cfg.game_address(&ports);
+                self.link_status = format!("房间已创建，监听端口 {port}，邀请码已复制");
+                self.log(format!("创建联机房间：{}", self.link_code));
+                self.link = Some(p);
+                self.hint_success("房间已创建，邀请码已复制");
+            }
+            Err(e) => self.hint_error(format!("启动联机模块失败：{e}")),
+        }
+    }
+
+    /// 联机：用邀请码加入房间（客户端 + 端口转发）。
+    pub fn join_link(&mut self, code: &str) {
+        if self.link.is_some() {
+            self.hint("已有联机会话在运行，请先关闭");
+            return;
+        }
+        let parsed = match bcl_core::invite::parse(code) {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(e);
+                return;
+            }
+        };
+        let Some(bin) = self.link_binary() else {
+            return;
+        };
+        let ports = match bcl_core::link::free_ports(parsed.port) {
+            Ok(p) => p,
+            Err(e) => {
+                self.hint_error(e.to_string());
+                return;
+            }
+        };
+        let cfg = bcl_core::link::LinkConfig {
+            server_port: parsed.port,
+            network_name: parsed.network_name.clone(),
+            network_secret: parsed.network_secret.clone(),
+            role: bcl_core::link::Role::Client,
+            peers: self.link_peers(),
+            latency_first: self.settings.get_i64("LinkLatencyMode") == 1,
+            identify: self.machine_identify(),
+        };
+        match bcl_core::link::LinkProcess::spawn(&bin, &cfg, ports) {
+            Ok(p) => {
+                self.link_game_address = cfg.game_address(&ports);
+                self.link_code = parsed.raw.clone();
+                self.link_status = format!("正在加入房间（转发端口 {}）…", ports.client_port);
+                self.log(format!("加入联机房间：{}", parsed.raw));
+                self.link = Some(p);
+            }
+            Err(e) => self.hint_error(format!("启动联机模块失败：{e}")),
+        }
+    }
+
+    /// 关闭联机会话。
+    pub fn stop_link(&mut self) {
+        if let Some(mut p) = self.link.take() {
+            p.kill();
+            self.log("联机会话已关闭");
+        }
+        self.link_status.clear();
+        self.link_code.clear();
+        self.link_game_address.clear();
+    }
+
+    /// 联机模块所在目录（设置里填了就用，否则自动查找）。
+    fn link_binary(&mut self) -> Option<std::path::PathBuf> {
+        let custom = self.settings.get_string("LinkEasyTierPath");
+        let extra: Vec<std::path::PathBuf> = if custom.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![std::path::PathBuf::from(custom)]
+        };
+        match bcl_core::link::find_binary(&extra) {
+            Some(p) => Some(p),
+            None => {
+                self.hint_error(
+                    "没找到联机模块（EasyTier）。请把它放到配置目录的 EasyTier/ 下，                     或在「设置 · 联机」里指定目录",
+                );
+                None
+            }
+        }
+    }
+
+    fn link_peers(&self) -> Vec<String> {
+        self.settings
+            .get_string("LinkCustomPeer")
+            .split([',', '，'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    fn machine_identify(&self) -> String {
+        std::env::var("HOSTNAME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("bcl-{}", std::process::id()))
+    }
+
+    /// 每帧刷新联机状态（进程是否还活着 / 是否已连上）。
+    fn link_tick(&mut self) {
+        let Some(p) = self.link.as_mut() else { return };
+        let alive = p.running();
+        let connected = p.connected.load(std::sync::atomic::Ordering::Relaxed);
+        let role = p.role;
+        if !alive {
+            self.link = None;
+            self.link_status = "联机模块已退出".into();
+            self.hint_error("联机模块已退出，请查看日志");
+            return;
+        }
+        if connected {
+            let addr = self.link_game_address.clone();
+            self.link_status = match role {
+                bcl_core::link::Role::Host => "房间已就绪，等待朋友加入".into(),
+                bcl_core::link::Role::Client => format!("已连接房主，游戏可连 {addr}"),
+            };
+        }
     }
 
     /// 启动游戏并直接进入某个服务器。
@@ -4380,6 +4555,8 @@ impl eframe::App for App {
             .sample(bcl_core::stats::DOWNLOAD.bytes(), bcl_core::util::now_ms());
         // 曲目播完自动切下一首
         self.music.tick();
+        // 联机会话状态刷新
+        self.link_tick();
 
         {
             let ctx = ui.ctx().clone();
