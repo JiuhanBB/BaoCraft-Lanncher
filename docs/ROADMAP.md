@@ -6,8 +6,8 @@
 |---|---|---|
 | **Windows** | ✅ 可用 | 主目标平台，与 PCL 功能对齐 |
 | **Linux** | ✅ 可用 | 当前开发环境，已验证编译/运行/下载 |
-| **macOS** | 🚧 待验证 | 代码路径已跨平台（`paths.rs` / `java.rs` 都有 macOS 分支），缺真机测试与打包 |
-| **Android** | 📋 计划 | egui 有 `eframe` + `android-activity` 后端，核心库无系统依赖，可行性高 |
+| **macOS** | ✅ CI 双架构编译 | `paths.rs` / `java.rs` 有 macOS 分支；CI 编译 aarch64 + x86_64，缺真机/签名/Retina 实测 |
+| **Android** | 🚧 核心库 CI 编译 | `bcl-core` 已有 aarch64-linux-android CI 作业；UI 后端/JRE 分发待接入 |
 | **iOS** | 📋 计划 | 同上，但 App Store 政策与 JVM 沙箱限制是主要障碍 |
 
 > 核心库 `bcl-core` 完全不依赖 UI，也不直接调用任何平台 API——

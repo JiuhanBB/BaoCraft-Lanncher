@@ -90,6 +90,10 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("UiHiddenPageOther", json!(false), Normal, false, "隐藏更多页"),
         def!("UiHiddenFunctionSelect", json!(false), Normal, false, "隐藏版本选择入口"),
         def!("UiLastPage", json!("Launch"), User, false, "上次停留的页面"),
+        def!("UiCustomType", json!(0), Normal, false, "主页类型（0 仪表盘 / 1 本地 home.json / 2 联网）"),
+        def!("UiCustomPreset", json!(0), Normal, false, "主页预设 ID"),
+        def!("UiCustomNet", json!(""), Normal, false, "联网主页 URL"),
+        def!("HintCustomCommand", json!(false), Normal, false, "危险主页事件免确认"),
         def!("UiWindowMaximized", json!(false), User, false, "窗口最大化"),
         // ---- 启动 ----
         def!(

@@ -71,3 +71,44 @@ jobs:
             target/release/bcl
             target/release/bcl.exe
           if-no-files-found: warn
+
+  # I3：macOS 双架构（Intel + Apple Silicon）真编译验证
+  macos-universal:
+    name: macOS universal (aarch64 + x86_64)
+    needs: test
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build ${{ matrix.target }}
+        run: cargo build --release --workspace --target ${{ matrix.target }}
+      - name: Verify binary
+        run: |
+          test -f target/${{ matrix.target }}/release/bcl
+          file target/${{ matrix.target }}/release/bcl
+
+  # 移动端计划：核心库先做 Android 目标编译验证（UI 后端待接入）
+  android-core:
+    name: Android core (aarch64)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Set up Android NDK
+        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
+      - name: Build bcl-core for Android
+        run: cargo build --release -p bcl-core --target aarch64-linux-android
+        env:
+          CC_aarch64_linux_android: ${{ env.ANDROID_NDK_HOME }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+          AR_aarch64_linux_android: ${{ env.ANDROID_NDK_HOME }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar

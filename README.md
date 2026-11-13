@@ -3,7 +3,7 @@
 一个用 **Rust** 重写的跨平台 Minecraft 启动器，参考 [PCL（Plain Craft Launcher）](https://github.com/Meloong-Git/PCL) 的设计与交互，界面与游戏功能保持一致，同时补上 PCL 缺少的跨平台能力。
 
 ```
-Windows ✅   Linux ✅   macOS 🚧   Android 📋   iOS 📋
+Windows ✅   Linux ✅   macOS ✅(CI 双架构编译)   Android 🚧(核心库 CI 编译)   iOS 📋
 ```
 
 ![仪表盘](docs/screenshots/dashboard.png)
@@ -110,7 +110,7 @@ Fabulously Optimized · Fabric   Ready        （41 个模组 + config/resourcep
 * 这个过程里还抓出一个移植 bug：`-XX:G1NewSizePercent` 是实验参数，
   必须先 `-XX:+UnlockExperimentalVMOptions`，否则 JVM 直接起不来（PCL 原版也是这么排的）。
 
-`cargo test` 共 181 个单元测试，`cargo clippy --all-targets -- -D warnings` 零警告。
+`cargo test` 共 185 个单元测试，`cargo clippy --all-targets -- -D warnings` 零警告。
 
 ## 界面
 

@@ -26,6 +26,7 @@ pub mod error;
 pub mod export;
 pub mod folders;
 pub mod help;
+pub mod homepage;
 pub mod http;
 pub mod install;
 pub mod instance;

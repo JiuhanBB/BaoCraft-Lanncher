@@ -8,10 +8,15 @@ use crate::theme::{self, Palette};
 use crate::widgets;
 use bcl_core::util;
 use chrono::Timelike;
-use egui::{Color32, Layout, RichText, Sense, Vec2};
+use egui::{Align, Color32, Layout, RichText, Sense, Vec2};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     let full_h = ui.available_height();
+    // G6：自定义主页（本地 home.json / 预设）替换默认仪表盘
+    if let Some(page) = app.home_page.clone() {
+        custom_home(app, ui, p, &page);
+        return;
+    }
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -27,6 +32,50 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             ui.add_space(14.0);
             quick_actions(app, ui, p);
             ui.add_space(20.0);
+        });
+}
+
+/// G6：数据驱动的自定义主页（PCL 的 XAML 主页在 egui 下的等价物）。
+fn custom_home(app: &mut App, ui: &mut egui::Ui, p: Palette, page: &bcl_core::homepage::HomePage) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&page.title).size(24.0).strong().color(p.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::ghost_button(ui, p, "刷新").clicked() {
+                app.run_home_event(bcl_core::homepage::HomeEvent::Refresh);
+            }
+            if widgets::ghost_button(ui, p, "默认仪表盘").clicked() {
+                app.home_page = None;
+                app.settings.set("UiCustomType", 0i64);
+            }
+        });
+    });
+    ui.add_space(14.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let mut event: Option<(bcl_core::homepage::HomeEvent, bool)> = None;
+            for card in &page.cards {
+                widgets::card_titled(ui, p, &card.title, |ui| {
+                    for line in card.body.lines() {
+                        ui.label(RichText::new(line).size(12.5).color(p.text_dim));
+                    }
+                    if let Some(action) = &card.action {
+                        ui.add_space(8.0);
+                        if widgets::ghost_button(ui, p, &action.label).clicked() {
+                            event = Some((action.event.clone(), action.confirm));
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+            }
+            if let Some((ev, confirm)) = event {
+                let dangerous = confirm && !app.home_confirm_exempt;
+                if dangerous {
+                    app.show_message("确认执行", "该主页操作可能修改系统状态，确定继续吗？");
+                } else {
+                    app.run_home_event(ev);
+                }
+            }
         });
 }
 
