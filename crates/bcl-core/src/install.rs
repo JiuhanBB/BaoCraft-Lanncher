@@ -25,6 +25,12 @@ use std::path::{Path, PathBuf};
 struct AssetIndexFile {
     #[serde(default)]
     objects: HashMap<String, AssetObject>,
+    /// 1.6.x：资源要按原名铺到 `assets/virtual/legacy/`（PCL 同款标记）。
+    #[serde(rename = "virtual", default)]
+    virtual_: bool,
+    /// 1.5.2 及更早：资源要铺到实例目录的 `resources/`。
+    #[serde(default)]
+    map_to_resources: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +38,9 @@ struct AssetObject {
     hash: String,
     #[serde(default)]
     size: u64,
+    /// 资源在索引里的逻辑路径（`objects` 的 key），virtual 模式要用它落盘。
+    #[serde(skip)]
+    name: String,
 }
 
 /// 安装器。
@@ -302,12 +311,12 @@ impl Installer {
                 parse_asset_objects(&text)?
             };
 
+            // 1.6 / 1.5.2 的资源要按原名铺到 virtual/legacy 或 <实例>/resources，
+            // 否则游戏找不到语言文件与音效（表现为「无声音、界面全英文」）。
+            let mode = asset_mode(&std::fs::read_to_string(&index_path).unwrap_or_default());
+            let instance_dir = PATHS.version_dir(&entry.id);
             for obj in objects {
-                let local = PATHS
-                    .assets()
-                    .join("objects")
-                    .join(&obj.hash[..2.min(obj.hash.len())])
-                    .join(&obj.hash);
+                let local = asset_local_path(mode, &obj.name, &obj.hash, &instance_dir);
                 if local.is_file() {
                     continue;
                 }
@@ -334,7 +343,48 @@ fn read_asset_index(path: &Path) -> Result<Vec<AssetObject>> {
 
 fn parse_asset_objects(text: &str) -> Result<Vec<AssetObject>> {
     let file: AssetIndexFile = serde_json::from_str(text).context("解析资源索引失败")?;
-    Ok(file.objects.into_values().collect())
+    Ok(file
+        .objects
+        .into_iter()
+        .map(|(name, mut obj)| {
+            obj.name = name;
+            obj
+        })
+        .collect())
+}
+
+/// 资源索引的落盘模式（PCL `McAssetsListGet` 的三分支）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AssetMode {
+    /// 现代版本：`assets/objects/<2>/<hash>`
+    #[default]
+    Objects,
+    /// 1.6.x：`assets/virtual/legacy/<原名>`
+    Virtual,
+    /// 1.5.2 及更早：`<实例>/resources/<原名>`
+    Resources,
+}
+
+/// 读取索引里的模式标记（用反序列化结构，避免再解析一遍 JSON）。
+pub fn asset_mode(text: &str) -> AssetMode {
+    match serde_json::from_str::<AssetIndexFile>(text) {
+        Ok(f) if f.map_to_resources => AssetMode::Resources,
+        Ok(f) if f.virtual_ => AssetMode::Virtual,
+        _ => AssetMode::Objects,
+    }
+}
+
+/// 某个资源在实际游戏目录里的落盘路径。
+pub fn asset_local_path(mode: AssetMode, name: &str, hash: &str, instance_dir: &Path) -> PathBuf {
+    match mode {
+        AssetMode::Objects => PATHS
+            .assets()
+            .join("objects")
+            .join(&hash[..2.min(hash.len())])
+            .join(hash),
+        AssetMode::Virtual => PATHS.assets().join("virtual/legacy").join(name),
+        AssetMode::Resources => instance_dir.join("resources").join(name),
+    }
 }
 
 /// 把 natives 包解压到目标目录。
@@ -461,5 +511,51 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(estimate_install_size(&json), 1000);
+    }
+
+    #[test]
+    fn asset_mode_follows_index_flags() {
+        assert_eq!(asset_mode(r#"{"objects":{}}"#), AssetMode::Objects);
+        assert_eq!(
+            asset_mode(r#"{"objects":{},"virtual":true}"#),
+            AssetMode::Virtual
+        );
+        assert_eq!(
+            asset_mode(r#"{"objects":{},"map_to_resources":true}"#),
+            AssetMode::Resources
+        );
+        // 非法 JSON 退回默认
+        assert_eq!(asset_mode("not json"), AssetMode::Objects);
+    }
+
+    #[test]
+    fn asset_local_path_maps_by_mode() {
+        let inst = Path::new("/tmp/bcl-inst");
+        let hash = "abcdef1234567890";
+        // 现代版本：objects/<2>/<hash>
+        let p = asset_local_path(AssetMode::Objects, "minecraft/lang/zh_cn.json", hash, inst);
+        assert!(p.ends_with(format!("objects/ab/{hash}")), "{}", p.display());
+        // 1.6：virtual/legacy/<原名>
+        let v = asset_local_path(AssetMode::Virtual, "minecraft/lang/zh_cn.json", hash, inst);
+        assert!(
+            v.ends_with("virtual/legacy/minecraft/lang/zh_cn.json"),
+            "{}",
+            v.display()
+        );
+        // 1.5.2：<实例>/resources/<原名>
+        let r = asset_local_path(AssetMode::Resources, "lang/zh_CN.lang", hash, inst);
+        assert!(r.ends_with("resources/lang/zh_CN.lang"), "{}", r.display());
+    }
+
+    #[test]
+    fn parse_asset_objects_keeps_names() {
+        let objs = parse_asset_objects(
+            r#"{"objects":{"minecraft/lang/zh_cn.json":{"hash":"aa11","size":10},
+                           "sound/a.ogg":{"hash":"bb22","size":20}}}"#,
+        )
+        .unwrap();
+        assert_eq!(objs.len(), 2);
+        assert!(objs.iter().any(|o| o.name == "minecraft/lang/zh_cn.json"));
+        assert!(objs.iter().any(|o| o.name == "sound/a.ogg"));
     }
 }

@@ -458,6 +458,15 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 |---|---|
 | N1 译名 | 新增 `translate.rs`：内置 60+ 常见 Mod/光影/资源包中文名，`normalize` + 候选回退（`sodium-fabric-0.5.8.jar` → `钠`），用户 `translate.json` 覆盖优先；MCIM 在本机解析到代理 fake-IP 不可达，故设计为离线优先 + 可选远程。真机验证：资源包落盘为 `[钠 汉化包] SodiumTranslations.zip`；原名已含译名时不重复叠加（`ReShaded …zip` 保持原样） |
 
+### Round 14 已修（老版本 virtual / map_to_resources 资源映射）
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| **1.6.x 资源（virtual）** | 所有资源一律塞进 `assets/objects/<2>/<hash>`，但 1.6 的游戏按原名去 `assets/virtual/legacy/` 找 → **没声音、界面全英文** | `AssetMode::Virtual`：资源按索引里的逻辑路径铺到 `assets/virtual/legacy/<原名>` |
+| **1.5.2 及更早（map_to_resources）** | 同上，资源进 objects，游戏找不到 | `AssetMode::Resources`：铺到 `<实例>/resources/<原名>` |
+| 现代版本 | 正确 | `AssetMode::Objects` 保持原样 |
+| 验证 | — | `examples/asset_mode_check` 用**真实 Mojang 索引**断言三种模式：1.6.4 → Virtual、1.5.2 → Resources、1.20.1 → Objects，并打印映射后的真实路径；另有 3 个单测 |
+
 ### Round 13 已修（MCBBS addons / 加载器链 / 失败回滚 / 移除 CI）
 
 | 项 | 之前 | 现在 |
