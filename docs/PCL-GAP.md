@@ -67,9 +67,9 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 |---|---|---|
 | C1 | 原版版本安装（正式/快照/预发布/远古/愚人节） | ✅ | 4 档筛选 + 徽章，923 个版本实测 |
 | C2 | 组合兼容检查（8 组件规则） | ✅ | `loaders.rs::check_compatibility` + 下载页红色冲突提示并禁用安装；OptiFine/LiteLoader 安装器本身未做 |
-| C3 | **5 类社区资源**：Mod / 整合包 / 数据包 / 资源包 / 光影包 | ✅ | `resources.rs` 统一层 + 下载页「社区资源」子页，真实 API 五类验证通过 |
+| C3 | **5 类社区资源**：Mod / 整合包 / 数据包 / 资源包 / 光影包 | ✅ | `resources.rs::install` 真正落盘到各自目录（此前只有 Mod+Modrinth 能装）；整合包仍走导入流程 |
 | C4 | 按大版本分组 / 资源详情页（多文件版本/依赖/复制标题+ID） | ✅ | 下载页分组显示 + 详情页 + 版本文件列表与必需前置 |
-| C5 | CurseForge 搜索 | ✅ | `CURSEFORGE_API_KEY` 环境变量（与 PCL 开源版一致），无 key 优雅降级 |
+| C5 | CurseForge 搜索 **+ 安装** | ✅ | `/v1/mods/{id}/files` 取文件，`downloadUrl` 为空时按 CDN 规则兜底（`curseforge_cdn_urls`），无 key 明确报错 |
 | C6 | 文件名译名格式 5 档 / Mod 显示样式 2 档 | ✅ | `resources.rs` 格式化函数 + 设置页 + Mod 列表接线 |
 | C7 | 加权模糊搜索（多源加权、最低阈值、完全匹配优先） | ✅ | `ModInfo::match_score` 五字段加权，UI 本地搜索用 0.35 阈值 |
 
@@ -371,6 +371,38 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 `~/.local/share/BCL/runtime/java-runtime-epsilon/bin/java`）：
 - `java_detect`：检测到 2 个 Java（25 自动下载 + 21 系统），包含自动下载运行时 = true
 - `java_pick`：需要 Java 25 → 选中 Java 25；需要 Java 26 → 正确拦截
+
+## 5. 非 UI 功能缺口（Round 1 复核后，作为后续轮次的施工单）
+
+> 口径：用户要求「UI 不必对齐 PCL，其它全部对齐」。下表只列**非 UI 功能**。
+
+### 已在本轮修掉（曾标 ✅ 实际是空壳）
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| 五类资源安装 | 只有 `Mod + Modrinth` 有安装按钮，`download_resource` 零调用 | `resources::install` 统一入口，资源包/光影/数据包真实落盘（真机验证 `SodiumTranslations.zip`、`ReShaded …zip`） |
+| CurseForge 安装 | 只能搜、永远装不了 | `/v1/mods/{id}/files` + CDN 兜底，无 key 明确报错 |
+
+### 仍是空壳 / 缺失（按优先级）
+
+| # | 项 | 现状 | 计划 |
+|---|---|---|---|
+| N1 | **资源译名** | `format_resource_name` 只在设置页预览；无 MCIM/MC百科数据源 | 接 MCIM 开放 API，安装时查译名 |
+| N2 | **EasyTier 组网** | 只有邀请码校验，无任何网络能力 | 下载 EasyTier 二进制 + 进程管理 + 创建/加入房间（PCL 同款） |
+| N3 | **系统计数 / 上次版本** | `SystemCount`、`SystemLastVersion` 死键 | 启动计数、记录上次运行版本 |
+| N4 | **Java 列表持久化** | `SystemJavaList/Removed/AutoSearch` 死键，每次冷启动重扫 | 落盘 + 尊重「自动搜索」开关 + 记住手动移除 |
+| N5 | **多微软账号** | `LoginMsJson` 死键，只能存一个账号 | 多账号映射与切换 |
+| N6 | **正版名离线皮肤** | `LaunchSkinName` 死键（PCL 有"用正版用户名当皮肤"模式） | 用正版 UUID 生成离线身份 |
+| N7 | **启动后自动关闭** | `LaunchAutoClose` 死键（`LaunchArgumentVisible` 已覆盖大部分场景） | 映射到可见性设置或单独生效 |
+| N8 | **版本排序 / 筛选持久化** | `VersionSort/Filter/Select` 死键，重启丢状态 | 落盘并恢复 |
+| N9 | **重复键** | `LaunchAdvanceJvm/Game` 与 `LaunchArgumentJvm/Game` 语义重复 | 合并或删除 |
+| N10 | **增量更新** | 未做（PCL 用 MSDelta） | bsdiff/zstd 字典，ROADMAP 既有计划 |
+
+### UI 项（按用户口径不再要求对齐）
+
+主题 15 套 / 隐藏主题解锁 / XAML 主页 25 预设 / 窗口不透明度 / 背景模糊 /
+字号 / 语言 / 动画倍率 / 托盘 / 任务栏进度 / 投票入口 / 窗口位置记忆 —— 全部归为
+「UI 不必对齐」，不再计入缺口。
 
 ## 4. 文档一致性（Round 19 全部修完）
 

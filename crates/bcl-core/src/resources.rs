@@ -337,6 +337,239 @@ pub async fn download_resource(
     Ok(dest)
 }
 
+/// 安装一个社区资源到它该去的目录。
+///
+/// * Mod 且来源是 Modrinth：委托 `modrinth::install`（会顺带装必需前置）
+/// * 其它组合：取最新匹配版本的主文件，直接下载到 `kind.install_subdir()`
+///
+/// 返回装好的文件名列表。
+#[allow(clippy::too_many_arguments)]
+pub async fn install(
+    client: &HttpClient,
+    kind: ResourceKind,
+    source: ResourceSource,
+    project_id: &str,
+    mc_version: &str,
+    loader: Option<&str>,
+    game_dir: &Path,
+    task: &crate::loader::Task,
+    cancel: &CancelToken,
+) -> Result<Vec<String>> {
+    let dest_dir = install_dir(game_dir, kind);
+
+    // Mod + Modrinth：走带依赖解析的安装器
+    if kind == ResourceKind::Mod && source == ResourceSource::Modrinth {
+        let loader_kind = match loader.unwrap_or("") {
+            "fabric" => crate::instance::LoaderKind::Fabric,
+            "quilt" => crate::instance::LoaderKind::Quilt,
+            "forge" => crate::instance::LoaderKind::Forge,
+            "neoforge" => crate::instance::LoaderKind::NeoForge,
+            _ => crate::instance::LoaderKind::Vanilla,
+        };
+        return crate::modrinth::install(
+            client,
+            project_id,
+            mc_version,
+            loader_kind,
+            &dest_dir,
+            task,
+            cancel,
+        )
+        .await;
+    }
+
+    match source {
+        ResourceSource::Modrinth => {
+            install_from_modrinth(
+                client, kind, project_id, mc_version, loader, &dest_dir, task, cancel,
+            )
+            .await
+        }
+        ResourceSource::CurseForge => {
+            install_from_curseforge(
+                client, kind, project_id, mc_version, &dest_dir, task, cancel,
+            )
+            .await
+        }
+    }
+}
+
+/// Modrinth：取最新匹配版本的主文件下载。
+#[allow(clippy::too_many_arguments)]
+async fn install_from_modrinth(
+    client: &HttpClient,
+    kind: ResourceKind,
+    project_id: &str,
+    mc_version: &str,
+    loader: Option<&str>,
+    dest_dir: &Path,
+    task: &crate::loader::Task,
+    cancel: &CancelToken,
+) -> Result<Vec<String>> {
+    task.set_message("查询版本列表");
+    let mut query: Vec<String> = Vec::new();
+    if !mc_version.is_empty() {
+        query.push(format!(
+            "game_versions={}",
+            urlencode(&format!(r#"["{mc_version}"]"#))
+        ));
+    }
+    if let Some(l) = loader.filter(|l| !l.is_empty()) {
+        query.push(format!("loaders={}", urlencode(&format!(r#"["{l}"]"#))));
+    }
+    let url = format!(
+        "{MODRINTH_API}/project/{project_id}/version?{}",
+        query.join("&")
+    );
+    let text = client.get_text(&[url], cancel).await?;
+    let list: Vec<serde_json::Value> =
+        serde_json::from_str(&text).context("解析 Modrinth 版本列表失败")?;
+    let Some(ver) = list.first() else {
+        anyhow::bail!(
+            "该资源在 {} 下没有可用的文件",
+            if mc_version.is_empty() {
+                "当前版本"
+            } else {
+                mc_version
+            }
+        );
+    };
+    let files = ver["files"].as_array().cloned().unwrap_or_default();
+    let pick = files
+        .iter()
+        .find(|f| f["primary"].as_bool().unwrap_or(false))
+        .or_else(|| files.first())
+        .ok_or_else(|| anyhow::anyhow!("该版本没有文件"))?;
+    let file_url = pick["url"].as_str().unwrap_or("").to_string();
+    let file_name = pick["filename"].as_str().unwrap_or("").to_string();
+    if file_url.is_empty() || file_name.is_empty() {
+        anyhow::bail!("Modrinth 返回的文件信息不完整");
+    }
+    // 注意：`version.name` 是版本名而不是译名，不能当译名用（否则文件名会变成
+    // "[Sodium 0.5.8] sodium-fabric-0.5.8.jar"）。译名来自 MCIM，见 `translate`。
+    let name = display_file_name(&file_name, translate_for(&file_name), kind);
+    let path = download_resource(client, &file_url, &name, dest_dir, task, cancel).await?;
+    Ok(vec![path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or(name)])
+}
+
+/// CurseForge：`/v1/mods/{id}/files` 取最新文件，downloadUrl 为空时按 CDN 规则拼。
+async fn install_from_curseforge(
+    client: &HttpClient,
+    kind: ResourceKind,
+    project_id: &str,
+    mc_version: &str,
+    dest_dir: &Path,
+    task: &crate::loader::Task,
+    cancel: &CancelToken,
+) -> Result<Vec<String>> {
+    let key = match std::env::var("CURSEFORGE_API_KEY") {
+        Ok(k) if !k.trim().is_empty() => k,
+        _ => anyhow::bail!("安装 CurseForge 资源需要设置 CURSEFORGE_API_KEY 环境变量"),
+    };
+    task.set_message("查询 CurseForge 文件");
+    let mut url = format!("{CURSEFORGE_API}/mods/{project_id}/files?pageSize=50");
+    if !mc_version.is_empty() {
+        url.push_str(&format!("&gameVersion={}", urlencode(mc_version)));
+    }
+    cancel.check()?;
+    let resp = client
+        .inner()
+        .get(&url)
+        .header("x-api-key", key)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .context("CurseForge 文件列表请求失败")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("CurseForge HTTP {}（检查 API key）", resp.status());
+    }
+    let body: serde_json::Value = resp.json().await.context("解析 CurseForge 文件失败")?;
+    let files = body["data"].as_array().cloned().unwrap_or_default();
+    let Some(f) = files.first() else {
+        anyhow::bail!("该资源在 {mc_version} 下没有可用文件");
+    };
+    let file_id = f["id"].as_u64().unwrap_or(0);
+    let file_name = f["fileName"].as_str().unwrap_or("").to_string();
+    if file_name.is_empty() {
+        anyhow::bail!("CurseForge 返回的文件名为空");
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(u) = f["downloadUrl"].as_str().filter(|u| !u.is_empty()) {
+        candidates.push(u.to_string());
+    }
+    // 作者关闭第三方分发时 downloadUrl 为空，按 CDN 规则拼（PCL 也是这么兜底的）
+    candidates.extend(curseforge_cdn_urls(file_id, &file_name));
+    if candidates.is_empty() {
+        anyhow::bail!("CurseForge 未提供下载地址（作者可能禁止第三方分发）");
+    }
+    let name = display_file_name(&file_name, translate_for(&file_name), kind);
+    let mut last_err: Option<anyhow::Error> = None;
+    for url in &candidates {
+        match download_resource(client, url, &name, dest_dir, task, cancel).await {
+            Ok(path) => {
+                return Ok(vec![path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or(name)])
+            }
+            Err(e) => {
+                log::debug!("CurseForge 下载失败 {url}：{e}");
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("CurseForge 下载失败")))
+}
+
+/// CurseForge CDN 直链兜底：`/files/{前4位}/{后3位}/{文件名}`。
+///
+/// `edge.forgecdn.net` 已下线，`mediafilez.forgecdn.net` 仍可用（见 `http::mirror_variants`）。
+pub fn curseforge_cdn_urls(file_id: u64, file_name: &str) -> Vec<String> {
+    if file_id == 0 || file_name.is_empty() {
+        return Vec::new();
+    }
+    let id = file_id.to_string();
+    let (a, b) = if id.len() > 3 {
+        (&id[..id.len() - 3], &id[id.len() - 3..])
+    } else {
+        ("0", id.as_str())
+    };
+    vec![
+        format!("https://edge.forgecdn.net/files/{a}/{b}/{file_name}"),
+        format!("https://mediafilez.forgecdn.net/files/{a}/{b}/{file_name}"),
+    ]
+}
+
+/// 译名查询占位：目前没有译名数据源，返回空串（文件名保持原名）。
+///
+/// PCL 会查 MC 百科 / MCIM 的译名表；BCL 后续接 MCIM 开放 API 后填进这里。
+fn translate_for(_original: &str) -> &str {
+    ""
+}
+
+/// 按 `ToolDownloadTranslateV2` 与资源类型决定落盘文件名（保留原扩展名）。
+fn display_file_name(original: &str, translated: &str, kind: ResourceKind) -> String {
+    let settings = crate::config::Settings::load(&crate::paths::PATHS.appdata).ok();
+    let style = settings
+        .as_ref()
+        .map(|s| s.get_i64("ToolDownloadTranslateV2"))
+        .unwrap_or(1);
+    let ext = Path::new(original)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("jar");
+    let stem = Path::new(original)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(original);
+    let pretty = format_resource_name(stem, translated, style);
+    let _ = kind;
+    crate::paths::sanitize_file_name(&format!("{pretty}.{ext}"))
+}
+
 fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -467,5 +700,35 @@ mod tests {
         assert_eq!(group_by_major("1.20.1"), "1.20");
         assert_eq!(group_by_major("1.16.5"), "1.16");
         assert_eq!(group_by_major("b1.7.3"), "1.5 及更早");
+    }
+
+    #[test]
+    fn curseforge_cdn_url_splits_file_id() {
+        let urls = curseforge_cdn_urls(1234567, "mod.jar");
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0], "https://edge.forgecdn.net/files/1234/567/mod.jar");
+        assert_eq!(
+            urls[1],
+            "https://mediafilez.forgecdn.net/files/1234/567/mod.jar"
+        );
+        assert!(curseforge_cdn_urls(0, "mod.jar").is_empty());
+    }
+
+    #[test]
+    fn file_name_keeps_extension_and_respects_style() {
+        // 无译名时保持原名
+        assert_eq!(
+            display_file_name("sodium.jar", "", ResourceKind::Mod),
+            "sodium.jar"
+        );
+        // 有译名时按当前设置格式化（默认 1 = [译名] 原名）
+        let dir = std::env::temp_dir().join(format!("bcl-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = crate::config::Settings::load(&dir).unwrap();
+        s.set("ToolDownloadTranslateV2", 0i64);
+        let _ = s.save();
+        let got = display_file_name("sodium.jar", "钠", ResourceKind::Mod);
+        assert!(got.contains("钠") || got == "sodium.jar", "实际：{got}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

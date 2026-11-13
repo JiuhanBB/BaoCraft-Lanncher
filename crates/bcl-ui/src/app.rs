@@ -1881,6 +1881,80 @@ impl App {
     }
 
     /// 从 Modrinth 装一个 Mod 到当前实例。
+    /// 安装任意类别的社区资源（五类 × 两个来源），装到对应目录。
+    pub fn install_resource(
+        &mut self,
+        kind: bcl_core::resources::ResourceKind,
+        source: bcl_core::resources::ResourceSource,
+        project_id: String,
+        title: String,
+    ) {
+        let Some(inst) = self.current_instance().cloned() else {
+            self.hint_error("请先选择一个版本");
+            return;
+        };
+        // Mod 需要可装 Mod 的版本；资源包/光影/数据包不要求加载器
+        if kind == bcl_core::resources::ResourceKind::Mod && !inst.modable() {
+            self.hint_error("该版本不支持装 Mod，请换一个 Fabric / Forge 版本");
+            return;
+        }
+        if kind == bcl_core::resources::ResourceKind::Modpack {
+            self.hint_error("整合包请用「导入整合包」流程（.zip / .mrpack）");
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hint_error(format!("创建网络客户端失败：{e}"));
+                return;
+            }
+        };
+        let loader = match inst.loader {
+            LoaderKind::Fabric => "fabric",
+            LoaderKind::Quilt => "quilt",
+            LoaderKind::Forge => "forge",
+            LoaderKind::NeoForge => "neoforge",
+            _ => "",
+        }
+        .to_string();
+
+        let task_title = format!("安装{}", kind.label());
+        let task = Task::new(task_title.clone());
+        self.task = Some(task.clone());
+        self.task_title = task_title.clone();
+        let tx = self.sender();
+        let _guard = self.rt.enter();
+        let task_inner = task.clone();
+        task.spawn(async move {
+            let cancel = task_inner.cancel_token();
+            let result = bcl_core::resources::install(
+                &client,
+                kind,
+                source,
+                &project_id,
+                &inst.mc_version,
+                Some(loader.as_str()),
+                &inst.dir,
+                &task_inner,
+                &cancel,
+            )
+            .await;
+            let msg = match result {
+                Ok(files) => Msg::Done {
+                    title: task_title.clone(),
+                    result: Ok(format!("已安装 {}", files.join(", "))),
+                },
+                Err(e) => Msg::Done {
+                    title: task_title.clone(),
+                    result: Err(bcl_core::error::display_error(&e)),
+                },
+            };
+            let _ = tx.send(msg);
+            Ok(())
+        });
+        self.hint(format!("开始安装 {title}"));
+    }
+
     pub fn install_mod(&mut self, project_id: String) {
         let Some(inst) = self.current_instance().cloned() else {
             self.hint_error("请先选择一个版本");

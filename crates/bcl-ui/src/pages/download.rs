@@ -240,7 +240,8 @@ fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             );
             ui.add_space(6.0);
             let results = app.resource_results.clone();
-            let mut to_install: Option<String> = None;
+            let mut to_install: Option<(bcl_core::resources::ResourceSource, String, String)> =
+                None;
             let mut to_detail: Option<(String, String)> = None;
             for hit in &results {
                 ui.horizontal(|ui| {
@@ -267,11 +268,11 @@ fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         {
                             to_detail = Some((hit.id.clone(), hit.title.clone()));
                         }
-                        if app.resource_kind == ResourceKind::Mod
-                            && hit.source == bcl_core::resources::ResourceSource::Modrinth
+                        // 五类资源 + 两个来源都可以装（整合包走导入流程，这里除外）
+                        if app.resource_kind != ResourceKind::Modpack
                             && widgets::ghost_button(ui, p, "安装").clicked()
                         {
-                            to_install = Some(hit.id.clone());
+                            to_install = Some((hit.source, hit.id.clone(), hit.title.clone()));
                         }
                     });
                 });
@@ -281,9 +282,9 @@ fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             if let Some((id, title)) = to_detail {
                 app.open_resource_detail(id, title);
             }
-            if let Some(id) = to_install {
-                app.hint("开始安装资源");
-                app.install_mod(id);
+            if let Some((source, id, title)) = to_install {
+                let kind = app.resource_kind;
+                app.install_resource(kind, source, id, title);
             }
         });
     }
