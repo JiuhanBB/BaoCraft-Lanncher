@@ -92,6 +92,90 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
 /// 社区资源五类统一搜索页（PCL PageDownload/Resource/*）。
 fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    // C4：详情页（多文件版本列表 / 依赖 / 复制标题+原名）
+    if let Some((id, title)) = app.resource_detail.clone() {
+        ui.horizontal(|ui| {
+            if widgets::ghost_button(ui, p, "← 返回列表").clicked() {
+                app.resource_detail = None;
+            }
+        });
+        ui.add_space(8.0);
+        widgets::card_titled(ui, p, &title, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("项目 ID：{id}"))
+                        .size(12.0)
+                        .color(p.text_dim),
+                );
+                if widgets::ghost_button(ui, p, "复制标题+ID").clicked() {
+                    bcl_core::util::copy_to_clipboard(&format!("{title} · {id}"));
+                    app.hint("已复制");
+                }
+            });
+            ui.add_space(8.0);
+            widgets::separator(ui, p);
+            ui.add_space(8.0);
+            ui.label(RichText::new("版本文件").size(13.0).strong().color(p.text));
+            if app.resource_versions_loading {
+                ui.spinner();
+            }
+            if app.resource_versions.is_empty() && !app.resource_versions_loading {
+                ui.label(
+                    RichText::new("当前游戏版本下没有可用的文件")
+                        .size(12.0)
+                        .color(p.text_faint),
+                );
+            }
+            let versions = app.resource_versions.clone();
+            for v in versions.iter().take(20) {
+                ui.add_space(6.0);
+                widgets::card(ui, p, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(if v.name.is_empty() {
+                                    &v.version_number
+                                } else {
+                                    &v.name
+                                })
+                                .size(12.5)
+                                .color(p.text),
+                            );
+                            let files: Vec<&str> =
+                                v.files.iter().map(|f| f.filename.as_str()).collect();
+                            ui.label(
+                                RichText::new(util::truncate(&files.join(" / "), 60))
+                                    .size(11.0)
+                                    .color(p.text_faint),
+                            );
+                            let deps: Vec<String> = v
+                                .dependencies
+                                .iter()
+                                .filter(|d| d.dependency_type == "required")
+                                .filter_map(|d| d.project_id.clone())
+                                .collect();
+                            if !deps.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("必需前置：{}", deps.join(", ")))
+                                        .size(11.0)
+                                        .color(p.warning),
+                                );
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(v.date_published.get(..10).unwrap_or(""))
+                                    .size(10.5)
+                                    .color(p.text_faint),
+                            );
+                        });
+                    });
+                });
+            }
+        });
+        return;
+    }
+
     widgets::card(ui, p, |ui| {
         ui.label(RichText::new("资源类别").size(12.5).color(p.text_dim));
         ui.add_space(6.0);
@@ -157,6 +241,7 @@ fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             ui.add_space(6.0);
             let results = app.resource_results.clone();
             let mut to_install: Option<String> = None;
+            let mut to_detail: Option<(String, String)> = None;
             for hit in &results {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -177,6 +262,11 @@ fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if hit.source == bcl_core::resources::ResourceSource::Modrinth
+                            && widgets::ghost_button(ui, p, "详情").clicked()
+                        {
+                            to_detail = Some((hit.id.clone(), hit.title.clone()));
+                        }
                         if app.resource_kind == ResourceKind::Mod
                             && hit.source == bcl_core::resources::ResourceSource::Modrinth
                             && widgets::ghost_button(ui, p, "安装").clicked()
@@ -187,6 +277,9 @@ fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 });
                 ui.add_space(2.0);
                 widgets::separator(ui, p);
+            }
+            if let Some((id, title)) = to_detail {
+                app.open_resource_detail(id, title);
             }
             if let Some(id) = to_install {
                 app.hint("开始安装资源");
@@ -292,55 +385,84 @@ fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     let mut to_install: Option<String> = None;
 
+    // C4：按大版本分组（1.21 / 1.20 / …），老版本归到「1.5 及更早」
+    type Grouped = (String, Vec<(String, String, String)>);
+    let mut groups: Vec<Grouped> = Vec::new();
+    for v in versions {
+        let g = bcl_core::resources::group_by_major(&v.0);
+        if let Some((_, items)) = groups.iter_mut().find(|(name, _)| name == &g) {
+            items.push(v);
+        } else {
+            groups.push((g, vec![v]));
+        }
+    }
+    groups.sort_by(|a, b| {
+        let num = |s: &str| -> i32 {
+            s.trim_start_matches("1.")
+                .split_whitespace()
+                .next()
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0)
+        };
+        num(&b.0).cmp(&num(&a.0))
+    });
+
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (id, vtype, date) in &versions {
-                egui::Frame::NONE
-                    .fill(p.card)
-                    .corner_radius(crate::theme::RADIUS_ITEM)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .inner_margin(egui::Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(id).size(13.5).color(p.text));
-                            widgets::chip(
-                                ui,
-                                p,
-                                version_badge(vtype),
-                                if vtype == "release" {
-                                    p.success
-                                } else if vtype.starts_with("old_") {
-                                    p.text_dim
-                                } else {
-                                    p.warning
-                                },
-                            );
-                            ui.label(RichText::new(date).size(11.0).color(p.text_faint));
+            for (group, items) in &groups {
+                ui.label(RichText::new(group).size(12.5).strong().color(p.primary));
+                ui.add_space(4.0);
+                for (id, vtype, date) in items {
+                    egui::Frame::NONE
+                        .fill(p.card)
+                        .corner_radius(crate::theme::RADIUS_ITEM)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(id).size(13.5).color(p.text));
+                                widgets::chip(
+                                    ui,
+                                    p,
+                                    version_badge(vtype),
+                                    if vtype == "release" {
+                                        p.success
+                                    } else if vtype.starts_with("old_") {
+                                        p.text_dim
+                                    } else {
+                                        p.warning
+                                    },
+                                );
+                                ui.label(RichText::new(date).size(11.0).color(p.text_faint));
 
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let installed = app.instances.iter().any(|i| &i.id == id);
-                                if installed {
-                                    ui.label(RichText::new("已安装").size(11.5).color(p.success));
-                                } else if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("安装")
-                                                .size(12.0)
-                                                .color(egui::Color32::WHITE),
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let installed = app.instances.iter().any(|i| &i.id == id);
+                                    if installed {
+                                        ui.label(
+                                            RichText::new("已安装").size(11.5).color(p.success),
+                                        );
+                                    } else if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("安装")
+                                                    .size(12.0)
+                                                    .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(p.primary)
+                                            .corner_radius(crate::theme::RADIUS_SMALL)
+                                            .min_size(Vec2::new(52.0, 24.0)),
                                         )
-                                        .fill(p.primary)
-                                        .corner_radius(crate::theme::RADIUS_SMALL)
-                                        .min_size(Vec2::new(52.0, 24.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    to_install = Some(id.clone());
-                                }
+                                        .clicked()
+                                    {
+                                        to_install = Some(id.clone());
+                                    }
+                                });
                             });
                         });
-                    });
-                ui.add_space(5.0);
+                    ui.add_space(5.0);
+                }
+                ui.add_space(8.0);
             }
         });
 
