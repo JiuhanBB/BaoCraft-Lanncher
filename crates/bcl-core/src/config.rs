@@ -427,6 +427,13 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         ),
         def!("SystemProxy", json!(""), Normal, false, "代理地址"),
         // ---- 联机（EasyTier）----
+        def!(
+            "VersionLaunchDemo",
+            json!(false),
+            Instance,
+            false,
+            "以试玩模式启动（--demo）"
+        ),
         def!("LinkServerPort", json!(25565), Normal, false, "联机时房主监听的端口"),
         def!("LinkCustomPeer", json!(""), Normal, false, "自定义联机节点（逗号分隔）"),
         def!("LinkLatencyMode", json!(0), Normal, false, "联机连接模式（0 优先直连 / 1 优先低延迟）"),

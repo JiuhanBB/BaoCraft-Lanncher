@@ -341,6 +341,8 @@ pub struct LaunchParams {
     pub priority: i32,
     /// 游戏数据目录（`--gameDir` / `${game_directory}`），由版本隔离决定。
     pub game_dir: Option<PathBuf>,
+    /// 试玩模式（PCL 离线登录时的「试玩」）：加 `--demo`。
+    pub demo: bool,
     /// 是否禁用 Java Launch Wrapper（A15）。
     pub disable_jlw: bool,
     /// 是否禁用 LWJGL Unsafe Agent（A15）。
@@ -364,6 +366,7 @@ impl Default for LaunchParams {
             custom_info: None,
             priority: 1,
             game_dir: None,
+            demo: false,
             disable_jlw: false,
             disable_lua: false,
         }
@@ -635,6 +638,13 @@ pub fn build_plan(
     }
 
     args.extend(params.extra_game.iter().cloned());
+
+    // 试玩模式：JSON 里那条 `--demo` 被 features 门控掉了，需要启动器自己补。
+    // 放在最后（用户额外参数之后）再统一去重，保证只有一份。
+    if params.demo {
+        remove_option(&mut args, "--demo");
+        args.push("--demo".to_string());
+    }
 
     Ok(LaunchPlan {
         java: java.to_path_buf(),
@@ -1527,5 +1537,49 @@ mod tests {
                 PathBuf::from("/l/c.jar")
             ]
         );
+    }
+
+    #[test]
+    fn demo_mode_adds_single_demo_flag() {
+        let dir = std::env::temp_dir().join(format!("bcl-demo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.20.1.jar"), b"fake").unwrap();
+        let inst = crate::instance::Instance::new("1.20.1", &dir);
+        let json: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.20.1","mainClass":"net.minecraft.client.main.Main","arguments":{"game":["--username","${auth_player_name}"]}}"#,
+        )
+        .unwrap();
+
+        // 关闭时不加
+        let off = build_plan(
+            &inst,
+            &json,
+            &PathBuf::from("/opt/jdk/bin/java"),
+            &crate::auth::offline("Steve"),
+            &LaunchParams::default(),
+        )
+        .unwrap();
+        assert!(!off.args.iter().any(|a| a == "--demo"));
+
+        // 打开时加，且只有一份（用户参数里也写了一条）
+        let on = build_plan(
+            &inst,
+            &json,
+            &PathBuf::from("/opt/jdk/bin/java"),
+            &crate::auth::offline("Steve"),
+            &LaunchParams {
+                demo: true,
+                extra_game: vec!["--demo".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            on.args.iter().filter(|a| *a == "--demo").count(),
+            1,
+            "{:?}",
+            on.args
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

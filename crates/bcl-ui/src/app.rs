@@ -3210,6 +3210,7 @@ impl App {
             },
             priority: self.settings.get_i64("LaunchArgumentPriority").clamp(0, 2) as i32,
             game_dir: Some(inst.game_dir(self.settings.get_i64("LaunchArgumentIndieV2"))),
+            demo: inst_settings.get_bool("VersionLaunchDemo", false),
             disable_jlw: self.settings.get_bool("LaunchAdvanceDisableJLW")
                 || inst_settings.get_bool("VersionAdvanceDisableJLW", false),
             disable_lua: self.settings.get_bool("LaunchAdvanceDisableLUA")

@@ -560,6 +560,10 @@ fn settings_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::i
                 });
         });
         ui.add_space(10.0);
+        let mut demo = settings.get_bool("VersionLaunchDemo", false);
+        if widgets::toggle(ui, p, &mut demo, "以试玩模式启动（--demo）").changed() {
+            settings.set("VersionLaunchDemo", demo);
+        }
         ui.add_space(6.0);
         ui.label(RichText::new("版本描述").size(12.5).color(p.text_dim));
         widgets::text_input(ui, p, &mut desc, "给这个版本写一句备注", 400.0);
