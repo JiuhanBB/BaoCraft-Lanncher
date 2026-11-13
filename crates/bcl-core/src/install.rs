@@ -387,6 +387,21 @@ pub fn asset_local_path(mode: AssetMode, name: &str, hash: &str, instance_dir: &
     }
 }
 
+/// 把 `extract.exclude` 里的正则编译出来（官方语义：整串匹配）。
+///
+/// 非法正则会静默跳过——宁可多解压几个文件，也不要因为一条坏规则整包失败。
+pub fn compile_excludes(patterns: &[String]) -> Vec<regex::Regex> {
+    patterns
+        .iter()
+        .filter_map(|pat| regex::Regex::new(&format!("^(?:{pat})$")).ok())
+        .collect()
+}
+
+/// 某个 zip 条目是否命中排除规则。
+pub fn is_excluded(excludes: &[regex::Regex], name: &str) -> bool {
+    excludes.iter().any(|re| re.is_match(name))
+}
+
 /// 把 natives 包解压到目标目录。
 pub fn extract_natives(json: &VersionJson, dest: &Path) -> Result<()> {
     util::create_dir_all(dest)?;
@@ -424,10 +439,13 @@ pub fn extract_natives(json: &VersionJson, dest: &Path) -> Result<()> {
             }
         };
 
-        let excludes: Vec<String> = lib
+        // 官方规范里 `extract.exclude` 是**正则**（如 `META-INF/.*`），
+        // 而且匹配语义是整串匹配（等价 Java 的 `String.matches`）。
+        // 之前用 `starts_with`，导致 `META-INF/.*` 这类规则永远匹配不上。
+        let excludes: Vec<regex::Regex> = lib
             .extract
             .as_ref()
-            .map(|e| e.exclude.clone())
+            .map(|e| compile_excludes(&e.exclude))
             .unwrap_or_default();
 
         for i in 0..archive.len() {
@@ -444,7 +462,7 @@ pub fn extract_natives(json: &VersionJson, dest: &Path) -> Result<()> {
             if name_str.starts_with("META-INF/") {
                 continue;
             }
-            if excludes.iter().any(|e| name_str.starts_with(e)) {
+            if excludes.iter().any(|re| re.is_match(&name_str)) {
                 continue;
             }
             if entry.is_dir() {
@@ -586,5 +604,23 @@ mod tests {
         assert!(!dir.join("liblwjgl64.so").exists(), "旧的 natives 应被清理");
         assert!(dir.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn natives_excludes_use_full_match_regex() {
+        let pats = vec!["META-INF/.*".to_string(), ".*\\.class".to_string()];
+        let ex = compile_excludes(&pats);
+        // 整串匹配：META-INF 下的任意层级都排除
+        assert!(is_excluded(&ex, "META-INF/MANIFEST.MF"));
+        assert!(is_excluded(&ex, "META-INF/versions/9/extra.txt"));
+        // 不以 META-INF 开头的同名片段不该被排除
+        assert!(!is_excluded(&ex, "docs/META-INF/readme.md"));
+        assert!(is_excluded(&ex, "a/B.class"));
+        assert!(!is_excluded(&ex, "a.class.txt"));
+        // 正常的 natives 文件保留
+        assert!(!is_excluded(&ex, "liblwjgl.so"));
+        // 非法正则被跳过而不是整包失败
+        let bad = compile_excludes(&["[".to_string()]);
+        assert!(bad.is_empty());
     }
 }
