@@ -206,6 +206,14 @@ pub fn from_major(major: i32) -> JavaVersion {
     JavaVersion::new(major, 0, 0)
 }
 
+/// 是否应当应用版本级 Java 区间。
+///
+/// PCL 只在 `VersionArgumentJavaV2 = 1`（按版本区间）时应用
+/// （`ModJava.vb:131`）；其它模式下这个字段只是残留数据，不能拿它卡人。
+pub fn should_apply(mode: i64, range_text: &str) -> bool {
+    mode == 1 && !range_text.trim().is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +261,16 @@ mod tests {
             "Java 21 或更高"
         );
         assert_eq!(VersionRange::all().describe(), "任意 Java 版本");
+    }
+
+    #[test]
+    fn range_only_applies_in_range_mode() {
+        // 只有「按版本区间」模式才生效
+        assert!(should_apply(1, "[17, )"));
+        assert!(!should_apply(0, "[17, )"));
+        assert!(!should_apply(2, "[17, )"));
+        assert!(!should_apply(3, "[17, )"));
+        // 模式对了但没填也不生效
+        assert!(!should_apply(1, "   "));
     }
 }

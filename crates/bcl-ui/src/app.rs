@@ -2661,9 +2661,17 @@ impl App {
     ) -> Result<bcl_core::java::JavaInstall, String> {
         let required = inst.java_major.max(1);
 
+        // A4：PCL 的 VersionArgumentJavaV2 四模式
+        //   0 自动选择 / 1 按版本区间 / 2 版本文件夹内 Java / 3 指定路径
+        let java_mode = inst.load_settings().get_i64("VersionArgumentJavaV2", 0);
+
         // A3：版本级 Java 版本区间（PCL VersionArgumentJavaRange）
+        //
+        // 注意：PCL 只在 `VersionArgumentJavaV2 = 1` 时才应用区间
+        // （`ModJava.vb:131`）。之前我们只要区间非空就套用，用户把模式切回
+        // 「自动」后仍会被旧区间限制，出现「明明有 Java 却说没有」。
         let inst_range = inst.load_settings().get_string("VersionArgumentJavaRange");
-        let range = if inst_range.trim().is_empty() {
+        let range = if !bcl_core::javarange::should_apply(java_mode, &inst_range) {
             None
         } else {
             match bcl_core::javarange::VersionRange::parse(&inst_range) {
@@ -2675,10 +2683,6 @@ impl App {
                 }
             }
         };
-
-        // A4：PCL 的 VersionArgumentJavaV2 四模式
-        // 2 = 使用版本文件夹里的 Java（先扫 inst.dir）
-        let java_mode = inst.load_settings().get_i64("VersionArgumentJavaV2", 0);
         if java_mode == 2 {
             for found in bcl_core::java::scan_root(&inst.dir, 3) {
                 if let Ok(j) =
