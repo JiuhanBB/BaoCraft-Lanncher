@@ -82,6 +82,8 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         def!("UiLogoLeft", json!(false), Normal, false, "标题栏居左"),
         def!("UiLauncherTransparent", json!(1000), Normal, false, "窗口不透明度（400~1000）"),
         def!("UiBackgroundColorful", json!(true), Normal, false, "彩色渐变背景"),
+        def!("UiBackgroundOpacity", json!(300), Normal, false, "背景图不透明度（0~1000）"),
+        def!("UiBackgroundSuit", json!(0), Normal, false, "背景图自适应方式"),
         def!("UiHiddenPageDownload", json!(false), Normal, false, "隐藏下载页"),
         def!("UiHiddenPageLink", json!(false), Normal, false, "隐藏服务器页"),
         def!("UiHiddenPageSetup", json!(false), Normal, false, "隐藏设置页"),

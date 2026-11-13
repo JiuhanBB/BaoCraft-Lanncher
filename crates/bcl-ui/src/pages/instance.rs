@@ -297,6 +297,12 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     .unwrap_or(app.selected);
                 app.repair_instance();
             }
+            if widgets::ghost_button(ui, p, "重装").clicked() {
+                app.reinstall_instance(&inst.id);
+            }
+            if widgets::ghost_button(ui, p, "换加载器").clicked() {
+                app.change_loader(&inst.id);
+            }
             if widgets::ghost_button(ui, p, "打开目录").clicked() {
                 let _ = util::open_folder(&inst.dir);
             }

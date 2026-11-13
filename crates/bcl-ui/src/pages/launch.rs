@@ -197,6 +197,46 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
         ui.add_space(12.0);
 
+        // ---- 皮肤预览（E7）----
+        widgets::card_titled(ui, p, "皮肤", |ui| {
+            ui.horizontal(|ui| {
+                if let Some(tex) = &app.skin_body_texture {
+                    // 2D 平铺预览：Minecraft 皮肤是 64×64，正面上半身是 (8,8)-(24,24)
+                    ui.add(
+                        egui::Image::new(tex)
+                            .fit_to_exact_size(Vec2::new(64.0, 64.0))
+                            .corner_radius(8),
+                    );
+                    ui.add_space(8.0);
+                }
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(app.auth.name.clone())
+                            .size(13.0)
+                            .color(p.text),
+                    );
+                    ui.label(
+                        RichText::new(bcl_core::auth::skin_model(&app.auth.uuid))
+                            .size(11.5)
+                            .color(p.text_faint),
+                    );
+                    ui.add_space(4.0);
+                    if widgets::ghost_button(ui, p, "官方换肤").clicked() {
+                        let _ = util::open_url(bcl_core::skin::change_skin_page());
+                    }
+                });
+            });
+            if app.skin_body_texture.is_none() {
+                ui.label(
+                    RichText::new("离线账号没有皮肤原图，可在设置页切换 Steve / Alex 模型")
+                        .size(11.0)
+                        .color(p.text_faint),
+                );
+            }
+        });
+
+        ui.add_space(12.0);
+
         // ---- 内存 ----
         let ram_type = app.settings.get_i64("LaunchRamType").clamp(0, 2);
         ui.horizontal(|ui| {

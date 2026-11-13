@@ -189,6 +189,8 @@ pub enum Msg {
     MsFailed(String),
     /// 头像 PNG
     Skin(Vec<u8>),
+    /// 皮肤原图 PNG（E7）
+    SkinBody(Vec<u8>),
     /// Mod 更新检查结果
     ModUpdates(Vec<modrinth::ModUpdate>),
     /// 一台服务器的状态
@@ -298,6 +300,9 @@ pub struct App {
     last_ctx: Option<egui::Context>,
     /// 自定义标题栏图片
     logo_texture: Option<egui::TextureHandle>,
+    /// 背景图片（G3）
+    pub background_texture: Option<egui::TextureHandle>,
+    background_pending: Option<Vec<u8>>,
     /// F12 临时显示被隐藏的功能
     temp_show_hidden: bool,
     /// 其他页子标签
@@ -323,6 +328,9 @@ pub struct App {
     pub skin_texture: Option<egui::TextureHandle>,
     /// 等待解码的 PNG 字节
     skin_pending: Option<Vec<u8>>,
+    /// 皮肤原图纹理
+    pub skin_body_texture: Option<egui::TextureHandle>,
+    skin_body_pending: Option<Vec<u8>>,
     /// 已经为哪个 UUID 取过头像
     skin_uuid: String,
 
@@ -335,6 +343,8 @@ pub struct App {
     pub game: Option<GameProcess>,
     /// 正在运行的实例 id（用于崩溃分析定位日志）
     pub running_instance: Option<String>,
+    /// 游戏是否已真正开始渲染（PCL ModWatcher 的窗口等待）
+    pub game_started: bool,
     /// 最近一次崩溃分析结果
     pub crash_report: Option<bcl_core::crash::CrashReport>,
     pub show_crash: bool,
@@ -486,6 +496,8 @@ impl App {
             launcher_hidden_by_game: false,
             last_ctx: None,
             logo_texture: None,
+            background_texture: None,
+            background_pending: None,
             temp_show_hidden: false,
             other_tab: OtherTab::About,
             help_query: String::new(),
@@ -503,12 +515,15 @@ impl App {
             pending_restore: false,
             skin_texture: None,
             skin_pending: None,
+            skin_body_texture: None,
+            skin_body_pending: None,
             skin_uuid: String::new(),
             task: None,
             task_title: String::new(),
             log: Vec::new(),
             game: None,
             running_instance: None,
+            game_started: false,
             crash_report: None,
             show_crash: false,
             launch_error: None,
@@ -659,6 +674,30 @@ impl App {
         app.music.stop_with_game = app.settings.get_bool("UiMusicStop");
         if app.settings.get_bool("UiMusicAuto") && app.settings.get_bool("UiMusic") {
             app.music.play_next();
+        }
+
+        // G3：从 <appdata>/Pictures/ 随机挑一张背景图
+        let pics = bcl_core::paths::PATHS.appdata.join("Pictures");
+        if let Ok(rd) = std::fs::read_dir(&pics) {
+            let files: Vec<std::path::PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .and_then(|s| s.to_str())
+                            .map(|e| {
+                                matches!(e.to_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp")
+                            })
+                            .unwrap_or(false)
+                })
+                .collect();
+            if !files.is_empty() {
+                let idx = (bcl_core::util::now_ms() as usize) % files.len();
+                if let Ok(bytes) = std::fs::read(&files[idx]) {
+                    app.background_pending = Some(bytes);
+                }
+            }
         }
 
         // 初始扫描
@@ -956,6 +995,48 @@ impl App {
     }
 
     /// 安装选中的加载器。
+    /// D8：给当前版本重装 / 更换模组加载器。
+    /// 跳转到下载页的「模组加载器」，把父版本预填成当前版本。
+    pub fn change_loader(&mut self, inst_id: &str) {
+        // 换加载器要基于原版版本，沿继承链找到最根部
+        let root = self
+            .instances
+            .iter()
+            .find(|i| i.id == inst_id)
+            .map(|i| i.root_version_id())
+            .unwrap_or_else(|| inst_id.to_string());
+        self.loader_mc = root;
+        self.loader_versions.clear();
+        self.loader_pick = None;
+        self.page = Page::Download;
+        self.download_tab = DownloadTab::Loader;
+        self.hint("请选择要安装的新加载器版本");
+        self.load_loader_versions();
+    }
+
+    /// D8：重装当前版本（先删 jar 和依赖，再走补全文件）。
+    pub fn reinstall_instance(&mut self, inst_id: &str) {
+        let Some(inst) = self.instances.iter().find(|i| i.id == inst_id).cloned() else {
+            self.hint_error("版本不存在");
+            return;
+        };
+        // 只删本版本自己的 jar，父版本（inheritsFrom）的 jar 保留
+        let jar = inst.dir.join(format!("{}.jar", inst.id));
+        if jar.is_file() {
+            if let Err(e) = std::fs::remove_file(&jar) {
+                self.hint_error(format!("删除旧 jar 失败：{e}"));
+                return;
+            }
+        }
+        self.selected = self
+            .instances
+            .iter()
+            .position(|i| i.id == inst_id)
+            .unwrap_or(self.selected);
+        self.hint(format!("已清除 {} 的客户端 jar，开始重新补全", inst.id));
+        self.repair_instance();
+    }
+
     pub fn install_loader(&mut self) {
         let Some(pick) = self.loader_pick.clone() else {
             self.hint_error("请先选择一个加载器版本");
@@ -1406,6 +1487,10 @@ impl App {
                     let _ = tx.send(Msg::Skin(bytes));
                 }
                 Err(e) => log::debug!("获取头像失败：{e}"),
+            }
+            // E7：同时取皮肤原图，供 2D 预览与换肤入口使用
+            if let Ok(bytes) = bcl_core::skin::fetch_skin(&client, &uuid, &cancel).await {
+                let _ = tx.send(Msg::SkinBody(bytes));
             }
         });
     }
@@ -2647,6 +2732,9 @@ impl App {
             Msg::Skin(bytes) => {
                 self.skin_pending = Some(bytes);
             }
+            Msg::SkinBody(bytes) => {
+                self.skin_body_pending = Some(bytes);
+            }
             Msg::MsFailed(e) => {
                 self.ms_device = None;
                 self.ms_status.clear();
@@ -2720,8 +2808,20 @@ impl App {
                 (lines, exited)
             };
 
-            for l in lines {
-                self.log.push(l);
+            for l in &lines {
+                // A18：从日志判断游戏窗口已经起来（PCL ModWatcher）
+                if !self.game_started
+                    && bcl_core::launch::looks_like_started(std::slice::from_ref(l))
+                {
+                    self.game_started = true;
+                    self.log("游戏窗口已启动");
+                    let t = self.settings.get_string("LaunchArgumentTitle");
+                    if !t.trim().is_empty() {
+                        // 动态改标题由游戏自己处理 --title，这里只记录
+                        self.log(format!("窗口标题：{t}"));
+                    }
+                }
+                self.log.push(l.clone());
             }
             if self.log.len() > 1000 {
                 let excess = self.log.len() - 1000;
@@ -2730,6 +2830,7 @@ impl App {
 
             if let Some(status) = exited {
                 self.game = None;
+                self.game_started = false;
                 self.music.on_game_exit();
                 // 启动后自定义命令
                 let after_raw = self.settings.get_string("LaunchArgumentRunCommandAfter");
@@ -3864,6 +3965,39 @@ impl eframe::App for App {
                     Err(e) => log::warn!("头像解码失败：{e}"),
                 }
             }
+            // 皮肤原图解码
+            if let Some(bytes) = self.skin_body_pending.take() {
+                match image::load_from_memory(&bytes) {
+                    Ok(img) => {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let pixels = rgba.into_raw();
+                        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                        self.skin_body_texture = Some(ctx.load_texture(
+                            "player-skin-body",
+                            color_image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    Err(e) => log::warn!("皮肤解码失败：{e}"),
+                }
+            }
+            if let Some(bytes) = self.background_pending.take() {
+                match image::load_from_memory(&bytes) {
+                    Ok(img) => {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let pixels = rgba.into_raw();
+                        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                        self.background_texture = Some(ctx.load_texture(
+                            "background",
+                            color_image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                    Err(e) => log::warn!("背景图解码失败：{e}"),
+                }
+            }
         }
 
         // 面板必须先加，CentralPanel 才能拿到剩余空间
@@ -3884,6 +4018,19 @@ impl eframe::App for App {
                 bottom: 10,
             }))
             .show(ui, |ui| {
+                // G3：背景图（半透明叠加，不遮挡正文）
+                if let Some(tex) = &self.background_texture {
+                    let rect = ui.max_rect();
+                    let opacity =
+                        self.settings.get_i64("UiBackgroundOpacity").clamp(0, 1000) as f32 / 1000.0;
+                    let tint = egui::Color32::from_white_alpha((opacity * 90.0) as u8);
+                    ui.painter().image(
+                        tex.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        tint,
+                    );
+                }
                 ui.add_space(2.0);
                 ui.scope_builder(
                     egui::UiBuilder::new().layout(Layout::top_down(Align::Min)),

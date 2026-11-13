@@ -681,6 +681,10 @@ pub fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: C
 mod tests {
     use super::*;
 
+    /// 全局 SEED / CACHE 被多个测试共享，用一把锁串行化所有涉及 set_seed 的用例，
+    /// 否则并发测试会互相覆盖种子导致随机失败（曾出现 invalid_seed_is_ignored 偶发挂）。
+    static SEED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn oklch_roundtrip_preserves_color() {
         for hex in ["#0B5BCB", "#2E7D4F", "#B3325B", "#808080"] {
@@ -710,6 +714,7 @@ mod tests {
 
     #[test]
     fn light_surfaces_step_down_in_lightness() {
+        let _g = SEED_LOCK.lock().unwrap();
         set_seed("#0B5BCB");
         let p = palette(false);
         // 浅色主题里层级越高越"浅"（越接近白）
@@ -723,6 +728,7 @@ mod tests {
 
     #[test]
     fn dark_surfaces_step_up_in_lightness() {
+        let _g = SEED_LOCK.lock().unwrap();
         set_seed("#5B5BD6");
         let p = palette(true);
         assert!(lightness(p.surface_high) >= lightness(p.surface));
@@ -731,6 +737,7 @@ mod tests {
 
     #[test]
     fn seed_changes_primary_hue() {
+        let _g = SEED_LOCK.lock().unwrap();
         set_seed("#2E7D4F");
         let green = palette(false).primary;
         set_seed("#B3325B");
@@ -741,6 +748,7 @@ mod tests {
 
     #[test]
     fn invalid_seed_is_ignored() {
+        let _g = SEED_LOCK.lock().unwrap();
         set_seed("#0B5BCB");
         let before = palette(false).primary;
         set_seed("not-a-color");
