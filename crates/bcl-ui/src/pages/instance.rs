@@ -95,6 +95,41 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     .stroke(egui::Stroke::new(1.0, p.border))
                     .inner_margin(egui::Margin::same(8))
                     .show(ui, |ui| {
+                        // N8：排序 / 筛选（PCL VersionSort / VersionFilter）
+                        let mut sort = app.settings.get_string("VersionSort");
+                        if sort.is_empty() {
+                            sort = "name".into();
+                        }
+                        let mut filter = app.settings.get_string("VersionFilter");
+                        if filter.is_empty() {
+                            filter = "all".into();
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("排序").size(11.0).color(p.text_faint));
+                            for (v, label) in [("name", "名称"), ("time", "时间")] {
+                                if ui
+                                    .selectable_label(sort == v, RichText::new(label).size(11.0))
+                                    .clicked()
+                                {
+                                    sort = v.to_string();
+                                    app.settings.set("VersionSort", sort.clone());
+                                    let _ = app.settings.save();
+                                }
+                            }
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("筛选").size(11.0).color(p.text_faint));
+                            for (v, label) in [("all", "全部"), ("favorite", "收藏")] {
+                                if ui
+                                    .selectable_label(filter == v, RichText::new(label).size(11.0))
+                                    .clicked()
+                                {
+                                    filter = v.to_string();
+                                    app.settings.set("VersionFilter", filter.clone());
+                                    let _ = app.settings.save();
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -110,17 +145,37 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                                     .filter(|&i| {
                                         show_hidden || !hidden.contains(&app.instances[i].id)
                                     })
+                                    .filter(|&i| {
+                                        filter != "favorite"
+                                            || favorites.contains(&app.instances[i].id)
+                                    })
                                     .collect();
-                                order.sort_by_key(|&i| {
-                                    (
-                                        if favorites.contains(&app.instances[i].id) {
-                                            0
-                                        } else {
-                                            1
-                                        },
-                                        i,
-                                    )
-                                });
+                                // 收藏永远置顶；再按所选方式排序
+                                match sort.as_str() {
+                                    // 按版本发布时间倒序（没有 releaseTime 的排后面）
+                                    "time" => order.sort_by_key(|&i| {
+                                        let inst = &app.instances[i];
+                                        let when = inst
+                                            .json
+                                            .as_ref()
+                                            .and_then(|j| j.release_time.clone())
+                                            .unwrap_or_default();
+                                        (
+                                            if favorites.contains(&inst.id) { 0 } else { 1 },
+                                            std::cmp::Reverse(when),
+                                        )
+                                    }),
+                                    _ => order.sort_by_key(|&i| {
+                                        (
+                                            if favorites.contains(&app.instances[i].id) {
+                                                0
+                                            } else {
+                                                1
+                                            },
+                                            app.instances[i].id.to_lowercase(),
+                                        )
+                                    }),
+                                }
                                 for idx in order {
                                     let inst = &app.instances[idx];
                                     let selected = app.selected == idx;
@@ -282,6 +337,20 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             });
         });
 
+        // 版本描述（若有）
+        let desc = app
+            .settings
+            .get("VersionDescription")
+            .as_object()
+            .and_then(|m| m.get(&inst.id))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !desc.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(desc).size(12.0).color(p.text_dim));
+        }
+
         if !inst.info.is_empty() {
             ui.add_space(8.0);
             ui.label(RichText::new(&inst.info).size(12.0).color(p.warning));
@@ -442,6 +511,18 @@ fn settings_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::i
         let mut server = settings.get_string("VersionServerEnter");
         widgets::text_input(ui, p, &mut server, "启动后自动进入服务器", 320.0);
         let mut title = settings.get_string("VersionArgumentTitle");
+        // 版本描述存在全局设置里（id → 文本），PCL 的 VersionDescription
+        let mut descriptions: std::collections::HashMap<String, String> = app
+            .settings
+            .get("VersionDescription")
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut desc = descriptions.get(&inst.id).cloned().unwrap_or_default();
         widgets::text_input(ui, p, &mut title, "窗口标题（支持 {version} 标记）", 320.0);
         let mut login = settings.get_i64("VersionServerLogin", 0).clamp(0, 4);
         ui.horizontal(|ui| {
@@ -470,7 +551,20 @@ fn settings_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::i
                 });
         });
         ui.add_space(10.0);
+        ui.add_space(6.0);
+        ui.label(RichText::new("版本描述").size(12.5).color(p.text_dim));
+        widgets::text_input(ui, p, &mut desc, "给这个版本写一句备注", 400.0);
         if widgets::primary_button(ui, p, "保存设置").clicked() {
+            if desc.trim().is_empty() {
+                descriptions.remove(&inst.id);
+            } else {
+                descriptions.insert(inst.id.clone(), desc.clone());
+            }
+            app.settings.set(
+                "VersionDescription",
+                serde_json::to_value(&descriptions).unwrap_or_default(),
+            );
+            let _ = app.settings.save();
             settings.set("VersionRam", ram);
             settings.set("VersionServerEnter", server);
             settings.set("VersionArgumentTitle", title);

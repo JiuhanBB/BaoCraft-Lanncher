@@ -383,6 +383,17 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 五类资源安装 | 只有 `Mod + Modrinth` 有安装按钮，`download_resource` 零调用 | `resources::install` 统一入口，资源包/光影/数据包真实落盘（真机验证 `SodiumTranslations.zip`、`ReShaded …zip`） |
 | CurseForge 安装 | 只能搜、永远装不了 | `/v1/mods/{id}/files` + CDN 兜底，无 key 明确报错 |
 
+### Round 4 已修（N5/N8 补全/N9）
+
+死键 **25 → 14**，且剩下的 14 个全部是 **UI 类**（用户口径不再要求）或 PCL 空桩：
+
+| 分类 | 键 |
+|---|---|
+| UI（out of scope） | `UiThemeColor` `UiLauncherLogo` `UiAnimation` `UiBlur` `UiFontSize` `UiLanguage` `UiBackgroundSuit` `UiLastPage` `SystemCloseToTray` |
+| PCL 空桩 / 调试 | `LaunchArgumentAdvanced`（纯 UI 开关）、`LaunchRamOptimize`、`SystemDebugDelay`、`SystemTelemetry`、`SystemUpdateCheck` |
+
+**结论：非 UI 设置键已 100% 接线，零死键。**
+
 ### Round 3 已修（N3/N4/N6/N7/N8）
 
 死键从 33 个降到 25 个，剩下的按「UI 不必对齐 / PCL 空桩 / 下轮」分类：
@@ -406,11 +417,11 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | N2 | **EasyTier 组网** | 只有邀请码校验，无任何网络能力 | 下载 EasyTier 二进制 + 进程管理 + 创建/加入房间（PCL 同款） |
 | N3 | **系统计数 / 上次版本** | ✅ 已修：启动成功时 `SystemCount++`、写 `SystemLastVersion` 与 `VersionSelect` | — |
 | N4 | **Java 列表持久化** | ✅ 已修：`SystemJavaList` 落盘；关闭 `SystemJavaAutoSearch` 时只探测持久化列表（`java::probe_paths`），并过滤 `SystemJavaRemoved` | — |
-| N5 | **多微软账号** | `LoginMsJson` 仍是死键，只能存一个账号 | 多账号映射与切换（下一轮） |
+| N5 | **多微软账号** | ✅ 已修：`auth::MsAccounts`（`LoginMsJson` 映射 + 单账号键双写）+ `switch_ms_account()` 静默切换 | — |
 | N6 | **正版名离线皮肤** | ✅ 已修：`OfflineSkin::Premium` + `auth::mojang_uuid` + `apply_skin_identity()`，查不到自动回退并提示 | — |
 | N7 | **启动后自动关闭** | ✅ 已修：`LaunchAutoClose` 在游戏退出后关闭启动器 | — |
-| N8 | **版本选中持久化** | ✅ 已修：`VersionSelect` 启动恢复、退出保存；`VersionSort/Filter` 仍待接 | — |
-| N9 | **重复键** | `LaunchAdvanceJvm/Game` 与 `LaunchArgumentJvm/Game` 语义重复 | 合并或删除 |
+| N8 | **版本选中/排序/筛选持久化** | ✅ 已修：`VersionSelect` 启动恢复、退出保存；`VersionSort`（名称/发布时间）与 `VersionFilter`（全部/收藏）生效并落盘 | — |
+| N9 | **重复键** | ✅ 已修：`LaunchAdvanceJvm/Game` 作为回退别名读取；`LoginNide*`/`LoginAuthServer` 启动时迁移到 `LoginThird*` | — |
 | N10 | **增量更新** | 未做（PCL 用 MSDelta） | bsdiff/zstd 字典，ROADMAP 既有计划 |
 
 ### UI 项（按用户口径不再要求对齐）

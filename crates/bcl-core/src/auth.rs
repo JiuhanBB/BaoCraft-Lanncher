@@ -184,6 +184,54 @@ pub fn offline_with_skin(name: &str, skin: OfflineSkin) -> AuthInfo {
     }
 }
 
+/// 多微软账号缓存（PCL `LoginMsJson`：`{用户名: refresh_token}`）。
+#[derive(Debug, Clone, Default)]
+pub struct MsAccounts {
+    pub map: std::collections::BTreeMap<String, String>,
+}
+
+impl MsAccounts {
+    /// 从设置里的 JSON 字符串解析（容错：非法 JSON 视为空）。
+    pub fn from_json(text: &str) -> MsAccounts {
+        let map = serde_json::from_str::<std::collections::BTreeMap<String, String>>(text)
+            .unwrap_or_default();
+        MsAccounts { map }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(&self.map).unwrap_or_else(|_| "{}".into())
+    }
+
+    /// 记下（或更新）一个账号的 refresh token。
+    pub fn upsert(&mut self, name: &str, refresh_token: &str) {
+        if name.trim().is_empty() || refresh_token.trim().is_empty() {
+            return;
+        }
+        self.map.insert(name.to_string(), refresh_token.to_string());
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        self.map.remove(name);
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.map.get(name).map(String::as_str)
+    }
+
+    /// 账号名列表（按名字排序，便于稳定展示）。
+    pub fn names(&self) -> Vec<String> {
+        self.map.keys().cloned().collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
 /// 查正版玩家名的 UUID（无横线小写）。用于「用正版皮肤」模式。
 ///
 /// 走 Mojang 公开接口；查不到返回 `None`（例如该名字未注册）。
@@ -520,6 +568,26 @@ impl MsLogin {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ms_accounts_round_trip_and_upsert() {
+        let mut acc = MsAccounts::default();
+        acc.upsert("Alice", "rt-a");
+        acc.upsert("Bob", "rt-b");
+        acc.upsert("Alice", "rt-a2"); // 覆盖
+        assert_eq!(acc.len(), 2);
+        assert_eq!(acc.get("Alice"), Some("rt-a2"));
+        let json = acc.to_json();
+        let back = MsAccounts::from_json(&json);
+        assert_eq!(back.names(), vec!["Alice", "Bob"]);
+        // 非法 JSON 容错
+        assert!(MsAccounts::from_json("not json").is_empty());
+        // 空值不入库
+        let mut e = MsAccounts::default();
+        e.upsert("", "x");
+        e.upsert("x", "");
+        assert!(e.is_empty());
+    }
+
     #[test]
     fn premium_skin_uses_given_uuid_and_falls_back() {
         let a = offline_with_premium_skin(

@@ -26,10 +26,20 @@ impl FolderList {
     }
 
     pub fn load(appdata: &Path) -> FolderList {
-        std::fs::read_to_string(Self::path(appdata))
+        let mut list = std::fs::read_to_string(Self::path(appdata))
             .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+            .and_then(|t| serde_json::from_str::<FolderList>(&t).ok())
+            .unwrap_or_default();
+        // 兼容旧键：game-folders.json 没记选中目录时，退回设置里的 LaunchFolderSelect
+        if list.selected.is_empty() {
+            if let Ok(settings) = crate::config::Settings::load(appdata) {
+                let legacy = settings.get_string("LaunchFolderSelect");
+                if !legacy.trim().is_empty() {
+                    list.selected = legacy;
+                }
+            }
+        }
+        list
     }
 
     pub fn save(&self, appdata: &Path) -> Result<()> {

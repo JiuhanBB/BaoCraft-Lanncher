@@ -110,7 +110,7 @@ Fabulously Optimized · Fabric   Ready        （41 个模组 + config/resourcep
 * 这个过程里还抓出一个移植 bug：`-XX:G1NewSizePercent` 是实验参数，
   必须先 `-XX:+UnlockExperimentalVMOptions`，否则 JVM 直接起不来（PCL 原版也是这么排的）。
 
-`cargo test` 共 195 个单元测试，`cargo clippy --all-targets -- -D warnings` 零警告。
+`cargo test` 共 196 个单元测试，`cargo clippy --all-targets -- -D warnings` 零警告。
 
 ## 界面
 

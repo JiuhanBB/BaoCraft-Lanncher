@@ -756,6 +756,9 @@ impl App {
         // N8：恢复上次选中的版本（PCL VersionSelect）
         app.pending_version_select = app.settings.get_string("VersionSelect");
 
+        // 旧版第三方登录配置迁移：LoginNide*/LoginAuthServer → LoginThird*
+        app.migrate_legacy_login();
+
         // N6：启动时按皮肤设置重建离线身份（正版皮肤模式会异步查 UUID）
         app.apply_skin_identity();
 
@@ -1705,6 +1708,69 @@ impl App {
         });
     }
 
+    /// 把 PCL 老版本的第三方登录键迁移到 BCL 的 `LoginThird*`。
+    fn migrate_legacy_login(&mut self) {
+        if !self
+            .settings
+            .get_string("LoginThirdServer")
+            .trim()
+            .is_empty()
+        {
+            return;
+        }
+        let nide = self.settings.get_string("LoginNideServer");
+        let auth = self.settings.get_string("LoginAuthServer");
+        let (server, kind) = if !nide.trim().is_empty() {
+            (nide, "Nide")
+        } else if !auth.trim().is_empty() {
+            (auth, "Auth")
+        } else {
+            return;
+        };
+        self.settings.set("LoginThirdServer", server);
+        self.settings.set("LoginThirdKind", kind.to_string());
+        let email = self.settings.get_string("LoginNideEmail");
+        if !email.trim().is_empty() {
+            self.settings.set("LoginThirdName", email);
+        }
+        let pass = self.settings.get_string("LoginNidePass");
+        if !pass.is_empty() {
+            self.settings.set("LoginThirdPass", pass);
+        }
+        let _ = self.settings.save();
+        self.log("已从旧版配置迁移第三方登录设置");
+    }
+
+    /// N5：切换到已保存的另一个微软账号（用它的 refresh token 静默刷新）。
+    pub fn switch_ms_account(&mut self, name: &str) {
+        let accounts = auth::MsAccounts::from_json(&self.settings.get_string("LoginMsJson"));
+        let Some(refresh) = accounts.get(name).map(str::to_string) else {
+            self.hint_error(format!("没有保存过账号 {name} 的令牌"));
+            return;
+        };
+        let client_id = std::env::var("BCL_MS_CLIENT_ID")
+            .unwrap_or_else(|_| self.settings.get_string("LoginMsClientId"));
+        let Ok(client) = self.http() else {
+            return;
+        };
+        let tx = self.sender();
+        self.hint(format!("正在切换到 {name}…"));
+        self.rt.spawn(async move {
+            let login = bcl_core::auth::MsLogin::new(client, client_id);
+            let result = async {
+                let (token, new_refresh) = login.refresh(&refresh).await?;
+                let info = login.authenticate(&token).await?;
+                Ok::<_, anyhow::Error>((info, new_refresh))
+            }
+            .await;
+            let msg = match result {
+                Ok((info, rt)) => Msg::MsRefreshed(Box::new(info), rt),
+                Err(e) => Msg::MsRefreshFailed(bcl_core::error::display_error(&e)),
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
     pub fn start_ms_login(&mut self) {
         if self.ms_device.is_some() {
             return;
@@ -2646,15 +2712,26 @@ impl App {
         let expand = |text: &str, quote: bool| {
             bcl_core::markers::replace(text, &ctx, Some(&settings_snapshot), &vars, quote)
         };
-        let mut extra_jvm = split_args(&expand(
-            &self.settings.get_string("LaunchArgumentJvm"),
-            true,
-        ));
+        // 别名兼容：PCL 老键 LaunchAdvanceJvm/Game 与新的 LaunchArgument* 语义相同
+        let jvm_text = {
+            let primary = self.settings.get_string("LaunchArgumentJvm");
+            if primary.trim().is_empty() {
+                self.settings.get_string("LaunchAdvanceJvm")
+            } else {
+                primary
+            }
+        };
+        let mut extra_jvm = split_args(&expand(&jvm_text, true));
         extra_jvm.extend(split_args(&expand(&inst_jvm, true)));
-        let mut extra_game = split_args(&expand(
-            &self.settings.get_string("LaunchArgumentGame"),
-            true,
-        ));
+        let game_text = {
+            let primary = self.settings.get_string("LaunchArgumentGame");
+            if primary.trim().is_empty() {
+                self.settings.get_string("LaunchAdvanceGame")
+            } else {
+                primary
+            }
+        };
+        let mut extra_game = split_args(&expand(&game_text, true));
         extra_game.extend(split_args(&expand(&inst_game, true)));
         // 第三方登录的 javaagent / prefetched 参数（登录成功时才非空）
         if self.auth.user_type == "mojang" && !self.third_jvm_args.is_empty() {
@@ -2944,12 +3021,21 @@ impl App {
                 self.settings
                     .set("LoginMsExpires", bcl_core::util::now_ms() + 86_400_000);
                 self.settings.set("LoginType", "Ms".to_string());
+                // N5：多账号缓存（PCL LoginMsJson）
+                let mut accounts =
+                    auth::MsAccounts::from_json(&self.settings.get_string("LoginMsJson"));
+                accounts.upsert(&name, &refresh);
+                self.settings.set("LoginMsJson", accounts.to_json());
                 let _ = self.settings.save();
                 self.auth = *info;
                 self.refresh_skin();
                 self.hint_success(format!("微软登录成功：{name}"));
             }
             Msg::MsRefreshed(info, refresh) => {
+                let mut accounts =
+                    auth::MsAccounts::from_json(&self.settings.get_string("LoginMsJson"));
+                accounts.upsert(&info.name, &refresh);
+                self.settings.set("LoginMsJson", accounts.to_json());
                 self.settings.set("LoginMsRefresh", refresh);
                 self.settings
                     .set("LoginMsAccess", info.access_token.clone());
