@@ -469,6 +469,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **jar 需求与版本上限冲突** | `pick_java` 用 jar 的 `java_major` 做 `required`，但区间下限来自版本号 → 若 jar 是 Java 21、版本号称最高 8，会给出自相矛盾的错误 | 下限取 `max(版本下限, jar 需求)`；若与上限冲突则以 jar 为准并丢掉上限（打 warning），不再自相矛盾 |
 | **缺 Java 时给错建议** | "无法启动"弹窗统一用 `inst.java_major` 作为建议版本；1.8.9+OptiFine 需要 Java 8 时，它却建议下载 Java 21（等于白装） | `pick_java` 改为返回 `JavaPickError{message, suggested_major}`：上限冲突时建议 `upper-1`（Java 8），其它情况建议 `min`。弹窗的「自动下载 Java」据此装**正确的版本** |
 | **Java 8 能否自动下载** | 未验证过 | 实测 `choose_component(8)` → `jre-legacy`，并**真实下载安装成功**（`~/.local/share/BCL/runtime/jre-legacy/bin/java` → `1.8.0_202`） |
+| **旧任务的完成消息关掉新任务面板** | `Msg::Done` 无条件 `self.task = None`。任务 A 还在跑时启动任务 B，A 迟到的完成消息会把 B 的进度面板清掉（B 其实还在下） | `should_clear_task(当前标题, 完成标题)` 做归属判定；新增统一入口 `begin_task()`：开始新任务前先 `cancel()` 旧任务并记日志（避免两个下载并行抢带宽）。10 处 `Task::new + self.task = Some(...)` 全部改为走该入口 |
 | **筛选后详情与列表不一致** | 用「收藏」筛选或隐藏版本后，右侧详情仍显示列表里看不到的版本 | `clamp_visible_selection`：选中项不在可见集合时跳到第一个可见项；空集合保持原值。单测 3 组 |
 | **版本扫描被重复触发** | 装完一个组件会连着调多次 `refresh_instances()`，每次都是一次全盘扫描 | `instances_scanning` + `instances_rescan_pending`：扫描期间再请求只记一个待办，扫完补扫一次 |
 | **上次选中的版本被删后乱选** | `pending_version_select` 找不到就静默清空，`selected` 可能停在缺文件的坏版本上 | 新增 `instance::choose_default_index`：优先「上次运行过的版本」→ 第一个就绪版本；找不到才保持原值，并记日志 |

@@ -271,6 +271,14 @@ pub enum DialogAction {
     Info,
 }
 
+/// 某个任务的完成消息是否应该清掉「当前任务」。
+///
+/// 用户可能在任务 A 运行中启动任务 B：此时 A 迟到的完成消息不该把 B 的
+/// 进度面板清掉。用标题做归属判定（标题就是我们在 `task_title` 里存的值）。
+fn should_clear_task(current_title: &str, done_title: &str) -> bool {
+    current_title.is_empty() || current_title == done_title
+}
+
 /// 选择 Java 失败时的信息 + 建议安装的主版本。
 ///
 /// 有了 `suggested_major`，"无法启动"弹窗里的「自动下载 Java」才能装对版本
@@ -1086,9 +1094,7 @@ impl App {
         };
         let opts = DownloadOptions::from_settings(&self.settings);
         let tx = self.sender();
-        let task = Task::new(format!("安装 {id}"));
-        self.task = Some(task.clone());
-        self.task_title = format!("安装 {id}");
+        let task = self.begin_task(&format!("安装 {id}"));
 
         let _guard = self.rt.enter();
         let task_inner = task.clone();
@@ -1227,9 +1233,7 @@ impl App {
         }
 
         let title = format!("安装 {} {}", loader.name(), pick);
-        let task = Task::new(title.clone());
-        self.task = Some(task.clone());
-        self.task_title = title.clone();
+        let task = self.begin_task(&title);
         let tx = self.sender();
 
         let _guard = self.rt.enter();
@@ -1450,9 +1454,7 @@ impl App {
 
         let updates = std::mem::take(&mut self.mod_updates);
         let title = format!("更新 {} 个 Mod", updates.len());
-        let task = Task::new(title.clone());
-        self.task = Some(task.clone());
-        self.task_title = title;
+        let task = self.begin_task(&title);
         let tx = self.sender();
 
         let _guard = self.rt.enter();
@@ -1712,9 +1714,7 @@ impl App {
             }
         };
         let title = "下载联机模块".to_string();
-        let task = Task::new(title.clone());
-        self.task = Some(task.clone());
-        self.task_title = title.clone();
+        let task = self.begin_task(&title);
         let tx = self.sender();
         let _guard = self.rt.enter();
         let task_inner = task.clone();
@@ -2341,9 +2341,7 @@ impl App {
         .to_string();
 
         let task_title = format!("安装{}", kind.label());
-        let task = Task::new(task_title.clone());
-        self.task = Some(task.clone());
-        self.task_title = task_title.clone();
+        let task = self.begin_task(&task_title);
         let tx = self.sender();
         let _guard = self.rt.enter();
         let task_inner = task.clone();
@@ -2395,9 +2393,7 @@ impl App {
         };
 
         let title = "安装 Mod".to_string();
-        let task = Task::new(title.clone());
-        self.task = Some(task.clone());
-        self.task_title = title;
+        let task = self.begin_task(&title);
         let tx = self.sender();
 
         let _guard = self.rt.enter();
@@ -2481,9 +2477,7 @@ impl App {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "整合包".into());
         let title = format!("导入 {name}");
-        let task = Task::new(title.clone());
-        self.task = Some(task.clone());
-        self.task_title = title.clone();
+        let task = self.begin_task(&title);
         let tx = self.sender();
 
         let _guard = self.rt.enter();
@@ -2670,9 +2664,7 @@ impl App {
         };
         let opts = DownloadOptions::from_settings(&self.settings);
         let tx = self.sender();
-        let task = Task::new("补全文件");
-        self.task = Some(task.clone());
-        self.task_title = "补全文件".into();
+        let task = self.begin_task("补全文件");
 
         let _guard = self.rt.enter();
         let task_inner = task.clone();
@@ -2933,9 +2925,7 @@ impl App {
         };
         let opts = DownloadOptions::from_settings(&self.settings);
         let tx = self.sender();
-        let task = Task::new(format!("安装 Java {required_major}"));
-        self.task = Some(task.clone());
-        self.task_title = format!("安装 Java {required_major}");
+        let task = self.begin_task(&format!("安装 Java {required_major}"));
         self.launch_error = None;
         self.java_needed = None;
         // 先看本机（含之前自动下载到 runtime/ 的）有没有现成可用的
@@ -2988,6 +2978,21 @@ impl App {
             let _ = tx.send(msg);
             Ok(())
         });
+    }
+
+    /// 统一的「开始一个任务」入口：旧的还在跑就先取消，避免两个任务并行。
+    fn begin_task(&mut self, title: &str) -> Task {
+        if let Some(old) = self.task.take() {
+            log::warn!(
+                "任务「{}」尚未结束，已取消以开始「{title}」",
+                self.task_title
+            );
+            old.cancel();
+        }
+        let task = Task::new(title.to_string());
+        self.task = Some(task.clone());
+        self.task_title = title.to_string();
+        task
     }
 
     pub fn launch_game(&mut self) {
@@ -3563,7 +3568,10 @@ impl App {
                 self.mods = list;
             }
             Msg::Done { title, result } => {
-                self.task = None;
+                // 迟到的旧任务完成消息不能清掉新任务的进度
+                if should_clear_task(&self.task_title, &title) {
+                    self.task = None;
+                }
                 match result {
                     Ok(text) => {
                         self.hint_success(format!("{title}：{text}"));
@@ -5169,5 +5177,20 @@ mod tests {
     fn april_fools_versions_are_visible() {
         assert!(VersionFilter::Snapshot.matches("20w14infinite", "snapshot"));
         assert!(VersionFilter::Old.matches("20w14infinite", "snapshot"));
+    }
+}
+
+#[cfg(test)]
+mod task_tests {
+    use super::should_clear_task;
+
+    #[test]
+    fn done_only_clears_its_own_task() {
+        // 标题一致 → 清掉
+        assert!(should_clear_task("安装 Mod", "安装 Mod"));
+        // 旧任务迟到的完成消息 → 不清（不能把新任务的面板关掉）
+        assert!(!should_clear_task("安装 Mod", "下载游戏"));
+        // 没记录标题时保持宽松
+        assert!(should_clear_task("", "任意"));
     }
 }
