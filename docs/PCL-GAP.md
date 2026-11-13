@@ -458,6 +458,14 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 |---|---|
 | N1 译名 | 新增 `translate.rs`：内置 60+ 常见 Mod/光影/资源包中文名，`normalize` + 候选回退（`sodium-fabric-0.5.8.jar` → `钠`），用户 `translate.json` 覆盖优先；MCIM 在本机解析到代理 fake-IP 不可达，故设计为离线优先 + 可选远程。真机验证：资源包落盘为 `[钠 汉化包] SodiumTranslations.zip`；原名已含译名时不重复叠加（`ReShaded …zip` 保持原样） |
 
+### Round 15 已修（MCBBS→OptiFine 链路 / 加载器串解析 / natives 残留）
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| **加载器串解析** | `parse_loader_string` 只认 fabric/quilt/forge/neoforge，**不认 optifine / liteloader** → MCBBS 的 `optifine-HD_U_G5` 被静默跳过，包只装出原版 | 支持 `optifine-*` / `liteloader-*`；剥掉可能带的 MC 版本前缀（`optifine-1.12.2_HD_U_G5` → `HD_U_G5`）；**保留版本号原始大小写**（OptiFine 的 `HD_U_G5` 必须原样查表） |
+| **natives 残留** | 解压前不清目录，切换加载器/Java 位数后旧 `.so`/`.dll` 残留，典型症状 `UnsatisfiedLinkError` | `extract_natives` 先清空目录（natives 本就是一次性产物），并加单测覆盖 |
+| 验证 | — | `examples/modpack_optifine` 端到端：MCBBS 包 `addons=[game 1.12.2, optifine HD_U_C5]` → 解析出 `loader=optifine-HD_U_C5` → 真实下载 2,130,805 字节 OptiFine → 版本 JSON 含 `--tweakClass` → 实例设置写入 `VersionAdvanceJvm=-Xmx2G` 与隔离标记，输出「✓ MCBBS addons → OptiFine 链路打通」 |
+
 ### Round 14 已修（老版本 virtual / map_to_resources 资源映射）
 
 | 项 | 之前 | 现在 |

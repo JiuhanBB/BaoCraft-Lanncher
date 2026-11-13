@@ -391,6 +391,17 @@ pub fn asset_local_path(mode: AssetMode, name: &str, hash: &str, instance_dir: &
 pub fn extract_natives(json: &VersionJson, dest: &Path) -> Result<()> {
     util::create_dir_all(dest)?;
 
+    // 解压前先清空：切换加载器 / Java 位数后，旧的 .so/.dll 可能与新库冲突
+    // （典型症状是 UnsatisfiedLinkError）。natives 目录本来就是一次性产物。
+    if let Ok(rd) = std::fs::read_dir(dest) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
     for lib in &json.libraries {
         if !lib.allowed() {
             continue;
@@ -557,5 +568,23 @@ mod tests {
         assert_eq!(objs.len(), 2);
         assert!(objs.iter().any(|o| o.name == "minecraft/lang/zh_cn.json"));
         assert!(objs.iter().any(|o| o.name == "sound/a.ogg"));
+    }
+
+    #[test]
+    fn extract_natives_clears_stale_files() {
+        let dir = std::env::temp_dir().join(format!("bcl-natives-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 放一个「上一轮遗留」的旧库
+        std::fs::write(dir.join("liblwjgl64.so"), b"stale").unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+
+        // 用空 libraries 解压：旧文件应被清掉，目录本身保留
+        let json: crate::meta::VersionJson =
+            serde_json::from_str(r#"{"id":"x","libraries":[]}"#).unwrap();
+        extract_natives(&json, &dir).unwrap();
+        assert!(!dir.join("liblwjgl64.so").exists(), "旧的 natives 应被清理");
+        assert!(dir.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

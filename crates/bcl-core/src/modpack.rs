@@ -635,6 +635,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_optifine_and_liteloader_strings() {
+        use crate::instance::LoaderKind;
+        // MCBBS 里最常见的写法
+        assert_eq!(
+            parse_loader_string("optifine-HD_U_G5"),
+            Some((LoaderKind::OptiFine, "HD_U_G5".to_string()))
+        );
+        // 带 MC 版本前缀的要剥掉
+        assert_eq!(
+            parse_loader_string("optifine-1.12.2_HD_U_G5"),
+            Some((LoaderKind::OptiFine, "HD_U_G5".to_string()))
+        );
+        assert_eq!(
+            parse_loader_string("liteloader-1.12.2-SNAPSHOT"),
+            Some((LoaderKind::LiteLoader, "1.12.2-SNAPSHOT".to_string()))
+        );
+        // 没有版本号的仍然判负
+        assert_eq!(parse_loader_string("optifine"), None);
+    }
+
+    #[test]
     fn parses_loader_strings() {
         use crate::instance::LoaderKind;
         assert_eq!(
@@ -948,23 +969,47 @@ pub fn parse_loader_string(raw: &str) -> Option<(crate::instance::LoaderKind, St
     use crate::instance::LoaderKind;
 
     let lower = raw.trim().to_lowercase();
-    let pairs: [(&str, LoaderKind); 6] = [
+    // 顺序很重要：长前缀必须排在短前缀前面（fabric-loader 先于 fabric）
+    let pairs: [(&str, LoaderKind); 8] = [
         ("fabric-loader", LoaderKind::Fabric),
         ("quilt-loader", LoaderKind::Quilt),
         ("neoforge", LoaderKind::NeoForge),
         ("forge", LoaderKind::Forge),
+        ("liteloader", LoaderKind::LiteLoader),
+        ("optifine", LoaderKind::OptiFine),
         ("fabric", LoaderKind::Fabric),
         ("quilt", LoaderKind::Quilt),
     ];
 
+    let trimmed = raw.trim();
     for (key, kind) in pairs {
-        if let Some(rest) = lower.strip_prefix(key) {
-            let version = rest.trim_start_matches(['-', '_', ' ']).trim().to_string();
-            let looks_like_version = version
-                .chars()
-                .next()
-                .map(|c| c.is_ascii_digit())
-                .unwrap_or(false);
+        // 大小写不敏感匹配前缀，但**保留版本号原始大小写**
+        // （OptiFine 的 `HD_U_G5` 必须原样传给下载器，否则查不到条目）
+        if lower.starts_with(key) {
+            let rest = &trimmed[key.len()..];
+            let mut version = rest.trim_start_matches(['-', '_', ' ']).trim().to_string();
+            // MCBBS 里 OptiFine 常写成 `1.12.2_HD_U_G5` / `HD_U_G5`，
+            // 去掉前面可能带的 MC 版本号，留下 `HD_U_G5`
+            if kind == LoaderKind::OptiFine {
+                if let Some((head, tail)) = version.split_once('_') {
+                    if head.chars().next().is_some_and(|c| c.is_ascii_digit())
+                        && head.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    {
+                        version = tail.to_string();
+                    }
+                }
+            }
+            // OptiFine 的版本号形如 `HD_U_G5`（字母开头），LiteLoader 是
+            // `1.12.2-SNAPSHOT`；其余加载器要求数字开头，避免把
+            // `fabric-loader`（没写版本）误判成合法。
+            let looks_like_version = match kind {
+                LoaderKind::OptiFine | LoaderKind::LiteLoader => !version.is_empty(),
+                _ => version
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false),
+            };
             return if looks_like_version {
                 Some((kind, version))
             } else {
