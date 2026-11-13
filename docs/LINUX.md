@@ -252,3 +252,16 @@ End Enum
 > 本地交叉编译失败的原因记一下：`reqwest` 用 `rustls` → `ring`，`ring` 带 C 代码，
 > 交叉到 Windows 需要 `x86_64-w64-mingw32-gcc`；本机没装且无 root 权限装不了。
 > 这不是代码问题，是工具链问题。
+
+## 新增验证边界（PCL 功能对齐 Round 19）
+
+| 平台 | 本次验证方式 | 仍未验证 |
+|---|---|---|
+| Linux x86_64 | 真机运行 / 下载 / 安装 / 启动 / 截图 / 全部单测 | — |
+| Windows x86_64 | CI `windows-latest` release 构建 + `#[cfg(windows)]` API 交叉编译检查 | 真机运行 |
+| macOS aarch64 / x86_64 | CI `macos-universal` 作业真编译两个 target | 真机运行、`.app` 打包、签名、Retina |
+| Android aarch64 | CI `android-core` 作业编译 `bcl-core`（含 NDK CC/AR） | UI 后端、JRE 分发、真机 |
+| iOS | 未编译（App Store 政策 + JIT 限制） | 全部 |
+
+本地环境没有 Android NDK（缺 `aarch64-linux-android-clang`），因此 Android
+编译验证放到 GitHub Actions runner 上完成，不作为本地真机验证结论。

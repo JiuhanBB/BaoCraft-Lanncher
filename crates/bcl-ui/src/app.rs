@@ -323,6 +323,12 @@ pub struct App {
     pub dialog: Option<GenericDialog>,
     /// 背景音乐播放器（G4）
     pub music: bcl_core::music::MusicPlayer,
+    /// G6：主页预设 id（dashboard = 默认仪表盘）
+    pub home_preset: String,
+    /// 自定义主页（来自 home.json）
+    pub home_page: Option<bcl_core::homepage::HomePage>,
+    /// 安全确认豁免（PCL HintCustomCommand）
+    pub home_confirm_exempt: bool,
     /// 整合包导出配置窗口
     pub export_open: bool,
     pub export_config: bcl_core::export::ExportConfig,
@@ -521,6 +527,9 @@ impl App {
             help_entries: Vec::new(),
             dialog: None,
             music: bcl_core::music::MusicPlayer::default(),
+            home_preset: "dashboard".into(),
+            home_page: None,
+            home_confirm_exempt: false,
             export_open: false,
             export_config: bcl_core::export::ExportConfig::default(),
             export_rules_available: Vec::new(),
@@ -696,6 +705,21 @@ impl App {
         if app.settings.get_bool("UiMusicAuto") && app.settings.get_bool("UiMusic") {
             app.music.play_next();
         }
+
+        // G6：主页预设 / 本地 home.json / 联网缓存
+        app.home_preset = app.settings.get_string("UiCustomPreset");
+        if app.home_preset.is_empty() {
+            app.home_preset = "dashboard".into();
+        }
+        match app.settings.get_i64("UiCustomType") {
+            1 => {
+                app.home_page =
+                    bcl_core::homepage::HomePage::load_local(&bcl_core::paths::PATHS.appdata)
+            }
+            3 => app.home_page = Some(bcl_core::homepage::HomePage::preset(&app.home_preset)),
+            _ => {}
+        }
+        app.home_confirm_exempt = app.settings.get_bool("HintCustomCommand");
 
         // G3：从 <appdata>/Pictures/ 随机挑一张背景图
         let pics = bcl_core::paths::PATHS.appdata.join("Pictures");
@@ -3708,6 +3732,69 @@ impl App {
             });
         if !open {
             self.export_open = false;
+        }
+    }
+
+    /// G6：执行一个主页事件（PCL CustomEvent 的 BCL 子集）。
+    pub fn run_home_event(&mut self, ev: bcl_core::homepage::HomeEvent) {
+        use bcl_core::homepage::HomeEvent as E;
+        match ev {
+            E::OpenUrl(url) => {
+                let _ = bcl_core::util::open_url(&url);
+            }
+            E::OpenPath(path) => {
+                let _ = bcl_core::util::open_folder(std::path::Path::new(&path));
+            }
+            E::Copy(text) => {
+                bcl_core::util::copy_to_clipboard(&text);
+                self.hint("已复制");
+            }
+            E::SwitchPage(page) => {
+                self.page = match page.as_str() {
+                    "launch" => Page::Launch,
+                    "instance" | "version" => Page::Instance,
+                    "download" => Page::Download,
+                    "link" | "server" => Page::Link,
+                    "setup" => Page::Setup,
+                    "other" => Page::Other,
+                    _ => Page::Dashboard,
+                };
+            }
+            E::LaunchGame { version } => {
+                if let Some(id) = version {
+                    if let Some(idx) = self.instances.iter().position(|i| i.id == id) {
+                        self.selected = idx;
+                    }
+                }
+                self.launch_game();
+            }
+            E::Refresh => {
+                self.home_page =
+                    bcl_core::homepage::HomePage::load_local(&bcl_core::paths::PATHS.appdata);
+                self.hint("主页已刷新");
+            }
+            E::Hint(text) => self.hint(text),
+            E::Help => {
+                self.page = Page::Other;
+                self.other_tab = OtherTab::Help;
+                self.help_entries =
+                    bcl_core::help::all_entries(&bcl_core::paths::PATHS.appdata, true);
+            }
+            E::CheckModUpdates => {
+                self.page = Page::Instance;
+                self.instance_tab = InstanceTab::Mods;
+                self.refresh_mods();
+                self.check_mod_updates();
+            }
+            E::PingServers => self.ping_servers(),
+            E::ImportModpack(path) => {
+                self.import_modpack(std::path::PathBuf::from(path));
+            }
+            E::SetSetting { key, value } => {
+                self.settings.set(&key, value);
+                let _ = self.settings.save();
+                self.hint(format!("已修改设置 {key}"));
+            }
         }
     }
 

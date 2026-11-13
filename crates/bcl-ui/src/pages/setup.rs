@@ -803,6 +803,77 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 // ---------------------------------------------------------------------------
 
 fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    widgets::card_titled(ui, p, "自定义主页", |ui| {
+        let mut htype = app.settings.get_i64("UiCustomType").clamp(0, 3);
+        ui.label(RichText::new("主页类型").size(12.5).color(p.text_dim));
+        ui.horizontal(|ui| {
+            for (v, label) in [(0i64, "仪表盘"), (1, "本地 JSON"), (2, "联网"), (3, "预设")]
+            {
+                if ui
+                    .radio_value(&mut htype, v, RichText::new(label).size(12.0))
+                    .changed()
+                {
+                    app.settings.set("UiCustomType", htype);
+                    app.home_page = match htype {
+                        1 => bcl_core::homepage::HomePage::load_local(
+                            &bcl_core::paths::PATHS.appdata,
+                        ),
+                        3 => Some(bcl_core::homepage::HomePage::preset(&app.home_preset)),
+                        _ => None,
+                    };
+                }
+            }
+        });
+        if htype == 3 {
+            ui.add_space(4.0);
+            let mut preset = app.home_preset.clone();
+            egui::ComboBox::from_id_salt("home-preset")
+                .selected_text(RichText::new(&preset).size(12.5))
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    for (id, name) in bcl_core::homepage::HomePage::PRESETS {
+                        if ui
+                            .selectable_label(preset == *id, RichText::new(*name).size(12.5))
+                            .clicked()
+                        {
+                            preset = id.to_string();
+                        }
+                    }
+                });
+            if preset != app.home_preset {
+                app.home_preset = preset.clone();
+                app.settings.set("UiCustomPreset", preset.clone());
+                app.home_page = Some(bcl_core::homepage::HomePage::preset(&preset));
+            }
+        }
+        if htype == 1 {
+            ui.label(
+                RichText::new(format!(
+                    "编辑 {} 后点刷新；支持卡片、按钮与事件",
+                    bcl_core::homepage::HomePage::path(&bcl_core::paths::PATHS.appdata).display()
+                ))
+                .size(11.0)
+                .color(p.text_faint),
+            );
+            if widgets::ghost_button(ui, p, "打开主页目录").clicked() {
+                let _ = bcl_core::util::open_folder(&bcl_core::paths::PATHS.appdata);
+            }
+        }
+        if htype == 2 {
+            let mut url = app.settings.get_string("UiCustomNet");
+            if widgets::text_input(ui, p, &mut url, "联网主页 JSON 地址", 360.0).changed() {
+                app.settings.set("UiCustomNet", url);
+            }
+        }
+        let mut exempt = app.settings.get_bool("HintCustomCommand");
+        if widgets::toggle(ui, p, &mut exempt, "危险事件不再确认").changed() {
+            app.settings.set("HintCustomCommand", exempt);
+            app.home_confirm_exempt = exempt;
+        }
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "背景音乐", |ui| {
         let mut enabled = app.settings.get_bool("UiMusic");
         if widgets::toggle(ui, p, &mut enabled, "启用背景音乐").changed() {
