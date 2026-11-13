@@ -14,6 +14,14 @@ public class Probe {
         System.out.println("ARGS=" + a.length);
         for (String s : a) System.out.println("ARG:" + s);
         System.out.println("ENC=" + System.getProperty("file.encoding"));
+        System.out.println("LIBPATH=" + System.getProperty("java.library.path"));
+        System.out.println("CP=" + System.getProperty("java.class.path"));
+        System.out.println("NICE-OK");
+        if (System.getenv("PROBE_SLEEP") != null) {
+            System.out.println("PROBE-SLEEPING");
+            System.out.flush();
+            Thread.sleep(60000);
+        }
         System.out.println("PROBE-END");
         System.exit(0);
     }

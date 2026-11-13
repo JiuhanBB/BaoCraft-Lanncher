@@ -270,3 +270,19 @@ cargo run -p bcl-core --example plan
 ## 许可
 
 MIT
+
+## 自行验证（不依赖 CI）
+
+仓库不使用 GitHub Actions。下面这些都是可本地运行的例子（`cargo run --release -p bcl-core --example <名字>`）：
+
+| 例子 | 验证内容 |
+|---|---|
+| `smoke` | 分片下载、SHA1 校验与拒绝、复用、取消 |
+| `launch_matrix` | 真实拉起 Java 进程：现代/老参数格式、优先级、运行中结束 |
+| `launch_plan_check` | 用真实 Mojang JSON 构建启动计划，断言无残留 `${...}` |
+| `asset_mode_check` | 1.6.4 / 1.5.2 / 1.20.1 的资源落盘模式 |
+| `modpack_rollback` | 整合包安装失败回滚 + 成功保留 + 强制隔离 |
+| `modpack_optifine` | MCBBS `addons` → OptiFine 真实安装链路 |
+| `resource_install` | 资源包/光影真实下载到各自目录 |
+| `java_detect` / `java_pick` | 扫描到自动下载的 Java，并能为指定版本选中 |
+| `server_ping` / `srv` | 服务器 Ping 与 DNS SRV 解析 |

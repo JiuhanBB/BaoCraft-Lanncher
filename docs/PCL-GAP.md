@@ -466,6 +466,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **`${primary_jar}`** | 未替换 | 指向 `versions/<id>/<id>.jar`（PCL #6942 同款） |
 | **`${pure_directory}`** | 未替换 | 启动器自身目录（PCL 自定义标记，JLW 等场景用） |
 | **启动链路本身** | 一直只验证"计划正确"，没验证过**真的能把进程拉起来** | 新 `examples/launch_probe`：用 javac 现编一个 Java 探针类当「游戏」，走真实 `launch()`（spawn → 读日志 → 退出码），实测输出 `ARGS=10`、`ARG:Steve`、`ARG:--width 854`、`ENC=UTF-8`、`PROBE-END`、`✓ 启动链路打通` |
+| **多配置启动矩阵** | 只在单一格式上验证过 spawn | 新 `examples/launch_matrix`：现代 `arguments` JSON、老 `minecraftArguments` JSON、高优先级、运行中 kill 四组真实 spawn，全部打印 `ENC`/`LIBPATH`/`CP` 并断言 |
 | 验证 | — | 新 `examples/launch_plan_check`：拉**真实 Mojang 版本 JSON**（1.20.1 / 1.6.4）构建启动计划，断言**零残留 `${...}` 占位符**，并核对主类、`--username`、进服方式、窗口尺寸 |
 
 实测输出：
