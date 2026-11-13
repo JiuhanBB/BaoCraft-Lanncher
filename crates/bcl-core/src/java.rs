@@ -368,22 +368,54 @@ pub fn select_best(installs: &[JavaInstall], required_major: i32) -> Option<&Jav
 
 /// 某个 Minecraft 版本推荐的 Java 主版本。
 pub fn required_major_for(mc_version: &str) -> i32 {
-    // 粗粒度判断，足够覆盖主流版本
-    let v = mc_version.trim_start_matches("1.");
-    let minor: i32 = v
-        .split('.')
-        .next()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+    let raw = mc_version.trim();
 
-    if mc_version.starts_with("1.20.5") || mc_version.starts_with("1.21") {
-        21
-    } else if minor >= 18 {
-        17
-    } else if minor >= 17 {
-        16
+    // 快照形如 `24w14a`：24 年及以后的快照基本都是 1.20.5+ 的线，要 Java 21
+    if let Some(rest) = raw.strip_suffix(|c: char| c.is_ascii_alphabetic()) {
+        if let Some((year, week)) = rest.split_once('w') {
+            if let (Ok(y), Ok(_w)) = (year.parse::<i32>(), week.parse::<i32>()) {
+                if y >= 24 {
+                    return 21;
+                }
+            }
+        }
+    }
+
+    // 解析 1.x[.y]：注意 `1.20.6` 属于 1.20.5+ 那条线（Java 21），
+    // 只按 minor 判断会错判成 17。
+    let mut parts = raw.split('.');
+    let first = parts.next().unwrap_or("");
+    let (major, minor, patch) = if first == "1" {
+        (
+            1,
+            parts
+                .next()
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(0),
+            parts
+                .next()
+                .and_then(|s| s.split('-').next())
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(0),
+        )
     } else {
-        8
+        // 形如 `2.0` 的未来版本或无法解析
+        (
+            first.parse::<i32>().unwrap_or(0),
+            parts
+                .next()
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(0),
+            0,
+        )
+    };
+
+    match (major, minor, patch) {
+        // 1.20.5 起 / 1.21.x：Java 21
+        (1, m, p) if m > 20 || (m == 20 && p >= 5) => 21,
+        (1, m, _) if m >= 18 => 17,
+        (1, 17, _) => 16,
+        _ => 8,
     }
 }
 
@@ -517,5 +549,28 @@ mod tests {
         assert!(src.contains("PATHS.appdata.join(\"runtime\")"));
         assert!(src.contains("PATHS.game.join(\"runtime\")"));
         let _ = (roots, appdata_runtime, game_runtime);
+    }
+
+    #[test]
+    fn java_requirement_matches_mojang_table() {
+        // 1.20.5 起是 Java 21（1.20.6 曾被我按 minor 判成 17，会直接
+        // UnsupportedClassVersionError）
+        for v in ["1.20.5", "1.20.6", "1.21", "1.21.4", "1.20.5-pre1"] {
+            assert_eq!(required_major_for(v), 21, "{v} 应为 Java 21");
+        }
+        // 1.18 ~ 1.20.4 → 17
+        for v in ["1.18", "1.18.2", "1.19.4", "1.20", "1.20.1", "1.20.4"] {
+            assert_eq!(required_major_for(v), 17, "{v} 应为 Java 17");
+        }
+        // 1.17 → 16
+        assert_eq!(required_major_for("1.17"), 16);
+        assert_eq!(required_major_for("1.17.1"), 16);
+        // 更早 → 8
+        for v in ["1.16.5", "1.12.2", "1.8.9", "1.7.10"] {
+            assert_eq!(required_major_for(v), 8, "{v} 应为 Java 8");
+        }
+        // 24 年以后的快照按 21 处理
+        assert_eq!(required_major_for("24w14a"), 21);
+        assert_eq!(required_major_for("25w03a"), 21);
     }
 }
