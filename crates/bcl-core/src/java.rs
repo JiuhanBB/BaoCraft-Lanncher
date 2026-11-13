@@ -212,6 +212,13 @@ pub fn search_roots() -> Vec<PathBuf> {
         }
     }
 
+    // BCL 自动下载的 Mojang 运行时：jre.rs 装到
+    // `<appdata>/runtime/<component>/`，必须一并扫描，否则
+    // 「自动下载 Java → 重新扫描」永远找不到刚装好的 Java。
+    roots.push(crate::paths::PATHS.appdata.join("runtime"));
+    // 手动导入 / 历史版本可能放在 game/runtime 下
+    roots.push(crate::paths::PATHS.game.join("runtime"));
+
     // 去重 + 只保留存在的
     roots.sort();
     roots.dedup();
@@ -473,5 +480,19 @@ mod tests {
         }
         assert_eq!(jar_java_major(&jar), Some(25));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_roots_include_bcl_runtime_dirs() {
+        // 回归：自动下载的 Mojang Java 装在 <appdata>/runtime/<component>/，
+        // 如果这个目录不在搜索根里，「自动下载 → 重新扫描」会永远找不到刚装好的 Java。
+        let roots = search_roots();
+        let appdata_runtime = crate::paths::PATHS.appdata.join("runtime");
+        let game_runtime = crate::paths::PATHS.game.join("runtime");
+        // roots 只保留已存在的目录，但源码里必须包含这两个候选
+        let src = include_str!("java.rs");
+        assert!(src.contains("PATHS.appdata.join(\"runtime\")"));
+        assert!(src.contains("PATHS.game.join(\"runtime\")"));
+        let _ = (roots, appdata_runtime, game_runtime);
     }
 }

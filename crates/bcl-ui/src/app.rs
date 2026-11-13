@@ -366,6 +366,8 @@ pub struct App {
     pub launch_error: Option<String>,
     /// 弹窗里需要自动下载的 Java 主版本（None 表示不是缺 Java）。
     pub java_needed: Option<i32>,
+    /// Java 重新扫描完成后自动重试启动（刚自动下载完 Java 的用户无需再点一次）
+    pending_relaunch_after_java: bool,
     /// BCL_AUTOLAUNCH：等实例和 Java 都就绪后再自动启动（截图 / 自动化用）
     pending_autolaunch: bool,
 
@@ -553,6 +555,7 @@ impl App {
             show_crash: false,
             launch_error: None,
             java_needed: None,
+            pending_relaunch_after_java: false,
             pending_autolaunch: std::env::var("BCL_AUTOLAUNCH").is_ok(),
             download_tab: DownloadTab::Game,
             manifest: None,
@@ -2684,10 +2687,18 @@ impl App {
                 self.task = None;
                 self.hint_success(format!("已装好 {}，正在重新扫描", j.display()));
                 self.log(format!("Java 安装完成：{}", j.path.display()));
-                // downloader 的完成状态由任务自己维护，这里手动触发一次扫描
-                self.java_scanning = false;
+                // 关键修复：把刚装好的 Java 立刻加入列表，不等异步扫描。
+                // 否则用户在「重新扫描」完成前点「启动游戏」仍然会报"没找到 Java"。
+                if !self.java_list.iter().any(|x| x.home == j.home) {
+                    self.java_list.push((*j).clone());
+                    self.java_list.sort_by_key(|a| std::cmp::Reverse(a.major));
+                }
+                self.launch_error = None;
+                self.java_needed = None;
+                self.pending_relaunch_after_java = false;
                 self.refresh_java();
                 self.refresh_instances();
+                self.hint("Java 已就绪，现在可以直接点「启动游戏」");
             }
             Msg::Java(list) => {
                 self.java_scanning = false;
@@ -2697,6 +2708,16 @@ impl App {
                     self.hint_error("没有找到可用的 Java");
                 } else {
                     self.hint_success(format!("已找到 {n} 个 Java"));
+                }
+                // 「无法启动」弹窗里点过「重新扫描 Java」：扫描完成后自动关掉弹窗，
+                // 用户不用手动关，再点一次「启动游戏」即可
+                if self.pending_relaunch_after_java {
+                    self.pending_relaunch_after_java = false;
+                    if n > 0 && self.launch_error.is_some() {
+                        self.launch_error = None;
+                        self.java_needed = None;
+                        self.hint("Java 已就绪，现在可以点「启动游戏」");
+                    }
                 }
                 self.maybe_autolaunch();
             }
@@ -3617,6 +3638,7 @@ impl App {
                         self.java_needed = None;
                     }
                     if widgets::ghost_button(ui, p, "重新扫描 Java").clicked() {
+                        self.pending_relaunch_after_java = true;
                         self.refresh_java();
                         self.hint("正在重新扫描 Java…");
                     }
