@@ -265,6 +265,71 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
+    widgets::card_titled(ui, p, "游戏目录", |ui| {
+        ui.label(
+            RichText::new("管理多个 .minecraft 文件夹；切换后需重启启动器生效")
+                .size(12.0)
+                .color(p.text_dim),
+        );
+        ui.add_space(6.0);
+        let mut list = bcl_core::folders::FolderList::load(&bcl_core::paths::PATHS.appdata);
+        let current = bcl_core::paths::PATHS.game.clone();
+        let all = list.all(&current);
+        let mut remove: Option<String> = None;
+        let mut select: Option<std::path::PathBuf> = None;
+        for folder in &all {
+            let s = folder.to_string_lossy().to_string();
+            let is_current = *folder == current;
+            ui.horizontal(|ui| {
+                let marker = if list.selected == s { "●" } else { "○" };
+                ui.label(RichText::new(marker).size(12.0).color(p.primary));
+                ui.label(
+                    RichText::new(util::truncate(&s, 46))
+                        .size(11.5)
+                        .color(p.text),
+                );
+                if is_current {
+                    ui.label(RichText::new("当前").size(10.5).color(p.success));
+                } else if widgets::text_button(ui, p, "切换").clicked() {
+                    select = Some(folder.clone());
+                }
+                if !is_current && widgets::text_button(ui, p, "移除").clicked() {
+                    remove = Some(s.clone());
+                }
+            });
+        }
+        if let Some(path) = remove {
+            list.remove(&path);
+        }
+        if let Some(path) = select {
+            list.select(&path);
+            app.hint("已切换游戏目录，重启启动器后生效");
+        }
+        if list.save(&bcl_core::paths::PATHS.appdata).is_err() {
+            app.hint_error("保存目录列表失败");
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if widgets::ghost_button(ui, p, "添加当前路径的父目录").clicked() {
+                if let Some(parent) = current.parent() {
+                    if list.add(parent) {
+                        app.hint("已添加目录");
+                    }
+                }
+            }
+            if widgets::ghost_button(ui, p, "打开游戏目录").clicked() {
+                let _ = util::open_folder(&current);
+            }
+        });
+        ui.label(
+            RichText::new("也可直接编辑 game-folders.json 添加任意路径")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "版本隔离", |ui| {
         ui.label(
             RichText::new("决定存档 / Mod / 资源包放在版本目录还是共享游戏目录")

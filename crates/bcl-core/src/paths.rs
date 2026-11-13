@@ -47,16 +47,29 @@ impl Paths {
         }
 
         // 允许用环境变量覆盖游戏目录（多实例 / 测试用）
-        let game = match std::env::var("BCL_GAME_DIR") {
-            Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-            _ => base.join(".minecraft"),
-        };
-
-        let temp = std::env::temp_dir().join(APP_NAME);
-
+        // D1：也支持从 `<appdata>/game-folders.json` 里读取"上次选中的目录"，
+        // 让设置页的多 .minecraft 文件夹管理能在重启后生效。
         let appdata = dirs::data_dir()
             .map(|d| d.join(APP_NAME))
             .unwrap_or_else(|| base.join("data"));
+        let game = match std::env::var("BCL_GAME_DIR") {
+            Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+            _ => {
+                let selected = appdata.join("game-folders.json");
+                let from_file = std::fs::read_to_string(selected)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .and_then(|v| {
+                        v.get("selected")
+                            .and_then(|s| s.as_str())
+                            .map(PathBuf::from)
+                    })
+                    .filter(|p| !p.as_os_str().is_empty());
+                from_file.unwrap_or_else(|| base.join(".minecraft"))
+            }
+        };
+
+        let temp = std::env::temp_dir().join(APP_NAME);
 
         let logs = appdata.join("logs");
 

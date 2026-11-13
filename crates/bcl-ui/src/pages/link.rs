@@ -27,6 +27,56 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     );
     ui.add_space(14.0);
 
+    // F3：邀请码解析（PCL PageLink 的加入房间入口）
+    widgets::card(ui, p, |ui| {
+        ui.label(
+            RichText::new("联机邀请码")
+                .size(13.0)
+                .strong()
+                .color(p.text),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            widgets::text_input(
+                ui,
+                p,
+                &mut app.invite_input,
+                "粘贴邀请码或含【邀请码】的消息…",
+                340.0,
+            );
+            if widgets::primary_button(ui, p, "解析").clicked() {
+                match bcl_core::invite::parse(&app.invite_input) {
+                    Ok(code) => {
+                        app.invite_result = Some(format!(
+                            "端口 {} · 网络 {} · 节点 {} · v{}",
+                            code.port, code.network_name, code.node_id, code.version
+                        ));
+                        bcl_core::util::copy_to_clipboard(&code.raw);
+                        app.hint_success("邀请码有效，已复制规范化代码");
+                    }
+                    Err(e) => {
+                        app.invite_result = Some(format!("✗ {e}"));
+                        app.hint_error(e);
+                    }
+                }
+            }
+        });
+        if let Some(r) = &app.invite_result {
+            ui.label(RichText::new(r).size(11.5).color(if r.starts_with('✗') {
+                p.danger
+            } else {
+                p.success
+            }));
+        }
+        ui.label(
+            RichText::new("EasyTier P2P 组网需要外部二进制，当前仅做邀请码校验与规范化")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+    });
+
+    ui.add_space(12.0);
+
     // 添加表单
     widgets::card(ui, p, |ui| {
         ui.horizontal(|ui| {
