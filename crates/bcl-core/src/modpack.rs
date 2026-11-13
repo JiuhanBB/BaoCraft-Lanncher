@@ -912,6 +912,34 @@ pub fn cleanup_failed_instance(dir: &std::path::Path, created_here: bool) -> boo
     std::fs::remove_dir_all(dir).is_ok()
 }
 
+/// 回滚：删除本次安装过程中**新增**的所有版本目录。
+///
+/// 加载器安装阶段（Fabric 会先写 JSON 再下库）和整合包阶段都可能留下半成品，
+/// 所以不能只删最终那个目录。`before` 是安装开始前的版本目录快照。
+pub fn sweep_new_versions(before: &std::collections::HashSet<String>) -> usize {
+    let Ok(rd) = std::fs::read_dir(crate::paths::PATHS.versions()) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in rd.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if before.contains(&name) {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        log::warn!("回滚：删除本次新增的版本目录 {}", path.display());
+        if std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// 把 `"fabric-loader-0.15.7"` / `"forge-47.2.0"` 这类字符串拆成加载器 + 版本。
 ///
 /// 注意前缀顺序：`fabric-loader` 必须排在 `fabric` 之前，否则会被短前缀吃掉；
@@ -1114,6 +1142,11 @@ pub async fn install(
         Ok(v) => v,
         Err(e) => {
             cleanup_failed_instance(&instance_dir, created_here);
+            // 加载器阶段也可能留下半成品，一并扫掉
+            let swept = sweep_new_versions(&versions_before);
+            if swept > 0 {
+                log::warn!("回滚：清理了 {swept} 个半成品版本目录");
+            }
             return Err(e);
         }
     };

@@ -465,7 +465,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **MCBBS `addons`** | 只读 `launch.version`，**完全不读 `addons`** → MCBBS 整合包会被装成纯原版，Forge/Fabric/OptiFine 全丢 | 解析 `addons[]` 的 `game/forge/neoforge/fabric/quilt/optifine`，第一项作主加载器、其余进 `extra_loaders` |
 | **加载器链** | 只装一个加载器 | `install` 按链依次安装，第二级起继承上一级实例（Forge + OptiFine 这类组合能装上） |
 | **整合包自带启动参数** | 忽略 `launchInfo` | `javaArgument` / `launchArgument` 写入实例设置 `VersionAdvanceJvm` / `VersionAdvanceGame` |
-| **安装失败回滚** | 失败会留下"缺少 jar/JSON"的半成品版本，用户得手动删 | `cleanup_failed_instance`：用安装前版本快照判定「是否本次新建」，只删自己建的目录；失败即清理 |
+| **安装失败回滚** | 失败会留下"缺少 jar/JSON"的半成品版本，用户得手动删 | `sweep_new_versions` + `cleanup_failed_instance`：按安装前的版本目录快照，把本次新增的目录全部清掉（含加载器阶段的半成品）。**端到端验证**（`examples/modpack_rollback`，独立进程）：坏包安装失败后残留 0 个版本目录；同一进程内的成功包实例保留、未被误删 |
 | **GitHub Actions** | 曾是 macOS universal / Android 核心的"验证"来源 | **按要求移除整个 workflow**，并把 README / LINUX / ROADMAP / PCL-GAP / 关于页里所有"CI 验证过"的说法改回真实状态（未验证） |
 
 ### Round 12 已修（整合包顶层目录 / HMCL / MCBBS + GC 参数对齐）
