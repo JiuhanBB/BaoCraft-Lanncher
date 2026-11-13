@@ -204,26 +204,42 @@ impl GcStrategy {
         let s = |x: &str| x.to_string();
         match actual {
             GcStrategy::Zgc => vec![s("-XX:+UnlockExperimentalVMOptions"), s("-XX:+UseZGC")],
-            GcStrategy::GenerationalZgc => vec![
-                s("-XX:+UnlockExperimentalVMOptions"),
-                s("-XX:+UseZGC"),
-                s("-XX:+ZGenerational"),
-            ],
+            // Java 23 起分代 ZGC 是默认行为，再传 -XX:+ZGenerational 会被 JVM
+            // 当作已废弃选项告警（PCL 也只对 21/22 添加）
+            GcStrategy::GenerationalZgc => {
+                let mut v = vec![s("-XX:+UnlockExperimentalVMOptions"), s("-XX:+UseZGC")];
+                if java_major == 21 || java_major == 22 {
+                    v.push(s("-XX:+ZGenerational"));
+                }
+                v
+            }
             GcStrategy::G1 => vec![s("-XX:+UseG1GC")],
             GcStrategy::None => Vec::new(),
-            GcStrategy::TunedG1 => [
-                "-XX:+UnlockExperimentalVMOptions",
-                "-XX:+UseG1GC",
-                "-XX:-UseAdaptiveSizePolicy",
-                "-XX:-OmitStackTraceInFastThrow",
-                "-XX:G1NewSizePercent=20",
-                "-XX:G1ReservePercent=20",
-                "-XX:MaxGCPauseMillis=50",
-                "-XX:G1HeapRegionSize=32M",
-            ]
-            .iter()
-            .map(|x| x.to_string())
-            .collect(),
+            // 与 PCL `ModLaunch.vb:1341-1352`（SetupType 4「优化的 G1GC」）逐项对应
+            GcStrategy::TunedG1 => {
+                let mut v: Vec<String> = vec![s("-XX:+UnlockExperimentalVMOptions")];
+                if java_major >= 24 {
+                    v.push(s("-XX:+UseCompactObjectHeaders"));
+                }
+                v.push(s("-XX:+UseG1GC"));
+                v.push(s("-XX:G1NewSizePercent=20"));
+                v.push(s("-XX:G1ReservePercent=20"));
+                v.push(s("-XX:G1HeapRegionSize=32M"));
+                v.push(s("-XX:MaxGCPauseMillis=50"));
+                v.push(s("-XX:+PerfDisableSharedMem"));
+                if java_major <= 7 {
+                    v.push(s("-XX:MaxPermSize=512m"));
+                }
+                if java_major == 8 {
+                    v.push(s("-XX:+ParallelRefProcEnabled"));
+                }
+                if java_major >= 12 {
+                    // 需要比 G1NewSizePercent 略大 / 略小
+                    v.push(s("-XX:MinHeapFreeRatio=25"));
+                    v.push(s("-XX:MaxHeapFreeRatio=40"));
+                }
+                v
+            }
         }
     }
 }
@@ -248,6 +264,24 @@ impl GcStrategy {
             "-XX:MaxGCPauseMillis",
             "-XX:MaxPermSize",
             "-XX:MaxDirectMemorySize",
+            "-XX:UseCompactObjectHeaders",
+            "-XX:+UseCompactObjectHeaders",
+            "-XX:-UseCompactObjectHeaders",
+            "-XX:+PerfDisableSharedMem",
+            "-XX:-PerfDisableSharedMem",
+            "-XX:+ParallelRefProcEnabled",
+            "-XX:-ParallelRefProcEnabled",
+            "-XX:G1HeapWastePercent",
+            "-XX:G1MixedGCLiveThresholdPercent",
+            "-XX:G1MixedGCCountTarget",
+            "-XX:G1OldCSetRegionThresholdPercent",
+            "-XX:G1HeapRegionSize",
+            "-XX:G1NewSizePercent",
+            "-XX:G1ReservePercent",
+            "-XX:MinGCPauseMillis",
+            "-XX:MaxGCPauseMillis",
+            "-XX:MinHeapFreeRatio",
+            "-XX:MaxHeapFreeRatio",
             "-XX:+UseAdaptiveSizePolicy",
             "-XX:-UseAdaptiveSizePolicy",
             "-XX:-OmitStackTraceInFastThrow",
@@ -1318,5 +1352,54 @@ mod tests {
         // vanilla 不认 --title，传了可能直接崩
         assert!(!plan.args.iter().any(|a| a == "--title"), "{:?}", plan.args);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn tuned_g1_matches_pcl_optimised_profile() {
+        // Java 8：MaxPermSize 不该出现（只对 ≤7），要有 ParallelRefProcEnabled
+        let a8 = GcStrategy::TunedG1.args(8);
+        assert!(a8.iter().any(|a| a == "-XX:+UseG1GC"));
+        assert!(a8.iter().any(|a| a == "-XX:+ParallelRefProcEnabled"));
+        assert!(!a8.iter().any(|a| a.contains("MaxPermSize")));
+        assert!(!a8.iter().any(|a| a.contains("MinHeapFreeRatio")));
+        assert!(a8.iter().any(|a| a == "-XX:G1HeapRegionSize=32M"));
+        assert!(a8.iter().any(|a| a == "-XX:+PerfDisableSharedMem"));
+        // 之前误加的项不该再有
+        assert!(!a8.iter().any(|a| a == "-XX:-UseAdaptiveSizePolicy"));
+
+        // Java 7：要 MaxPermSize
+        let a7 = GcStrategy::TunedG1.args(7);
+        assert!(a7.iter().any(|a| a == "-XX:MaxPermSize=512m"));
+
+        // Java 21：要 HeapFreeRatio 两个，不要 CompactObjectHeaders
+        let a21 = GcStrategy::TunedG1.args(21);
+        assert!(a21.iter().any(|a| a == "-XX:MinHeapFreeRatio=25"));
+        assert!(a21.iter().any(|a| a == "-XX:MaxHeapFreeRatio=40"));
+        assert!(!a21.iter().any(|a| a.contains("CompactObjectHeaders")));
+
+        // Java 24+：加 CompactObjectHeaders
+        let a25 = GcStrategy::TunedG1.args(25);
+        assert!(a25.iter().any(|a| a == "-XX:+UseCompactObjectHeaders"));
+        assert!(a25.iter().any(|a| a == "-XX:+UseG1GC"));
+    }
+
+    #[test]
+    fn zgenerational_only_for_java_21_and_22() {
+        assert!(GcStrategy::GenerationalZgc
+            .args(21)
+            .iter()
+            .any(|a| a == "-XX:+ZGenerational"));
+        assert!(GcStrategy::GenerationalZgc
+            .args(22)
+            .iter()
+            .any(|a| a == "-XX:+ZGenerational"));
+        // Java 23+ 默认就是分代，再传会被告警
+        for m in [23, 24, 25] {
+            let a = GcStrategy::GenerationalZgc.args(m);
+            assert!(
+                !a.iter().any(|x| x == "-XX:+ZGenerational"),
+                "Java {m} 不该再传 ZGenerational"
+            );
+            assert!(a.iter().any(|x| x == "-XX:+UseZGC"));
+        }
     }
 }

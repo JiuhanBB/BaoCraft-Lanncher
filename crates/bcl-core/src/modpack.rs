@@ -20,6 +20,10 @@ pub enum ModpackFormat {
     CurseForge,
     Modrinth,
     MultiMc,
+    /// HMCL 整合包（`modpack.json`）
+    Hmcl,
+    /// MCBBS 整合包（`mcbbs.packmeta`，离线包）
+    Mcbbs,
     Generic,
 }
 
@@ -29,6 +33,8 @@ impl ModpackFormat {
             ModpackFormat::CurseForge => "CurseForge",
             ModpackFormat::Modrinth => "Modrinth",
             ModpackFormat::MultiMc => "MultiMC",
+            ModpackFormat::Hmcl => "HMCL",
+            ModpackFormat::Mcbbs => "MCBBS",
             ModpackFormat::Generic => "通用压缩包",
         }
     }
@@ -64,6 +70,10 @@ pub struct ModpackPlan {
     pub files: Vec<ModpackFile>,
     /// 覆盖目录名（`overrides` / `client-overrides`）。
     pub overrides: Vec<String>,
+    /// 压缩包内的顶层目录前缀（真实整合包常把内容放在一层文件夹里）。
+    ///
+    /// 例：`MyPack/manifest.json` → `"MyPack/"`；根目录直接放文件则为空串。
+    pub base: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -140,29 +150,133 @@ struct ModrinthFile {
 // 解析
 // ---------------------------------------------------------------------------
 
+/// 探测压缩包的「统一顶层目录」前缀。
+///
+/// 很多整合包把内容放在 `包名/manifest.json`、`包名/overrides/...` 下面；
+/// 不剥掉这一层就会既读不到标记文件、也解不出覆盖文件。
+pub fn detect_base_prefix(archive: &zip::ZipArchive<std::fs::File>) -> String {
+    let mut first: Option<String> = None;
+    for name in archive.file_names() {
+        let name = name.replace('\\', "/");
+        if name.ends_with('/') || name.is_empty() {
+            continue; // 目录条目
+        }
+        let Some((head, _)) = name.split_once('/') else {
+            // 根目录直接有文件 → 没有统一前缀
+            return String::new();
+        };
+        match &first {
+            None => first = Some(head.to_string()),
+            Some(h) if h == head => {}
+            Some(_) => return String::new(),
+        }
+    }
+    match first {
+        Some(head) if !head.is_empty() => format!("{head}/"),
+        _ => String::new(),
+    }
+}
+
+fn read_zip_entry_at(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    base: &str,
+    name: &str,
+) -> Option<String> {
+    read_zip_entry(archive, &format!("{base}{name}"))
+}
+
+/// HMCL 整合包标记（`modpack.json`）。
+fn build_hmcl_plan(text: &str, path: &Path) -> Option<ModpackPlan> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let mc_version = v["game"]["minecraftVersion"]
+        .as_str()
+        .or_else(|| v["gameVersion"].as_str())
+        .or_else(|| v["manifest"]["minecraftVersion"].as_str())
+        .map(str::to_string);
+    let name = v["name"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    Some(ModpackPlan {
+        info: Some(ModpackInfo {
+            format: ModpackFormat::Hmcl,
+            name,
+            version: v["version"].as_str().unwrap_or("").to_string(),
+            author: v["author"].as_str().unwrap_or("").to_string(),
+            mc_version,
+            loader: None,
+            file_count: 0,
+        }),
+        files: Vec::new(),
+        // HMCL 把文件直接放在 game/ 或根下，整包解压
+        overrides: vec!["game".into(), "overrides".into(), ".minecraft".into()],
+        base: String::new(),
+    })
+}
+
+/// MCBBS 整合包标记（`mcbbs.packmeta`，离线包，文件都在压缩包里）。
+fn build_mcbbs_plan(text: &str, path: &Path) -> Option<ModpackPlan> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let mc_version = v["launch"]["version"]
+        .as_str()
+        .or_else(|| v["launch"]["minecraftVersion"].as_str())
+        .map(str::to_string);
+    let name = v["manifest"]["name"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    Some(ModpackPlan {
+        info: Some(ModpackInfo {
+            format: ModpackFormat::Mcbbs,
+            name,
+            version: v["manifest"]["version"].as_str().unwrap_or("").to_string(),
+            author: String::new(),
+            mc_version,
+            loader: None,
+            file_count: 0,
+        }),
+        files: Vec::new(),
+        // 离线包：addons 里的文件本身就在压缩包中
+        overrides: vec![
+            "mods".into(),
+            "config".into(),
+            "scripts".into(),
+            "resourcepacks".into(),
+            "shaderpacks".into(),
+            "overrides".into(),
+            ".minecraft".into(),
+        ],
+        base: String::new(),
+    })
+}
+
 /// 解析整合包，得到下载计划。
+///
+/// 判定顺序与 PCL `ModModpack.vb:44-55` 一致：
+/// `mcbbs.packmeta` → `mmc-pack.json` → `modrinth.index.json` →
+/// `manifest.json` → `modpack.json` → 纯压缩包。
 pub fn parse(path: &Path) -> Result<ModpackPlan> {
     let file =
         std::fs::File::open(path).with_context(|| format!("打开整合包失败：{}", path.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("整合包不是有效的 zip：{}", path.display()))?;
 
-    // CurseForge
-    if let Some(text) = read_zip_entry(&mut archive, "manifest.json") {
-        if let Ok(manifest) = serde_json::from_str::<CurseManifest>(&text) {
-            return Ok(build_curse_plan(manifest, &archive));
-        }
-    }
+    // 先剥掉统一的顶层目录（`包名/...`）
+    let base = detect_base_prefix(&archive);
+    log::debug!("整合包顶层前缀：{:?}", base);
 
-    // Modrinth
-    if let Some(text) = read_zip_entry(&mut archive, "modrinth.index.json") {
-        if let Ok(index) = serde_json::from_str::<ModrinthIndex>(&text) {
-            return Ok(build_modrinth_plan(index, &archive));
+    // MCBBS（离线包，优先级最高）
+    if let Some(text) = read_zip_entry_at(&mut archive, &base, "mcbbs.packmeta") {
+        if let Some(mut plan) = build_mcbbs_plan(&text, path) {
+            plan.base = base.clone();
+            return Ok(plan);
         }
     }
 
     // MultiMC
-    if let Some(text) = read_zip_entry(&mut archive, "mmc-pack.json") {
+    if let Some(text) = read_zip_entry_at(&mut archive, &base, "mmc-pack.json") {
         let mc_version = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
             .and_then(|v| {
@@ -186,8 +300,35 @@ pub fn parse(path: &Path) -> Result<ModpackPlan> {
                 file_count: 0,
             }),
             files: Vec::new(),
-            overrides: vec!["minecraft".into(), ".minecraft".into()],
+            overrides: vec!["minecraft".into(), ".minecraft".into(), "overrides".into()],
+            base,
         });
+    }
+
+    // Modrinth
+    if let Some(text) = read_zip_entry_at(&mut archive, &base, "modrinth.index.json") {
+        if let Ok(index) = serde_json::from_str::<ModrinthIndex>(&text) {
+            let mut plan = build_modrinth_plan(index, &archive, &base);
+            plan.base = base.clone();
+            return Ok(plan);
+        }
+    }
+
+    // CurseForge
+    if let Some(text) = read_zip_entry_at(&mut archive, &base, "manifest.json") {
+        if let Ok(manifest) = serde_json::from_str::<CurseManifest>(&text) {
+            let mut plan = build_curse_plan(manifest, &archive, &base);
+            plan.base = base.clone();
+            return Ok(plan);
+        }
+    }
+
+    // HMCL
+    if let Some(text) = read_zip_entry_at(&mut archive, &base, "modpack.json") {
+        if let Some(mut plan) = build_hmcl_plan(&text, path) {
+            plan.base = base.clone();
+            return Ok(plan);
+        }
     }
 
     // 通用
@@ -205,13 +346,21 @@ pub fn parse(path: &Path) -> Result<ModpackPlan> {
             file_count: 0,
         }),
         files: Vec::new(),
-        overrides: vec!["overrides".into(), "minecraft".into(), ".minecraft".into()],
+        overrides: vec![
+            "overrides".into(),
+            "minecraft".into(),
+            ".minecraft".into(),
+            "mods".into(),
+            "config".into(),
+        ],
+        base,
     })
 }
 
 fn build_curse_plan(
     manifest: CurseManifest,
     archive: &zip::ZipArchive<std::fs::File>,
+    base: &str,
 ) -> ModpackPlan {
     let mut files = Vec::new();
     for f in &manifest.files {
@@ -247,13 +396,15 @@ fn build_curse_plan(
             file_count: files.len(),
         }),
         files,
-        overrides: overrides_present(archive, &["overrides", "client-overrides"]),
+        overrides: overrides_present(archive, base, &["overrides", "client-overrides"]),
+        base: String::new(),
     }
 }
 
 fn build_modrinth_plan(
     index: ModrinthIndex,
     archive: &zip::ZipArchive<std::fs::File>,
+    base: &str,
 ) -> ModpackPlan {
     let files = index
         .files
@@ -282,17 +433,22 @@ fn build_modrinth_plan(
             file_count: files.len(),
         }),
         files,
-        overrides: overrides_present(archive, &["overrides", "client-overrides"]),
+        overrides: overrides_present(archive, base, &["overrides", "client-overrides"]),
+        base: String::new(),
     }
 }
 
-fn overrides_present(archive: &zip::ZipArchive<std::fs::File>, candidates: &[&str]) -> Vec<String> {
+fn overrides_present(
+    archive: &zip::ZipArchive<std::fs::File>,
+    base: &str,
+    candidates: &[&str],
+) -> Vec<String> {
     candidates
         .iter()
         .filter(|name| {
-            archive
-                .file_names()
-                .any(|n| n.starts_with(&format!("{name}/")))
+            // 注意要带上压缩包内的顶层目录前缀，否则嵌套整合包会被判成"没有覆盖目录"
+            let full = format!("{base}{name}/");
+            archive.file_names().any(|n| n.starts_with(&full))
         })
         .map(|s| s.to_string())
         .collect()
@@ -313,6 +469,17 @@ pub fn extract_overrides(
     overrides: &[String],
     cancel: &crate::loader::CancelToken,
 ) -> Result<usize> {
+    extract_overrides_with_base(zip_path, dest, overrides, "", cancel)
+}
+
+/// 同 [`extract_overrides`]，但先剥掉压缩包里的统一顶层目录。
+pub fn extract_overrides_with_base(
+    zip_path: &Path,
+    dest: &Path,
+    overrides: &[String],
+    base: &str,
+    cancel: &crate::loader::CancelToken,
+) -> Result<usize> {
     let file = std::fs::File::open(zip_path)
         .with_context(|| format!("打开整合包失败：{}", zip_path.display()))?;
     let mut archive = zip::ZipArchive::new(file)?;
@@ -328,7 +495,13 @@ pub fn extract_overrides(
         let Some(name) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
             continue;
         };
-        let name_str = name.to_string_lossy().to_string();
+        let name_str = name.to_string_lossy().replace('\\', "/");
+
+        // 先剥掉统一顶层目录
+        let Some(name_str) = name_str.strip_prefix(base) else {
+            continue;
+        };
+        let name_str = name_str.to_string();
 
         // 只处理覆盖目录里的内容
         let Some(prefix) = overrides
@@ -411,6 +584,126 @@ mod tests {
     #[test]
     fn missing_file_errors() {
         assert!(parse(Path::new("/definitely/missing.zip")).is_err());
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+        use std::io::Write;
+        let f = std::fs::File::create(path).unwrap();
+        let mut w = zip::ZipWriter::new(f);
+        let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+        for (name, body) in entries {
+            w.start_file(*name, opts).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn detects_single_top_level_folder() {
+        let dir = std::env::temp_dir().join(format!("bcl-mpbase-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let nested = dir.join("nested.zip");
+        write_zip(
+            &nested,
+            &[
+                ("MyPack/manifest.json", "{}"),
+                ("MyPack/overrides/mods/a.jar", "x"),
+            ],
+        );
+        let f = std::fs::File::open(&nested).unwrap();
+        let a = zip::ZipArchive::new(f).unwrap();
+        assert_eq!(detect_base_prefix(&a), "MyPack/");
+
+        let flat = dir.join("flat.zip");
+        write_zip(
+            &flat,
+            &[("manifest.json", "{}"), ("overrides/mods/a.jar", "x")],
+        );
+        let f = std::fs::File::open(&flat).unwrap();
+        let a = zip::ZipArchive::new(f).unwrap();
+        assert_eq!(detect_base_prefix(&a), "");
+
+        let multi = dir.join("multi.zip");
+        write_zip(&multi, &[("a/manifest.json", "{}"), ("b/x.jar", "x")]);
+        let f = std::fs::File::open(&multi).unwrap();
+        let a = zip::ZipArchive::new(f).unwrap();
+        assert_eq!(detect_base_prefix(&a), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nested_curseforge_pack_is_parsed_and_extracted() {
+        let dir = std::env::temp_dir().join(format!("bcl-mpnest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("pack.zip");
+        let manifest = r#"{
+            "minecraft":{"version":"1.16.5","modLoaders":[{"id":"forge-36.2.0","primary":true}]},
+            "manifestType":"minecraftModpack","manifestVersion":1,
+            "name":"我的整合包","version":"1.0","author":"tester",
+            "files":[{"projectID":123,"fileID":456,"required":true}]
+        }"#;
+        write_zip(
+            &zip_path,
+            &[
+                ("MyPack/manifest.json", manifest),
+                ("MyPack/overrides/config/a.cfg", "k=v"),
+                ("MyPack/overrides/mods/local.jar", "jar-bytes"),
+            ],
+        );
+        let plan = parse(&zip_path).unwrap();
+        assert_eq!(plan.base, "MyPack/");
+        let info = plan.info.clone().unwrap();
+        assert_eq!(info.format, ModpackFormat::CurseForge);
+        assert_eq!(info.mc_version.as_deref(), Some("1.16.5"));
+        assert_eq!(plan.files.len(), 1);
+
+        let dest = dir.join("out");
+        let cancel = crate::loader::CancelToken::new();
+        let n = extract_overrides_with_base(&zip_path, &dest, &plan.overrides, &plan.base, &cancel)
+            .unwrap();
+        assert_eq!(n, 2, "应解出 config 与 mods 两个文件");
+        assert!(dest.join("config/a.cfg").is_file());
+        assert!(dest.join("mods/local.jar").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recognises_hmcl_and_mcbbs() {
+        let dir = std::env::temp_dir().join(format!("bcl-mphm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let hmcl = dir.join("hmcl.zip");
+        write_zip(
+            &hmcl,
+            &[
+                (
+                    "modpack.json",
+                    r#"{"manifest":{"type":"hmc"},"name":"HMCL包","version":"2.0",
+                        "game":{"minecraftVersion":"1.12.2"}}"#,
+                ),
+                ("game/mods/x.jar", "x"),
+            ],
+        );
+        let info = parse(&hmcl).unwrap().info.unwrap();
+        assert_eq!(info.format, ModpackFormat::Hmcl);
+        assert_eq!(info.mc_version.as_deref(), Some("1.12.2"));
+
+        let mcbbs = dir.join("mcbbs.zip");
+        write_zip(
+            &mcbbs,
+            &[
+                (
+                    "mcbbs.packmeta",
+                    r#"{"manifest":{"type":"mcbbs.packmeta","name":"MCBBS包","version":"3"},
+                        "launch":{"version":"1.12.2"},"addons":{"mods":[]}}"#,
+                ),
+                ("mods/y.jar", "y"),
+            ],
+        );
+        let info = parse(&mcbbs).unwrap().info.unwrap();
+        assert_eq!(info.format, ModpackFormat::Mcbbs);
+        assert_eq!(info.mc_version.as_deref(), Some("1.12.2"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -590,7 +883,8 @@ pub async fn install(
 
     // 5. 覆盖目录
     task.set_message("解压覆盖文件");
-    let override_count = extract_overrides(archive, &instance_dir, &plan.overrides, cancel)?;
+    let override_count =
+        extract_overrides_with_base(archive, &instance_dir, &plan.overrides, &plan.base, cancel)?;
 
     task.set_progress(1.0);
     Ok(ModpackInstallResult {

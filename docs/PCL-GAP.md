@@ -460,6 +460,17 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 |---|---|
 | N1 译名 | 新增 `translate.rs`：内置 60+ 常见 Mod/光影/资源包中文名，`normalize` + 候选回退（`sodium-fabric-0.5.8.jar` → `钠`），用户 `translate.json` 覆盖优先；MCIM 在本机解析到代理 fake-IP 不可达，故设计为离线优先 + 可选远程。真机验证：资源包落盘为 `[钠 汉化包] SodiumTranslations.zip`；原名已含译名时不重复叠加（`ReShaded …zip` 保持原样） |
 
+### Round 12 已修（整合包顶层目录 / HMCL / MCBBS + GC 参数对齐）
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| **整合包顶层目录** | 只在 zip 根目录找 `manifest.json` 等标记，且覆盖目录按 `overrides/` 前缀匹配 | 新增 `detect_base_prefix`：识别 `包名/...` 布局并剥离；`overrides_present` 与 `extract_overrides_with_base` 都带上前缀。**真 bug**：之前遇到嵌套布局的整合包，`overrides` 会被判成空 → 一个覆盖文件都解不出来 |
+| HMCL 整合包 | 不识别，按"通用压缩包"处理（会丢 `game/` 语义） | 识别 `modpack.json`，取 `game.minecraftVersion`，覆盖目录含 `game/` |
+| MCBBS 整合包 | 不识别 | 识别 `mcbbs.packmeta`，取 `launch.version`，按离线包解压 `mods/config/...` |
+| 判定顺序 | CurseForge → Modrinth → MultiMC | 与 PCL `ModModpack.vb:44-55` 一致：`mcbbs` → `mmc-pack` → `modrinth.index` → `manifest` → `modpack.json` → 通用 |
+| **GC 参数** | 自创组合：多了 PCL 没有的 `-XX:-UseAdaptiveSizePolicy`，缺 `UseCompactObjectHeaders`/`PerfDisableSharedMem`/`ParallelRefProcEnabled`/`HeapFreeRatio`/`MaxPermSize`；且 Java 23+ 还传 `-XX:+ZGenerational`（会被 JVM 告警） | 逐项对齐 PCL `ModLaunch.vb:1341-1352`（优化 G1GC）：Java≤7 加 MaxPermSize、Java 8 加 ParallelRefProcEnabled、Java 12+ 加 HeapFree/MaxFreeRatio、Java 24+ 加 CompactObjectHeaders；`ZGenerational` 只对 21/22 注入；strip 列表同步扩充 |
+| 验证 | — | 6 个整合包测试（含嵌套 CurseForge 的解析+解压断言、HMCL、MCBBS、三种前缀判定）+ 2 个 GC 测试（8/7/21/25 与 ZGenerational 边界） |
+
 ### Round 11 已修（启动参数三个真问题）
 
 | 项 | 之前 | 现在 |
