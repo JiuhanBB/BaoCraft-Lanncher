@@ -416,15 +416,16 @@ pub fn merge(parent: &VersionJson, child: &VersionJson) -> VersionJson {
         merged.jar = child.jar.clone();
     }
 
-    // 依赖库：父在前，子在后；同名（group:artifact）以子为准
+    // 依赖库：父在前，子在后；同一 key 以子为准。
+    //
+    // 注意要**整组替换**：真实版本 JSON 里同一个 `group:artifact` 可能有多条
+    // （例如 1.16.5 的 `org.lwjgl:lwjgl` 有 3.2.1/3.2.2 × 平台 共 4 条，
+    // 靠 rules 选一条）。只替换第一条会留下新旧版本混在一起的半吊子状态。
     let mut libs: Vec<Library> = parent.libraries.clone();
     for lib in &child.libraries {
         let key = lib_key(&lib.name);
-        if let Some(pos) = libs.iter().position(|l| lib_key(&l.name) == key) {
-            libs[pos] = lib.clone();
-        } else {
-            libs.push(lib.clone());
-        }
+        libs.retain(|l| lib_key(&l.name) != key);
+        libs.push(lib.clone());
     }
     merged.libraries = libs;
 
@@ -446,11 +447,22 @@ pub fn merge(parent: &VersionJson, child: &VersionJson) -> VersionJson {
     merged
 }
 
+/// 依赖库的合并键。
+///
+/// 只取 `group:artifact`（忽略版本，子版本应当覆盖父版本），但**保留 classifier**：
+/// `org.lwjgl:lwjgl:3.3.1:natives-linux` 和 `org.lwjgl:lwjgl:3.3.1` 是两个不同的
+/// 文件，合并掉会把主 jar 或平台 natives 之一弄丢。
 fn lib_key(name: &str) -> String {
     let mut parts = name.split(':');
     let group = parts.next().unwrap_or("");
     let artifact = parts.next().unwrap_or("");
-    format!("{group}:{artifact}")
+    let _version = parts.next();
+    match parts.next() {
+        Some(classifier) if !classifier.is_empty() => {
+            format!("{group}:{artifact}:{classifier}")
+        }
+        _ => format!("{group}:{artifact}"),
+    }
 }
 
 /// 从版本目录读取 JSON 文件。
@@ -637,5 +649,82 @@ mod tests {
         assert_eq!(merged.libraries.len(), 2);
         assert!(merged.libraries.iter().any(|l| l.name == "a:b:2"));
         assert!(merged.libraries.iter().any(|l| l.name == "c:d:1"));
+    }
+
+    #[test]
+    fn merge_keeps_classifier_variants_apart() {
+        let parent: VersionJson = serde_json::from_str(
+            r#"{"id":"p","libraries":[{"name":"org.lwjgl:lwjgl:3.3.1"},
+                                      {"name":"org.lwjgl:lwjgl:3.3.1:natives-linux"}]}"#,
+        )
+        .unwrap();
+        let child: VersionJson = serde_json::from_str(
+            r#"{"id":"c","inheritsFrom":"p","libraries":[{"name":"org.lwjgl:lwjgl:3.3.2"}]}"#,
+        )
+        .unwrap();
+        let merged = merge(&parent, &child);
+        // 子版本覆盖了主 jar 的版本，但 natives（带 classifier）必须还在
+        assert_eq!(
+            merged.libraries.len(),
+            2,
+            "{:?}",
+            merged.libraries.iter().map(|l| &l.name).collect::<Vec<_>>()
+        );
+        assert!(merged
+            .libraries
+            .iter()
+            .any(|l| l.name == "org.lwjgl:lwjgl:3.3.2"));
+        assert!(merged
+            .libraries
+            .iter()
+            .any(|l| l.name == "org.lwjgl:lwjgl:3.3.1:natives-linux"));
+    }
+
+    #[test]
+    fn merge_replaces_same_artifact_regardless_of_version() {
+        let parent: VersionJson =
+            serde_json::from_str(r#"{"id":"p","libraries":[{"name":"g:a:1.0"}]}"#).unwrap();
+        let child: VersionJson = serde_json::from_str(
+            r#"{"id":"c","inheritsFrom":"p","libraries":[{"name":"g:a:2.0"}]}"#,
+        )
+        .unwrap();
+        let merged = merge(&parent, &child);
+        assert_eq!(merged.libraries.len(), 1);
+        assert_eq!(merged.libraries[0].name, "g:a:2.0");
+    }
+
+    #[test]
+    fn merge_replaces_whole_key_group() {
+        // 父版本里同一个 artifact 有多条（真实 1.16.5 就是这种结构）
+        let parent: VersionJson = serde_json::from_str(
+            r#"{"id":"p","libraries":[
+                {"name":"org.lwjgl:lwjgl:3.2.1"},
+                {"name":"org.lwjgl:lwjgl:3.2.1:natives-linux"},
+                {"name":"org.lwjgl:lwjgl:3.2.2"},
+                {"name":"org.lwjgl:lwjgl:3.2.2:natives-linux"}]}"#,
+        )
+        .unwrap();
+        let child: VersionJson = serde_json::from_str(
+            r#"{"id":"c","inheritsFrom":"p","libraries":[{"name":"org.lwjgl:lwjgl:3.3.1"}]}"#,
+        )
+        .unwrap();
+        let merged = merge(&parent, &child);
+        // 主 jar 那组（无 classifier）被整组替换成子版本的 3.3.1
+        let main: Vec<&String> = merged
+            .libraries
+            .iter()
+            .map(|l| &l.name)
+            .filter(|n| n.starts_with("org.lwjgl:lwjgl:") && !n.contains("natives"))
+            .collect();
+        assert_eq!(main, vec!["org.lwjgl:lwjgl:3.3.1"], "{main:?}");
+        // natives 那组不受影响（不同 key）
+        assert_eq!(
+            merged
+                .libraries
+                .iter()
+                .filter(|l| l.name.contains("natives-linux"))
+                .count(),
+            2
+        );
     }
 }
