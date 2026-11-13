@@ -82,6 +82,25 @@ impl LoaderKind {
     ];
 }
 
+/// 选出默认应该选中的实例下标。
+///
+/// 顺序：上次运行过的版本 → 第一个「就绪」的版本 → `None`（列表为空）。
+/// 上次选中的版本被删掉时，启动器不该把用户丢在一个缺文件的坏版本上。
+pub fn choose_default_index(instances: &[Instance], last_id: &str) -> Option<usize> {
+    if !last_id.is_empty() {
+        if let Some(i) = instances.iter().position(|x| x.id == last_id) {
+            return Some(i);
+        }
+    }
+    if let Some(i) = instances
+        .iter()
+        .position(|x| x.state == InstanceState::Ready)
+    {
+        return Some(i);
+    }
+    None
+}
+
 /// 一个 Minecraft 实例。
 #[derive(Debug, Clone)]
 pub struct Instance {
@@ -578,5 +597,26 @@ mod tests {
         i.loader_version = "0.15.7".into();
         assert!(i.display_name().contains("Fabric"));
         assert!(i.modable());
+    }
+
+    #[test]
+    fn default_selection_prefers_last_then_ready() {
+        let mut a = Instance::new("1.20.1", Path::new("/tmp/x/1.20.1"));
+        a.state = InstanceState::NeedDownload; // 坏版本
+        let mut b = Instance::new("1.16.5", Path::new("/tmp/x/1.16.5"));
+        b.state = InstanceState::Ready;
+        let list = vec![a, b];
+
+        // 上次运行的是就绪版本 → 直接选它
+        assert_eq!(choose_default_index(&list, "1.16.5"), Some(1));
+        // 上次运行的是坏版本 → 仍按 id 命中（用户自己选的，尊重）
+        assert_eq!(choose_default_index(&list, "1.20.1"), Some(0));
+        // 上次运行的版本已被删除 → 退到第一个就绪版本，而不是第 0 个坏版本
+        assert_eq!(choose_default_index(&list, "9.9.9"), Some(1));
+        // 没有 last、列表里只有坏版本 → 不给选择（调用方保持原下标）
+        let only_bad = vec![Instance::new("bad", Path::new("/tmp/x/bad"))];
+        assert_eq!(choose_default_index(&only_bad, ""), None);
+        // 空列表
+        assert_eq!(choose_default_index(&[], "1.20.1"), None);
     }
 }

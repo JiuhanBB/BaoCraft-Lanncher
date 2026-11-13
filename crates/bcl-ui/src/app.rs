@@ -392,6 +392,8 @@ pub struct App {
     pending_version_select: String,
     /// 从「无法启动」弹窗点了「自动下载 Java」：装好后自动重试启动
     retry_launch_after_java: bool,
+    /// 版本列表是否已经至少加载过一次（区分"还没扫完"和"真的没有版本"）
+    instances_loaded: bool,
     /// BCL_AUTOLAUNCH：等实例和 Java 都就绪后再自动启动（截图 / 自动化用）
     pending_autolaunch: bool,
 
@@ -587,6 +589,7 @@ impl App {
             pending_relaunch_after_java: false,
             pending_version_select: String::new(),
             retry_launch_after_java: false,
+            instances_loaded: false,
             pending_autolaunch: std::env::var("BCL_AUTOLAUNCH").is_ok(),
             download_tab: DownloadTab::Game,
             manifest: None,
@@ -1287,7 +1290,11 @@ impl App {
     /// 打开整合包导出配置窗口（PCL PageInstanceExport）。
     pub fn open_export_config(&mut self) {
         let Some(inst) = self.current_instance().cloned() else {
-            self.hint_error("请先选择一个版本");
+            if !self.instances_loaded {
+                self.hint("版本列表还在加载，请稍候再试");
+            } else {
+                self.hint_error("还没有安装任何版本，请先到「下载」装一个");
+            }
             return;
         };
         self.export_config =
@@ -3298,16 +3305,27 @@ impl App {
                 // 截图 / 自动化时指定初始实例
                 // N8：优先恢复上次选中的版本（BCL_INSTANCE 调试钩子仍可覆盖）
                 if !self.pending_version_select.is_empty() {
-                    if let Some(idx) = self
-                        .instances
-                        .iter()
-                        .position(|i| i.id == self.pending_version_select)
-                    {
+                    let wanted = std::mem::take(&mut self.pending_version_select);
+                    if let Some(idx) = self.instances.iter().position(|i| i.id == wanted) {
                         self.selected = idx;
                         self.refresh_mods();
+                    } else {
+                        // 上次选中的版本被删了：退到「上次运行过的版本」，
+                        // 再不行就选第一个就绪的，别让用户面对一个坏版本
+                        let last = self.settings.get_string("SystemLastVersion");
+                        let fallback =
+                            bcl_core::instance::choose_default_index(&self.instances, &last);
+                        if let Some(idx) = fallback {
+                            self.selected = idx;
+                            self.refresh_mods();
+                            log::info!(
+                                "上次选中的版本 {wanted} 不存在，已回退到 {}",
+                                self.instances[idx].id
+                            );
+                        }
                     }
-                    self.pending_version_select.clear();
                 }
+                self.instances_loaded = true;
                 if let Ok(wanted) = std::env::var("BCL_INSTANCE") {
                     if let Some(idx) = self.instances.iter().position(|i| i.id == wanted) {
                         self.selected = idx;
