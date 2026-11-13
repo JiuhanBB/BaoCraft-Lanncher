@@ -229,6 +229,23 @@ struct PartMeta {
     done: Vec<usize>,
 }
 
+/// 把 `.part` 提交成目标文件。
+///
+/// Windows 上 `rename` **不能覆盖已存在的文件**，所以修复/重下已损坏的文件时
+/// 会直接失败（"另一个程序正在使用此文件"或"文件已存在"）。这里先尽力删掉
+/// 目标，再重命名；跨盘或占用时退回复制。
+fn commit_part(part: &Path, target: &Path) -> Result<()> {
+    if target.exists() {
+        let _ = std::fs::remove_file(target);
+    }
+    if std::fs::rename(part, target).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(part, target).with_context(|| format!("写入失败：{}", target.display()))?;
+    let _ = std::fs::remove_file(part);
+    Ok(())
+}
+
 /// 判断错误是不是「服务端不支持 Range 请求」（应当退化成单流下载）。
 fn supports_range(err: &anyhow::Error) -> bool {
     let text = format!("{err:#}");
@@ -607,8 +624,7 @@ impl ChunkFetcher {
                     .await
                 {
                     Ok(()) => {
-                        std::fs::rename(&part, &file.local)
-                            .with_context(|| format!("重命名失败：{}", file.local.display()))?;
+                        commit_part(&part, &file.local)?;
                         return Ok(());
                     }
                     Err(e) => {
@@ -803,8 +819,7 @@ impl ChunkFetcher {
             return Err(e);
         }
 
-        std::fs::rename(&part, &file.local)
-            .with_context(|| format!("重命名失败：{}", file.local.display()))?;
+        commit_part(&part, &file.local)?;
         let _ = std::fs::remove_file(&meta_path);
         Ok(())
     }
@@ -953,5 +968,84 @@ mod tests {
         // 其它错误例如 500 不该退化（重试更有意义）
         let e500 = anyhow::anyhow!("分片请求失败（HTTP 500 Internal Server Error）");
         assert!(supports_range(&e500));
+    }
+
+    #[test]
+    fn commit_part_overwrites_existing_target() {
+        let dir = std::env::temp_dir().join(format!("bcl-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("a.jar");
+        let part = dir.join("a.jar.part");
+        // 目标已存在（损坏的旧文件），part 是新下好的内容
+        std::fs::write(&target, b"corrupted").unwrap();
+        std::fs::write(&part, b"fresh").unwrap();
+
+        commit_part(&part, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"fresh");
+        assert!(!part.exists(), "part 文件应被清理");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 端到端：目标文件已损坏（sha1 不符）时，下载器应当重新下载并覆盖它。
+    #[tokio::test]
+    async fn corrupt_target_is_redownloaded() {
+        use std::io::{Read, Write};
+        let body = b"fresh-content".to_vec();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let payload = body.clone();
+        let server = std::thread::spawn(move || {
+            while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut buf = [0u8; 1024];
+                        let _ = sock.read(&mut buf);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload.len()
+                        );
+                        let _ = sock.write_all(head.as_bytes());
+                        let _ = sock.write_all(&payload);
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("bcl-redl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("a.jar");
+        std::fs::write(&target, b"corrupted-bytes").unwrap();
+
+        let client = crate::http::HttpClient::new(Default::default(), 10, 1, None).unwrap();
+        let task = crate::loader::Task::new("重下");
+        let cancel = crate::loader::CancelToken::new();
+        let ft = FileTask::new(target.clone(), vec![format!("http://{addr}/a.jar")])
+            .with_size(body.len() as u64)
+            .with_sha1("ef922311c447def39e1b2c52d1ce471e6225a03d".to_string());
+        let opts = DownloadOptions {
+            concurrency: 1,
+            verify: true,
+            ..Default::default()
+        };
+        Downloader::new(client, opts)
+            .run(vec![ft], &task, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), body, "损坏文件应被替换");
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
