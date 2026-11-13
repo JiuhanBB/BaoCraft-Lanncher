@@ -180,12 +180,59 @@ enum EntryKind {
 }
 
 /// 下载并安装一个 Java 组件。返回探测后的 `JavaInstall`。
+/// 在 `<appdata>/runtime/` 里找**已经装好且能跑**的指定主版本 Java。
+///
+/// 对应 PCL `SelectOrDownloadJava` 的"先选后下"：本机已有满足要求的运行时
+/// 就直接复用，不要重复下载几十 MB。
+pub async fn installed_matching(major: i32) -> Option<JavaInstall> {
+    let root = crate::paths::PATHS.appdata.join("runtime");
+    let rd = std::fs::read_dir(&root).ok()?;
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let exe = dir.join("bin").join(crate::java::java_exe_name());
+        if exe.is_file() {
+            candidates.push(exe);
+        }
+    }
+    // 按目录名排序，保证结果稳定（gamma 与 delta 之间选谁不看运气）
+    candidates.sort();
+    let list = crate::java::probe_paths(candidates).await;
+    list.into_iter()
+        .filter(|j| j.major == major)
+        .min_by(|a, b| a.path.cmp(&b.path))
+}
+
 pub async fn install_component(
     client: &HttpClient,
     component: &JavaComponent,
     options: DownloadOptions,
     task: &Task,
     cancel: &CancelToken,
+) -> Result<JavaInstall> {
+    let root = PATHS.appdata.join("runtime").join(&component.name);
+    // 记录是不是本次新建的：安装失败时只清理自己建的空壳，
+    // 绝不删掉用户原本就有的运行时。
+    let created_here = !root.exists();
+    crate::util::create_dir_all(&root)?;
+    let result = install_component_inner(client, component, options, task, cancel, &root).await;
+    if result.is_err() && created_here {
+        log::warn!("Java 安装失败，清理半成品目录：{}", root.display());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    result
+}
+
+async fn install_component_inner(
+    client: &HttpClient,
+    component: &JavaComponent,
+    options: DownloadOptions,
+    task: &Task,
+    cancel: &CancelToken,
+    root: &std::path::Path,
 ) -> Result<JavaInstall> {
     // 1. 拉文件清单（官方 + 镜像）
     let mirror_url = component
@@ -196,9 +243,6 @@ pub async fn install_component(
         .await
         .context("下载 Java 文件清单失败")?;
     let raw: Value = serde_json::from_str(&text).context("解析 Java 文件清单失败")?;
-
-    let root = PATHS.appdata.join("runtime").join(&component.name);
-    crate::util::create_dir_all(&root)?;
 
     // 2. 展开成下载任务 + 后处理指令
     let files_obj = raw
@@ -298,7 +342,7 @@ pub async fn install_component(
         if let EntryKind::Link(target) = &entry.kind {
             let dest = root.join(&entry.path);
             let target_path = resolve_link(&dest, target);
-            if !safe_inside(&root, &target_path) {
+            if !safe_inside(root, &target_path) {
                 continue;
             }
             if let Some(parent) = dest.parent() {

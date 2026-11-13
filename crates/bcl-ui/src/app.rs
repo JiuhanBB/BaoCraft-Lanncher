@@ -2910,6 +2910,23 @@ impl App {
         self.task_title = format!("安装 Java {required_major}");
         self.launch_error = None;
         self.java_needed = None;
+        // 先看本机（含之前自动下载到 runtime/ 的）有没有现成可用的
+        if let Some(existing) = self
+            .java_list
+            .iter()
+            .find(|j| j.major == required_major)
+            .cloned()
+        {
+            self.hint_success(format!(
+                "本机已有 Java {}（{}），无需重新下载",
+                existing.major,
+                existing.path.display()
+            ));
+            self.java_needed = None;
+            self.launch_error = None;
+            return;
+        }
+        let wanted = required_major;
         self.log(format!("开始获取 Java {required_major} 运行时清单"));
 
         let _guard = self.rt.enter();
@@ -2917,6 +2934,10 @@ impl App {
         task.spawn(async move {
             let cancel = task_inner.cancel_token();
             let result = async {
+                // runtime/ 里已经装过就不重复下（用户点两次 / 另一个版本也要同一个 Java）
+                if let Some(j) = bcl_core::jre::installed_matching(wanted).await {
+                    return Ok(j);
+                }
                 let components = bcl_core::jre::list_components(&client, &cancel).await?;
                 task_inner.set_message(format!("找到 {} 个 Java 组件", components.len()));
                 let chosen = bcl_core::jre::choose_component(&components, required_major)
