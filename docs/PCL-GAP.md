@@ -383,6 +383,15 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 五类资源安装 | 只有 `Mod + Modrinth` 有安装按钮，`download_resource` 零调用 | `resources::install` 统一入口，资源包/光影/数据包真实落盘（真机验证 `SodiumTranslations.zip`、`ReShaded …zip`） |
 | CurseForge 安装 | 只能搜、永远装不了 | `/v1/mods/{id}/files` + CDN 兜底，无 key 明确报错 |
 
+### Round 7 已修（崩溃分析对齐 PCL）
+
+| 项 | 说明 |
+|---|---|
+| 分类覆盖 | `CrashKind` 从 9 类扩到 **46 类**，与 PCL `CrashReason` 枚举逐项对应（Java 过高/过低、使用 JDK、OpenJ9、32 位 Java、Mod 被解压、MixinBootstrap 缺失、OptiFine×Forge 六条签名、ShadersMod 冲突、NightConfig、Forge 不完整/多 Forge、Mod 名非法、需 Java 11、ID 超限、重复/不兼容/缺前置、Fabric 给出方案、Intel/AMD/Nvidia 驱动 ACCESS_VIOLATION…） |
+| 模式表 | `RULES` 按 PCL `AnalyzeCrit1/2/3` 顺序重写，含 ~70 条字符串模式；`DRIVER_RULES` 按 `# C [ig/atio/nvoglv` 细分驱动崩 |
+| 提取器 | 新增 `extract_culprit_mods`（`Caught exception from X`、`Failed loading config file … for modid X`）、`extract_duplicate_mods`（`Mod ID: 'x'`、`Found a duplicate mod x.jar`）、`extract_missing_dependencies`（缩进块解析），并注入到对应结论的证据里 |
+| 验证 | 35 条表驱动模式断言 + 3 个提取器测试 + 驱动崩分类测试，全部通过 |
+
 ### Round 6 已修（N2 模块分发）
 
 | 项 | 说明 |

@@ -8,23 +8,101 @@ use std::collections::BTreeSet;
 /// 崩溃原因分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CrashKind {
-    /// Java 版本不匹配
-    JavaVersion,
+    /// Java 虚拟机参数有误
+    BadJvmArgs,
+    /// Mod 文件被解压
+    ExtractedMods,
+    /// MixinBootstrap 缺失
+    MixinBootstrapMissing,
     /// 内存不足
     OutOfMemory,
-    /// 缺少前置 Mod
+    /// 使用了 JDK 而不是 JRE
+    UsingJdk,
+    /// 显卡不支持 OpenGL
+    NoOpenGl,
+    /// 使用 OpenJ9
+    OpenJ9,
+    /// Java 版本过高
+    JavaTooNew,
+    /// Java 版本不兼容
+    JavaVersion,
+    /// Mod 名称包含特殊字符
+    ModNameInvalid,
+    /// 无法设置像素格式
+    PixelFormat,
+    /// 极短的程序输出
+    ShortOutput,
+    /// Intel 驱动导致 EXCEPTION_ACCESS_VIOLATION
+    IntelDriver,
+    /// AMD 驱动导致 EXCEPTION_ACCESS_VIOLATION
+    AmdDriver,
+    /// Nvidia 驱动导致 EXCEPTION_ACCESS_VIOLATION
+    NvidiaDriver,
+    /// 玩家手动触发调试崩溃
+    ManualDebugCrash,
+    /// 光影/资源包导致 OpenGL 1282
+    OpenGl1282,
+    /// 文件或内容校验失败
+    SignerMismatch,
+    /// 确定 Mod 导致游戏崩溃
+    CertainMod,
+    /// 怀疑 Mod 导致游戏崩溃
+    SuspectMod,
+    /// Mod 配置文件导致游戏崩溃
+    ModConfig,
+    /// ModMixin 失败
+    ModMixin,
+    /// Mod 加载器报错
+    ModLoaderError,
+    /// Mod 初始化失败
+    ModInitFailed,
+    /// OptiFine 导致无法加载世界
+    OptiFineWorld,
+    /// 特定方块导致崩溃
+    CertainBlock,
+    /// 特定实体导致崩溃
+    CertainEntity,
+    /// 材质过大或显卡配置不足
+    TextureTooLarge,
+    /// 没有可用的分析文件
+    NoLog,
+    /// 使用 32 位 Java
+    Java32Bit,
+    /// Mod 重复安装
+    DuplicateMods,
+    /// Mod 互不兼容
+    IncompatibleMods,
+    /// OptiFine 与 Forge 不兼容
+    OptiFineForge,
+    /// Fabric 报错
+    FabricError,
+    /// Fabric 报错并给出解决方案
+    FabricSolution,
+    /// Forge 报错
+    ForgeError,
+    /// 低版本 Forge 与高版本 Java 不兼容
+    ForgeJavaTooNew,
+    /// 版本 Json 中存在多个 Forge
+    MultipleForge,
+    /// Mod 过多导致超出 ID 限制
+    TooManyMods,
+    /// NightConfig 的 Bug
+    NightConfigBug,
+    /// ShadersMod 与 OptiFine 同时安装
+    ShadersModConflict,
+    /// Forge 安装不完整
+    IncompleteForge,
+    /// Mod 需要 Java 11
+    NeedJava11,
+    /// Mod 缺少前置或 MC 版本错误
     MissingDependency,
-    /// Mod 冲突
-    ModConflict,
-    /// 显卡 / OpenGL 问题
+    /// 显卡/OpenGL 一般性问题
     Graphics,
-    /// Mixin 注入失败
-    Mixin,
-    /// 资源包 / 数据包错误
+    /// 资源包错误
     ResourcePack,
     /// 存档损坏
     CorruptedWorld,
-    /// 权限 / 文件占用
+    /// 文件权限或占用
     Permission,
     /// 未知
     Unknown,
@@ -33,12 +111,51 @@ pub enum CrashKind {
 impl CrashKind {
     pub fn title(self) -> &'static str {
         match self {
-            CrashKind::JavaVersion => "Java 版本不匹配",
+            CrashKind::BadJvmArgs => "Java 虚拟机参数有误",
+            CrashKind::ExtractedMods => "Mod 文件被解压",
+            CrashKind::MixinBootstrapMissing => "MixinBootstrap 缺失",
             CrashKind::OutOfMemory => "内存不足",
-            CrashKind::MissingDependency => "缺少前置模组",
-            CrashKind::ModConflict => "模组冲突",
+            CrashKind::UsingJdk => "使用的是 JDK 而非 JRE",
+            CrashKind::NoOpenGl => "显卡不支持 OpenGL",
+            CrashKind::OpenJ9 => "使用了 OpenJ9",
+            CrashKind::JavaTooNew => "Java 版本过高",
+            CrashKind::JavaVersion => "Java 版本不兼容",
+            CrashKind::ModNameInvalid => "Mod 名称包含特殊字符",
+            CrashKind::PixelFormat => "显卡驱动无法设置像素格式",
+            CrashKind::ShortOutput => "程序输出极短（多半是启动立即失败）",
+            CrashKind::IntelDriver => "Intel 驱动导致 EXCEPTION_ACCESS_VIOLATION",
+            CrashKind::AmdDriver => "AMD 驱动导致 EXCEPTION_ACCESS_VIOLATION",
+            CrashKind::NvidiaDriver => "Nvidia 驱动导致 EXCEPTION_ACCESS_VIOLATION",
+            CrashKind::ManualDebugCrash => "玩家手动触发了调试崩溃",
+            CrashKind::OpenGl1282 => "光影或资源包导致 OpenGL 1282 错误",
+            CrashKind::SignerMismatch => "文件或内容校验失败",
+            CrashKind::CertainMod => "确定是某个 Mod 导致崩溃",
+            CrashKind::SuspectMod => "疑似某个 Mod 导致崩溃",
+            CrashKind::ModConfig => "Mod 配置文件导致崩溃",
+            CrashKind::ModMixin => "Mod 的 Mixin 注入失败",
+            CrashKind::ModLoaderError => "Mod 加载器报错",
+            CrashKind::ModInitFailed => "Mod 初始化失败",
+            CrashKind::OptiFineWorld => "OptiFine 导致无法加载世界",
+            CrashKind::CertainBlock => "特定方块导致崩溃",
+            CrashKind::CertainEntity => "特定实体导致崩溃",
+            CrashKind::TextureTooLarge => "材质过大或显卡配置不足",
+            CrashKind::NoLog => "没有可用的分析文件",
+            CrashKind::Java32Bit => "使用 32 位 Java，无法分配足够内存",
+            CrashKind::DuplicateMods => "Mod 重复安装",
+            CrashKind::IncompatibleMods => "Mod 互不兼容",
+            CrashKind::OptiFineForge => "OptiFine 与 Forge 不兼容",
+            CrashKind::FabricError => "Fabric 报错",
+            CrashKind::FabricSolution => "Fabric 报错（日志里已给出解决方案）",
+            CrashKind::ForgeError => "Forge 报错",
+            CrashKind::ForgeJavaTooNew => "低版本 Forge 与高版本 Java 不兼容",
+            CrashKind::MultipleForge => "版本 JSON 里存在多个 Forge",
+            CrashKind::TooManyMods => "Mod 过多，超出 ID 限制",
+            CrashKind::NightConfigBug => "NightConfig 的 Bug",
+            CrashKind::ShadersModConflict => "ShadersMod 与 OptiFine 同时安装",
+            CrashKind::IncompleteForge => "Forge 安装不完整",
+            CrashKind::NeedJava11 => "该 Mod 需要 Java 11",
+            CrashKind::MissingDependency => "缺少前置 Mod 或 MC 版本不对",
             CrashKind::Graphics => "显卡驱动或 OpenGL 问题",
-            CrashKind::Mixin => "Mixin 注入失败",
             CrashKind::ResourcePack => "资源包错误",
             CrashKind::CorruptedWorld => "存档损坏",
             CrashKind::Permission => "文件权限或占用",
@@ -48,16 +165,55 @@ impl CrashKind {
 
     pub fn advice(self) -> &'static str {
         match self {
-            CrashKind::JavaVersion => {
-                "换成游戏要求的 Java 版本（日志里会写需要哪个）；也可以在设置里让启动器自动选择。"
+            CrashKind::BadJvmArgs => "检查自定义 JVM 参数里是否有拼错或多余的选项。",
+            CrashKind::ExtractedMods => "把被解压开的 Mod 文件夹删掉，只保留 .jar 文件。",
+            CrashKind::MixinBootstrapMissing => {
+                "安装 MixinBootstrap 前置，或改用自带它的加载器版本。"
             }
             CrashKind::OutOfMemory => "调大内存分配，或减少同时加载的模组。",
+            CrashKind::UsingJdk => "换成 JRE 而不是 JDK；或更新加载器版本。",
+            CrashKind::NoOpenGl => "更新显卡驱动；确认不是远程桌面/虚拟机环境。",
+            CrashKind::OpenJ9 => "OpenJ9 不被 Minecraft 支持，请换 HotSpot 版 Java。",
+            CrashKind::JavaTooNew => "换用更低的 Java（日志里会写需要的版本）。",
+            CrashKind::JavaVersion => "换成游戏要求的 Java 版本。",
+            CrashKind::ModNameInvalid => "把 Mod 文件名里的空格/中文/特殊符号去掉再试。",
+            CrashKind::PixelFormat => "更新显卡驱动；或在远程桌面外运行。",
+            CrashKind::ShortOutput => "查看完整启动日志，通常是 Java 路径或参数有问题。",
+            CrashKind::IntelDriver => "更新 Intel 显卡驱动（这是已知的官方 Bug）。",
+            CrashKind::AmdDriver => "更新 AMD 显卡驱动（这是已知的官方 Bug）。",
+            CrashKind::NvidiaDriver => "更新 Nvidia 显卡驱动（这是已知的官方 Bug）。",
+            CrashKind::ManualDebugCrash => "这是手动触发的调试崩溃（F3+C），不是真的出错。",
+            CrashKind::OpenGl1282 => "移除可疑光影/资源包，或降低分辨率与画质。",
+            CrashKind::SignerMismatch => "删掉冲突的重复 jar，或重新下载该 Mod。",
+            CrashKind::CertainMod => "日志已点名该 Mod，先禁用它。",
+            CrashKind::SuspectMod => "逐个禁用日志里提到的 Mod 定位问题。",
+            CrashKind::ModConfig => "删除该 Mod 的配置文件让它重新生成。",
+            CrashKind::ModMixin => "更新该 Mod；仍失败就暂时移除。",
+            CrashKind::ModLoaderError => "更新加载器与所有前置，再试一次。",
+            CrashKind::ModInitFailed => "查看该 Mod 的依赖是否装全。",
+            CrashKind::OptiFineWorld => "移除 OptiFine 或换用其他版本。",
+            CrashKind::CertainBlock => "定位这个方块所属的 Mod 并禁用。",
+            CrashKind::CertainEntity => "定位这个实体所属的 Mod 并禁用。",
+            CrashKind::TextureTooLarge => "降低材质分辨率或分配更多显存。",
+            CrashKind::NoLog => "确认游戏目录下有 logs/ 与 crash-reports/。",
+            CrashKind::Java32Bit => "换成 64 位 Java，并把内存调到 4G 以上。",
+            CrashKind::DuplicateMods => "删掉重复的 Mod 文件（日志里列出了文件名）。",
+            CrashKind::IncompatibleMods => "按日志提示移除冲突的 Mod 之一。",
+            CrashKind::OptiFineForge => "OptiFine 与当前 Forge 版本不匹配，换对应版本。",
+            CrashKind::FabricError => "按日志提示更新 Fabric API 或相关 Mod。",
+            CrashKind::FabricSolution => "日志已经给出解决方案，照着做即可。",
+            CrashKind::ForgeError => "重装 Forge 或更新到匹配版本。",
+            CrashKind::ForgeJavaTooNew => "给这个 Forge 版本配更低版本的 Java。",
+            CrashKind::MultipleForge => "删除版本 JSON 里重复的 Forge 条目，或重装版本。",
+            CrashKind::TooManyMods => "减少 Mod 数量，或安装 JEID/类似修复 Mod。",
+            CrashKind::NightConfigBug => "更新该 Mod 的 NightConfig 依赖。",
+            CrashKind::ShadersModConflict => "OptiFine 自带光影，删掉 ShadersMod。",
+            CrashKind::IncompleteForge => "重装 Forge（libraries 目录不完整）。",
+            CrashKind::NeedJava11 => "换成 Java 11 或更高。",
             CrashKind::MissingDependency => "安装日志里提示缺失的前置模组。",
-            CrashKind::ModConflict => "逐个禁用可疑模组定位冲突项。",
             CrashKind::Graphics => {
                 "更新显卡驱动；必要时加 -Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true。"
             }
-            CrashKind::Mixin => "某个模组与当前加载器版本不兼容，检查其 Mixin 目标类是否存在。",
             CrashKind::ResourcePack => "移除最近添加的资源包或数据包。",
             CrashKind::CorruptedWorld => "备份后尝试修复存档，或新建世界。",
             CrashKind::Permission => "检查游戏目录读写权限，关闭占用文件的程序。",
@@ -236,94 +392,227 @@ struct Rule {
     patterns: &'static [&'static str],
 }
 
+/// 规则表：逐条对应 PCL `ModCrash.vb` 的 `AnalyzeCrit1/2/3`。
+///
+/// 顺序即优先级（PCL 也是「先命中先返回」的语义）。
 const RULES: &[Rule] = &[
-    Rule {
-        kind: CrashKind::OutOfMemory,
-        patterns: &[
-            "java.lang.OutOfMemoryError",
-            "GC overhead limit exceeded",
-            "There is insufficient memory for the Java Runtime",
-            "Could not reserve enough space for object heap",
-        ],
-    },
-    Rule {
-        kind: CrashKind::JavaVersion,
-        patterns: &[
-            "UnsupportedClassVersionError",
-            "has been compiled by a more recent version of the Java Runtime",
-            "java.lang.NoClassDefFoundError: java/lang/record",
-            "class file version",
-        ],
-    },
-    Rule {
-        kind: CrashKind::Mixin,
-        patterns: &[
-            "Mixin apply failed",
-            "org.spongepowered.asm.mixin.transformer.throwables",
-            "MixinTransformerError",
-            "InvalidMixinException",
-            "mixin injection",
-        ],
-    },
-    Rule {
-        kind: CrashKind::MissingDependency,
-        patterns: &[
-            "Missing or unsupported mandatory dependencies",
-            "requires any version of",
-            "Mod ID:",
-            "java.lang.NoClassDefFoundError",
-            "NoSuchMethodError",
-            "net.minecraftforge.fml.ModLoadingException",
-        ],
-    },
-    Rule {
-        kind: CrashKind::ModConflict,
-        patterns: &[
-            "Duplicate mod",
-            "Attempted to register a duplicate",
-            "already registered",
-            "Conflicting mods",
-            "net.minecraftforge.fml.common.DuplicateModsFoundException",
-        ],
-    },
-    Rule {
-        kind: CrashKind::Graphics,
-        patterns: &[
-            "org.lwjgl.LWJGLException",
-            "Failed to create display",
-            "GLFW error",
-            "Pixel format not accelerated",
-            "The driver does not appear to support OpenGL",
-            "OpenGL 3.2",
-        ],
-    },
-    Rule {
-        kind: CrashKind::ResourcePack,
-        patterns: &[
-            "Unable to load resource pack",
-            "Failed to load pack",
-            "Invalid pack format",
-        ],
-    },
-    Rule {
-        kind: CrashKind::CorruptedWorld,
-        patterns: &[
-            "Failed to load chunk",
-            "Region file",
-            "java.util.zip.ZipException",
-            "Chunk file at",
-        ],
-    },
-    Rule {
-        kind: CrashKind::Permission,
-        patterns: &[
-            "java.nio.file.AccessDeniedException",
-            "The process cannot access the file",
-            "Read-only file system",
-            "Permission denied",
-        ],
-    },
+    Rule { kind: CrashKind::BadJvmArgs, patterns: &["Unrecognized option:", "Error: Could not create the Java Virtual Machine", "Error occurred during initialization of VM"] },
+    Rule { kind: CrashKind::ExtractedMods, patterns: &[
+        "The directories below appear to be extracted jar files. Fix this before you continue.",
+        "Extracted mod jars found, loading will NOT continue",
+    ] },
+    Rule { kind: CrashKind::MixinBootstrapMissing, patterns: &["java.lang.ClassNotFoundException: org.spongepowered.asm.launch.MixinTweaker"] },
+    Rule { kind: CrashKind::ManualDebugCrash, patterns: &["Manually triggered debug crash"] },
+    Rule { kind: CrashKind::UsingJdk, patterns: &["java.lang.ClassCastException: java.base/jdk", "java.lang.ClassCastException: class jdk."] },
+    Rule { kind: CrashKind::OpenJ9, patterns: &["Open J9 is not supported", "OpenJ9 is incompatible", ".J9VMInternals."] },
+    Rule { kind: CrashKind::NoOpenGl, patterns: &["The driver does not appear to support OpenGL"] },
+    Rule { kind: CrashKind::PixelFormat, patterns: &["Couldn't set pixel format"] },
+    Rule { kind: CrashKind::OpenGl1282, patterns: &["1282: Invalid operation"] },
+    Rule { kind: CrashKind::TextureTooLarge, patterns: &["Maybe try a lower resolution resourcepack?"] },
+    Rule { kind: CrashKind::SignerMismatch, patterns: &["signer information does not match signer information of other classes in the same package"] },
+    Rule { kind: CrashKind::JavaTooNew, patterns: &[
+        "Unable to make protected final java.lang.Class java.lang.ClassLoader.defineClass",
+        "java.lang.NoSuchFieldException: ucp",
+        "because module java.base does not export",
+        "java.lang.ClassNotFoundException: jdk.nashorn.api.scripting.NashornScriptEngineFactory",
+        "java.lang.ClassNotFoundException: java.lang.invoke.LambdaMetafactory",
+    ] },
+    Rule { kind: CrashKind::Java32Bit, patterns: &["Invalid maximum heap size", "for 1048576KB object heap"] },
+    Rule { kind: CrashKind::OutOfMemory, patterns: &[
+        "java.lang.OutOfMemoryError",
+        "GC overhead limit exceeded",
+        "an out of memory error",
+        "There is insufficient memory for the Java Runtime",
+        "Could not reserve enough space for object heap",
+        "The system is out of physical RAM or swap space",
+        "Out of Memory Error",
+    ] },
+    Rule { kind: CrashKind::OptiFineForge, patterns: &[
+        "java.lang.NoSuchMethodError: 'void net.minecraft.client.renderer.texture.SpriteContents.<init>",
+        "java.lang.NoSuchMethodError: 'java.lang.String com.mojang.blaze3d.systems.RenderSystem.getBackendDescription",
+        "java.lang.NoSuchMethodError: 'void net.minecraft.client.renderer.block.model.BakedQuad.<init>",
+        "java.lang.NoSuchMethodError: 'void net.minecraftforge.client.gui.overlay.ForgeGui.renderSelectedItemName",
+        "java.lang.NoSuchMethodError: 'void net.minecraft.server.level.DistanceManager",
+        "java.lang.NoSuchMethodError: 'net.minecraft.network.chat.FormattedText net.minecraft.client.gui.Font.ellipsize",
+    ] },
+    Rule { kind: CrashKind::ShadersModConflict, patterns: &["java.lang.RuntimeException: Shaders Mod detected. Please remove it, OptiFine has built-in support for shaders."] },
+    Rule { kind: CrashKind::ForgeJavaTooNew, patterns: &[
+        "java.lang.NoSuchMethodError: sun.security.util.ManifestEntryVerifier",
+        "java.lang.NoSuchMethodError: 'void sun.security.util.ManifestEntryVerifier",
+    ] },
+    Rule { kind: CrashKind::MultipleForge, patterns: &["Found multiple arguments for option fml.forgeVersion, but you asked for only one"] },
+    Rule { kind: CrashKind::IncompleteForge, patterns: &[
+        "Cannot find launch target fmlclient, unable to launch",
+        "Invalid paths argument, contained no existing paths",
+    ] },
+    Rule { kind: CrashKind::ModNameInvalid, patterns: &["Invalid module name: '' is not a Java identifier"] },
+    Rule { kind: CrashKind::NeedJava11, patterns: &[
+        "has been compiled by a more recent version of the Java Runtime (class file version 55.0)",
+        "java.lang.NoSuchMethodException: no such method: sun.misc.Unsafe.defineAnonymousClass",
+        "The requested compatibility level JAVA_11 could not be set",
+    ] },
+    Rule { kind: CrashKind::NightConfigBug, patterns: &["com.electronwill.nightconfig.core.io.ParsingException: Not enough data available"] },
+    Rule { kind: CrashKind::OptiFineWorld, patterns: &["java.lang.NoSuchMethodError: net.minecraft.world.server.ChunkManager$ProxyTicketManager.shouldForceTicks"] },
+    Rule { kind: CrashKind::TooManyMods, patterns: &["maximum id range exceeded", "Index out of bounds for registry"] },
+    Rule { kind: CrashKind::DuplicateMods, patterns: &[
+        "DuplicateModsFoundException",
+        "Found a duplicate mod",
+        "Found duplicate mods",
+        "ModResolutionException: Duplicate",
+    ] },
+    Rule { kind: CrashKind::IncompatibleMods, patterns: &["Incompatible mods found!"] },
+    Rule { kind: CrashKind::MissingDependency, patterns: &[
+        "Missing or unsupported mandatory dependencies:",
+        "has mods that were not found",
+        "requires any version of",
+    ] },
+    Rule { kind: CrashKind::ModConfig, patterns: &["Failed loading config file "] },
+    Rule { kind: CrashKind::CertainMod, patterns: &["Caught exception from ", "LoaderExceptionModCrash: Caught exception from "] },
+    Rule { kind: CrashKind::ModMixin, patterns: &[
+        "Mixin prepare failed ",
+        "Mixin apply failed ",
+        "MixinApplyError",
+        "MixinTransformerError",
+        "mixin.injection.throwables.",
+        "InvalidMixinException",
+    ] },
+    Rule { kind: CrashKind::ModInitFailed, patterns: &["Failed to create mod instance."] },
+    Rule { kind: CrashKind::ModLoaderError, patterns: &["Mod resolution failed"] },
+    Rule { kind: CrashKind::FabricSolution, patterns: &[
+        "A potential solution has been determined:",
+        "A potential solution has been determined, this may resolve your problem:",
+        "确定了一种可能的解决方法，这样做可能会解决你的问题：",
+    ] },
+    Rule { kind: CrashKind::FabricError, patterns: &["An exception was thrown, the game will display an error screen and halt."] },
+    Rule { kind: CrashKind::ForgeError, patterns: &["Multiple entries with same key: "] },
+    Rule { kind: CrashKind::SuspectMod, patterns: &["Suspected Mod", "-- MOD "] },
+    Rule { kind: CrashKind::CertainBlock, patterns: &["Exception ticking block", "Ticking block entity"] },
+    Rule { kind: CrashKind::CertainEntity, patterns: &["Exception ticking entity", "Ticking entity"] },
+    Rule { kind: CrashKind::JavaVersion, patterns: &[
+        "UnsupportedClassVersionError",
+        "has been compiled by a more recent version of the Java Runtime",
+        "Unsupported class file major version",
+        "Unsupported major.minor version",
+        "Level is not supported by the active JRE or ASM version",
+        "java.lang.NoClassDefFoundError: java/lang/record",
+        "class file version",
+    ] },
+    Rule { kind: CrashKind::Graphics, patterns: &[
+        "org.lwjgl.LWJGLException",
+        "Failed to create display",
+        "GLFW error",
+        "Pixel format not accelerated",
+        "OpenGL 3.2",
+    ] },
+    Rule { kind: CrashKind::ResourcePack, patterns: &[
+        "Unable to load resource pack",
+        "Failed to load pack",
+        "Invalid pack format",
+    ] },
+    Rule { kind: CrashKind::CorruptedWorld, patterns: &[
+        "Failed to load chunk",
+        "Region file",
+        "java.util.zip.ZipException",
+        "Chunk file at",
+    ] },
+    Rule { kind: CrashKind::Permission, patterns: &[
+        "java.nio.file.AccessDeniedException",
+        "The process cannot access the file",
+        "Read-only file system",
+        "Permission denied",
+    ] },
 ];
+
+/// 驱动崩溃细分：`hs_err` 里 `EXCEPTION_ACCESS_VIOLATION` 后跟着哪个 dll。
+const DRIVER_RULES: &[(&str, CrashKind)] = &[
+    ("# C  [ig", CrashKind::IntelDriver),
+    ("# C  [atio", CrashKind::AmdDriver),
+    ("# C  [nvoglv", CrashKind::NvidiaDriver),
+];
+
+/// 从日志里抽「确定导致崩溃」的 Mod 名（PCL `TryAnalyzeModName`）。
+pub fn extract_culprit_mods(text: &str) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(idx) = t.find("Caught exception from ") {
+            let name = t[idx + "Caught exception from ".len()..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !name.is_empty() && name.len() < 80 {
+                out.insert(name.to_string());
+            }
+        }
+        // `Failed loading config file xxx.toml for modid xyz`
+        if let Some(idx) = t.find("Failed loading config file ") {
+            let rest = &t[idx + "Failed loading config file ".len()..];
+            if let Some(m) = rest.find("for modid ") {
+                let name = rest[m + "for modid ".len()..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("");
+                if !name.is_empty() {
+                    out.insert(name.to_string());
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// 从日志里抽重复 Mod 的文件名 / modid（PCL 的 `DuplicateModsFoundException` 分支）。
+pub fn extract_duplicate_mods(text: &str) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(idx) = t.find("Mod ID: '") {
+            let rest = &t[idx + "Mod ID: '".len()..];
+            if let Some(end) = rest.find('\'') {
+                let id = &rest[..end];
+                if !id.is_empty() && id.len() < 60 {
+                    out.insert(id.to_string());
+                }
+            }
+        }
+        if t.contains("Found a duplicate mod") {
+            if let Some(start) = t.find("mod ") {
+                let name = t[start + 4..].trim();
+                if name.ends_with(".jar") {
+                    out.insert(name.to_string());
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// 抽 `Missing or unsupported mandatory dependencies:` 后面缩进的若干行。
+pub fn extract_missing_dependencies(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_block = false;
+    for line in text.lines() {
+        if line.contains("Missing or unsupported mandatory dependencies:") {
+            in_block = true;
+            continue;
+        }
+        if in_block {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            // 块内每行以 Tab 缩进；遇到非缩进行结束
+            if !line.starts_with('\t') && !line.starts_with("    ") {
+                break;
+            }
+            if out.len() < 20 && !out.iter().any(|e| e == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out
+}
 
 /// 从 `class file version 69.0` 这类文本推出需要哪个 Java 主版本。
 ///
@@ -419,19 +708,61 @@ pub fn analyze(text: &str) -> CrashReport {
         }
     }
 
-    // 排序：先具体、后笼统
-    report.findings.sort_by_key(|f| match f.kind {
-        CrashKind::OutOfMemory => 0,
-        CrashKind::JavaVersion => 1,
-        CrashKind::MissingDependency => 2,
-        CrashKind::ModConflict => 3,
-        CrashKind::Mixin => 4,
-        CrashKind::Graphics => 5,
-        CrashKind::Permission => 6,
-        CrashKind::ResourcePack => 7,
-        CrashKind::CorruptedWorld => 8,
-        CrashKind::Unknown => 9,
-    });
+    // 驱动细分：hs_err 里 EXCEPTION_ACCESS_VIOLATION + 特定 dll
+    if text.contains("EXCEPTION_ACCESS_VIOLATION") {
+        for (needle, kind) in DRIVER_RULES {
+            if text.contains(needle) {
+                let evidence = text
+                    .lines()
+                    .filter(|l| l.contains(needle))
+                    .take(3)
+                    .map(|l| l.trim().to_string())
+                    .collect();
+                report.findings.push(Finding {
+                    kind: *kind,
+                    evidence,
+                    mods: Vec::new(),
+                });
+                break;
+            }
+        }
+    }
+
+    // 点名 Mod / 重复 Mod / 缺失前置：把提取到的名字塞进对应结论
+    let culprits = extract_culprit_mods(text);
+    let dups = extract_duplicate_mods(text);
+    let missing = extract_missing_dependencies(text);
+    for f in &mut report.findings {
+        match f.kind {
+            CrashKind::CertainMod | CrashKind::ModConfig if !culprits.is_empty() => {
+                for c in &culprits {
+                    if !f.evidence.iter().any(|e| e.contains(c)) {
+                        f.evidence.push(format!("涉及 Mod：{c}"));
+                    }
+                }
+            }
+            CrashKind::DuplicateMods if !dups.is_empty() => {
+                for d in dups.iter().take(10) {
+                    if !f.evidence.iter().any(|e| e.contains(d)) {
+                        f.evidence.push(format!("重复项：{d}"));
+                    }
+                }
+            }
+            CrashKind::MissingDependency if !missing.is_empty() => {
+                for m in missing.iter().take(10) {
+                    if !f.evidence.iter().any(|e| e.contains(m)) {
+                        f.evidence.push(format!("缺少：{m}"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 排序：先具体、后笼统（规则表顺序本身已是优先级，这里只把 Unknown 压到最后）
+    report
+        .findings
+        .sort_by_key(|f| usize::from(f.kind == CrashKind::Unknown));
 
     if report.findings.is_empty() {
         report.findings.push(Finding {
@@ -625,5 +956,117 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
         let text = analyze(log).to_text();
         assert!(text.contains("内存不足"));
         assert!(text.contains("建议"));
+    }
+    /// 表驱动：PCL `ModCrash.vb` 里每一类代表模式都应被识别成对应结论。
+    #[test]
+    fn detects_pcl_categories() {
+        let cases: &[(&str, CrashKind)] = &[
+            ("Unrecognized option: --foo", CrashKind::BadJvmArgs),
+            (
+                "The directories below appear to be extracted jar files. Fix this before you continue.",
+                CrashKind::ExtractedMods,
+            ),
+            (
+                "java.lang.ClassNotFoundException: org.spongepowered.asm.launch.MixinTweaker",
+                CrashKind::MixinBootstrapMissing,
+            ),
+            ("Manually triggered debug crash", CrashKind::ManualDebugCrash),
+            ("java.lang.ClassCastException: class jdk.internal.loader.ClassLoaders$AppClassLoader", CrashKind::UsingJdk),
+            ("OpenJ9 is incompatible with this version", CrashKind::OpenJ9),
+            ("The driver does not appear to support OpenGL", CrashKind::NoOpenGl),
+            ("Couldn't set pixel format", CrashKind::PixelFormat),
+            ("1282: Invalid operation", CrashKind::OpenGl1282),
+            ("Maybe try a lower resolution resourcepack?", CrashKind::TextureTooLarge),
+            (
+                "signer information does not match signer information of other classes in the same package",
+                CrashKind::SignerMismatch,
+            ),
+            ("java.lang.NoSuchFieldException: ucp", CrashKind::JavaTooNew),
+            ("Invalid maximum heap size: -Xmx2G", CrashKind::Java32Bit),
+            (
+                "java.lang.NoSuchMethodError: 'void net.minecraft.client.renderer.texture.SpriteContents.<init>",
+                CrashKind::OptiFineForge,
+            ),
+            (
+                "java.lang.RuntimeException: Shaders Mod detected. Please remove it, OptiFine has built-in support for shaders.",
+                CrashKind::ShadersModConflict,
+            ),
+            (
+                "java.lang.NoSuchMethodError: sun.security.util.ManifestEntryVerifier",
+                CrashKind::ForgeJavaTooNew,
+            ),
+            (
+                "Found multiple arguments for option fml.forgeVersion, but you asked for only one",
+                CrashKind::MultipleForge,
+            ),
+            ("Cannot find launch target fmlclient, unable to launch", CrashKind::IncompleteForge),
+            ("Invalid module name: '' is not a Java identifier", CrashKind::ModNameInvalid),
+            (
+                "has been compiled by a more recent version of the Java Runtime (class file version 55.0)",
+                CrashKind::NeedJava11,
+            ),
+            (
+                "com.electronwill.nightconfig.core.io.ParsingException: Not enough data available",
+                CrashKind::NightConfigBug,
+            ),
+            ("maximum id range exceeded", CrashKind::TooManyMods),
+            ("net.minecraftforge.fml.common.DuplicateModsFoundException", CrashKind::DuplicateMods),
+            ("Incompatible mods found!", CrashKind::IncompatibleMods),
+            ("Missing or unsupported mandatory dependencies:", CrashKind::MissingDependency),
+            ("Failed loading config file foo.toml for modid bar", CrashKind::ModConfig),
+            ("Caught exception from sodium", CrashKind::CertainMod),
+            ("Mixin apply failed ", CrashKind::ModMixin),
+            ("Failed to create mod instance.", CrashKind::ModInitFailed),
+            ("Mod resolution failed", CrashKind::ModLoaderError),
+            (
+                "A potential solution has been determined, this may resolve your problem:",
+                CrashKind::FabricSolution,
+            ),
+            (
+                "An exception was thrown, the game will display an error screen and halt.",
+                CrashKind::FabricError,
+            ),
+            ("Multiple entries with same key: ", CrashKind::ForgeError),
+            ("Suspected Mod", CrashKind::SuspectMod),
+            ("Exception ticking entity", CrashKind::CertainEntity),
+        ];
+        for (text, want) in cases {
+            let body = format!("---- Minecraft Crash Report ----\n{text}\n");
+            let report = analyze(&body);
+            assert!(
+                report.findings.iter().any(|f| f.kind == *want),
+                "「{text}」应识别为 {:?}，实际 {:?}",
+                want,
+                report.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn extracts_culprit_and_duplicate_mods() {
+        let text =
+            "Caught exception from sodium\nFailed loading config file a.toml for modid lithium";
+        let c = extract_culprit_mods(text);
+        assert!(c.contains(&"sodium".to_string()));
+        assert!(c.contains(&"lithium".to_string()));
+
+        let dup = "Mod ID: 'jei' from mod files: 1.jar\nMod ID: 'jei' from mod files: 2.jar";
+        let d = extract_duplicate_mods(dup);
+        assert_eq!(d, vec!["jei".to_string()]);
+    }
+
+    #[test]
+    fn extracts_missing_dependency_block() {
+        let text = "Some line\nMissing or unsupported mandatory dependencies:\n\tMod ID: 'fabric-api', Requested by: 'sodium'\n\tMod ID: 'cloth-config'\nNot indented stop\n";
+        let m = extract_missing_dependencies(text);
+        assert_eq!(m.len(), 2);
+        assert!(m[0].contains("fabric-api"));
+    }
+
+    #[test]
+    fn driver_crash_is_classified_by_dll() {
+        let text = "---- Minecraft Crash Report ----\nEXCEPTION_ACCESS_VIOLATION\n# C  [nvoglv64.dll+0x1234]\n";
+        let r = analyze(text);
+        assert!(r.findings.iter().any(|f| f.kind == CrashKind::NvidiaDriver));
     }
 }
