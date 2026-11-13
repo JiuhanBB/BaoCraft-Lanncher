@@ -383,6 +383,15 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 五类资源安装 | 只有 `Mod + Modrinth` 有安装按钮，`download_resource` 零调用 | `resources::install` 统一入口，资源包/光影/数据包真实落盘（真机验证 `SodiumTranslations.zip`、`ReShaded …zip`） |
 | CurseForge 安装 | 只能搜、永远装不了 | `/v1/mods/{id}/files` + CDN 兜底，无 key 明确报错 |
 
+### Round 3 已修（N3/N4/N6/N7/N8）
+
+死键从 33 个降到 25 个，剩下的按「UI 不必对齐 / PCL 空桩 / 下轮」分类：
+
+- **UI 类（不再要求）**：`UiThemeColor` `UiLauncherLogo` `UiAnimation` `UiBlur` `UiFontSize` `UiLanguage` `UiBackgroundSuit` `UiLastPage` `SystemCloseToTray`
+- **PCL 空桩**：`LaunchRamOptimize` `SystemDebugDelay` `SystemTelemetry` `SystemUpdateCheck`
+- **重复键待清理**：`LaunchArgumentAdvanced` `LaunchAdvanceJvm` `LaunchAdvanceGame`
+- **下轮**：`LoginMsJson`（多微软账号）、`VersionDescription`、`VersionSort/Filter`、`LaunchFolderSelect`、`LoginNide*`/`LoginAuthServer`（旧版键迁移）
+
 ### Round 2 已修
 
 | 项 | 说明 |
@@ -395,12 +404,12 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 |---|---|---|---|
 | N1 | **资源译名** | ✅ 已修：`translate.rs` 离线词表(60+) + 用户 `translate.json` + 可选远程；安装路径真实生效 | — |
 | N2 | **EasyTier 组网** | 只有邀请码校验，无任何网络能力 | 下载 EasyTier 二进制 + 进程管理 + 创建/加入房间（PCL 同款） |
-| N3 | **系统计数 / 上次版本** | `SystemCount`、`SystemLastVersion` 死键 | 启动计数、记录上次运行版本 |
-| N4 | **Java 列表持久化** | `SystemJavaList/Removed/AutoSearch` 死键，每次冷启动重扫 | 落盘 + 尊重「自动搜索」开关 + 记住手动移除 |
-| N5 | **多微软账号** | `LoginMsJson` 死键，只能存一个账号 | 多账号映射与切换 |
-| N6 | **正版名离线皮肤** | `LaunchSkinName` 死键（PCL 有"用正版用户名当皮肤"模式） | 用正版 UUID 生成离线身份 |
-| N7 | **启动后自动关闭** | `LaunchAutoClose` 死键（`LaunchArgumentVisible` 已覆盖大部分场景） | 映射到可见性设置或单独生效 |
-| N8 | **版本排序 / 筛选持久化** | `VersionSort/Filter/Select` 死键，重启丢状态 | 落盘并恢复 |
+| N3 | **系统计数 / 上次版本** | ✅ 已修：启动成功时 `SystemCount++`、写 `SystemLastVersion` 与 `VersionSelect` | — |
+| N4 | **Java 列表持久化** | ✅ 已修：`SystemJavaList` 落盘；关闭 `SystemJavaAutoSearch` 时只探测持久化列表（`java::probe_paths`），并过滤 `SystemJavaRemoved` | — |
+| N5 | **多微软账号** | `LoginMsJson` 仍是死键，只能存一个账号 | 多账号映射与切换（下一轮） |
+| N6 | **正版名离线皮肤** | ✅ 已修：`OfflineSkin::Premium` + `auth::mojang_uuid` + `apply_skin_identity()`，查不到自动回退并提示 | — |
+| N7 | **启动后自动关闭** | ✅ 已修：`LaunchAutoClose` 在游戏退出后关闭启动器 | — |
+| N8 | **版本选中持久化** | ✅ 已修：`VersionSelect` 启动恢复、退出保存；`VersionSort/Filter` 仍待接 | — |
 | N9 | **重复键** | `LaunchAdvanceJvm/Game` 与 `LaunchArgumentJvm/Game` 语义重复 | 合并或删除 |
 | N10 | **增量更新** | 未做（PCL 用 MSDelta） | bsdiff/zstd 字典，ROADMAP 既有计划 |
 

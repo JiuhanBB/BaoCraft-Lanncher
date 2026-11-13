@@ -199,6 +199,8 @@ pub enum Msg {
     Skin(Vec<u8>),
     /// 皮肤原图 PNG（E7）
     SkinBody(Vec<u8>),
+    /// N6：正版皮肤 UUID 查询完成
+    PremiumIdentity(Box<AuthInfo>),
     /// Mod 更新检查结果
     ModUpdates(Vec<modrinth::ModUpdate>),
     /// 一台服务器的状态
@@ -368,6 +370,8 @@ pub struct App {
     pub java_needed: Option<i32>,
     /// Java 重新扫描完成后自动重试启动（刚自动下载完 Java 的用户无需再点一次）
     pending_relaunch_after_java: bool,
+    /// N8：待恢复的上次选中版本 id
+    pending_version_select: String,
     /// BCL_AUTOLAUNCH：等实例和 Java 都就绪后再自动启动（截图 / 自动化用）
     pending_autolaunch: bool,
 
@@ -556,6 +560,7 @@ impl App {
             launch_error: None,
             java_needed: None,
             pending_relaunch_after_java: false,
+            pending_version_select: String::new(),
             pending_autolaunch: std::env::var("BCL_AUTOLAUNCH").is_ok(),
             download_tab: DownloadTab::Game,
             manifest: None,
@@ -748,6 +753,12 @@ impl App {
             }
         }
 
+        // N8：恢复上次选中的版本（PCL VersionSelect）
+        app.pending_version_select = app.settings.get_string("VersionSelect");
+
+        // N6：启动时按皮肤设置重建离线身份（正版皮肤模式会异步查 UUID）
+        app.apply_skin_identity();
+
         // 初始扫描
         app.refresh_instances();
         app.refresh_java();
@@ -860,7 +871,7 @@ impl App {
         }
         self.java_scanning = true;
         let tx = self.sender();
-        let configured = {
+        let mut configured = {
             let mut v = Vec::new();
             let global = self.settings.get_string("LaunchArgumentJava");
             if !global.is_empty() {
@@ -868,10 +879,50 @@ impl App {
             }
             v
         };
+        // N4：关闭「自动搜索」时只探测已持久化的列表，不扫盘
+        let auto = self.settings.get_bool("SystemJavaAutoSearch");
+        if !auto {
+            if let Some(arr) = self.settings.get("SystemJavaList").as_array() {
+                for v in arr.iter().filter_map(|v| v.as_str()) {
+                    configured.push(std::path::PathBuf::from(v));
+                }
+            }
+            let removed: Vec<String> = self
+                .settings
+                .get("SystemJavaRemoved")
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.rt.spawn(async move {
+                let list = bcl_core::java::probe_paths(configured).await;
+                let list: Vec<_> = list
+                    .into_iter()
+                    .filter(|j| !removed.iter().any(|r| j.path.to_string_lossy() == *r))
+                    .collect();
+                let _ = tx.send(Msg::Java(list));
+            });
+            return;
+        }
         self.rt.spawn(async move {
             let list = bcl_core::java::detect(configured).await;
             let _ = tx.send(Msg::Java(list));
         });
+    }
+
+    /// N4：把当前 Java 列表与「手动移除」记录落盘（PCL `SystemJavaList/Removed`）。
+    fn persist_java_list(&mut self) {
+        let paths: Vec<String> = self
+            .java_list
+            .iter()
+            .map(|j| j.path.to_string_lossy().to_string())
+            .collect();
+        self.settings
+            .set("SystemJavaList", serde_json::json!(paths));
+        let _ = self.settings.save();
     }
 
     pub fn load_manifest(&mut self) {
@@ -1498,10 +1549,7 @@ impl App {
             return;
         }
         self.login_name = name.clone();
-        self.auth = auth::offline_with_skin(
-            &name,
-            auth::OfflineSkin::from_i64(self.settings.get_i64("LaunchSkinType")),
-        );
+        self.apply_skin_identity();
         self.settings.set("LoginLegacyName", name.clone());
 
         // 维护历史列表（去重、最多 8 个）
@@ -1514,6 +1562,44 @@ impl App {
 
         self.refresh_skin();
         self.hint_success(format!("已切换到离线账号 {name}"));
+    }
+
+    /// N6：按 `LaunchSkinType` 应用离线皮肤身份。
+    ///
+    /// 模式 3（正版皮肤）需要先查正版 UUID，走异步；其它模式同步即可。
+    pub fn apply_skin_identity(&mut self) {
+        let kind = bcl_core::auth::OfflineSkin::from_i64(self.settings.get_i64("LaunchSkinType"));
+        if self.auth.user_type != "legacy" {
+            return; // 正版登录时皮肤由账号自带，不改
+        }
+        let name = self.login_name.clone();
+        if kind != bcl_core::auth::OfflineSkin::Premium {
+            self.auth = bcl_core::auth::offline_with_skin(&name, kind);
+            self.refresh_skin();
+            return;
+        }
+        let premium = self.settings.get_string("LaunchSkinName");
+        if premium.trim().is_empty() {
+            self.hint_error("「正版皮肤」模式需要先在设置里填写正版玩家名");
+            self.auth =
+                bcl_core::auth::offline_with_skin(&name, bcl_core::auth::OfflineSkin::Random);
+            return;
+        }
+        let Ok(client) = self.http() else {
+            return;
+        };
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let cancel = bcl_core::loader::CancelToken::new();
+            let uuid = bcl_core::auth::mojang_uuid(&client, &premium, &cancel).await;
+            if uuid.is_none() {
+                let _ = tx.send(Msg::Hint(format!(
+                    "查不到正版玩家「{premium}」的皮肤，已退回普通离线皮肤"
+                )));
+            }
+            let info = bcl_core::auth::offline_with_premium_skin(&name, &premium, uuid);
+            let _ = tx.send(Msg::PremiumIdentity(Box::new(info)));
+        });
     }
 
     /// 拉取当前账号的头像（UUID 变化时才真的请求）。
@@ -2698,6 +2784,13 @@ impl App {
                 self.game = Some(process);
                 self.running_instance = Some(inst.id.clone());
                 self.music.on_game_start();
+                // N3：累计启动次数 + 记录上次运行的版本（PCL SystemCount / SystemLastVersion）
+                let count = self.settings.get_i64("SystemCount").saturating_add(1);
+                self.settings.set("SystemCount", count);
+                self.settings.set("SystemLastVersion", inst.id.clone());
+                self.settings.set("VersionSelect", inst.id.clone());
+                let _ = self.settings.save();
+                self.log(format!("累计启动 {count} 次"));
                 // PCL LaunchArgumentVisible：0 立即关闭 / 2 隐藏退出后关闭 /
                 // 3 隐藏退出后重开 / 4 最小化 / 5 保持不变
                 let visible = self.settings.get_i64("LaunchArgumentVisible").clamp(0, 5);
@@ -2740,6 +2833,18 @@ impl App {
                     }
                 }
                 // 截图 / 自动化时指定初始实例
+                // N8：优先恢复上次选中的版本（BCL_INSTANCE 调试钩子仍可覆盖）
+                if !self.pending_version_select.is_empty() {
+                    if let Some(idx) = self
+                        .instances
+                        .iter()
+                        .position(|i| i.id == self.pending_version_select)
+                    {
+                        self.selected = idx;
+                        self.refresh_mods();
+                    }
+                    self.pending_version_select.clear();
+                }
                 if let Ok(wanted) = std::env::var("BCL_INSTANCE") {
                     if let Some(idx) = self.instances.iter().position(|i| i.id == wanted) {
                         self.selected = idx;
@@ -2783,6 +2888,7 @@ impl App {
                 } else {
                     self.hint_success(format!("已找到 {n} 个 Java"));
                 }
+                self.persist_java_list();
                 // 「无法启动」弹窗里点过「重新扫描 Java」：扫描完成后自动关掉弹窗，
                 // 用户不用手动关，再点一次「启动游戏」即可
                 if self.pending_relaunch_after_java {
@@ -2901,6 +3007,12 @@ impl App {
             }
             Msg::SkinBody(bytes) => {
                 self.skin_body_pending = Some(bytes);
+            }
+            Msg::PremiumIdentity(info) => {
+                self.auth = *info;
+                self.skin_uuid.clear();
+                self.refresh_skin();
+                self.log("已应用正版皮肤身份");
             }
             Msg::MsFailed(e) => {
                 self.ms_device = None;
@@ -3059,6 +3171,10 @@ impl App {
                     0 | 2 => self.pending_close = true,
                     3 => self.pending_restore = true,
                     _ => {}
+                }
+                // N7：旧的「启动后关闭启动器」开关（LaunchAutoClose）仍然生效
+                if self.settings.get_bool("LaunchAutoClose") {
+                    self.pending_close = true;
                 }
                 self.launcher_visible_mode = 5;
                 self.running_instance = None;

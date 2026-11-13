@@ -330,6 +330,29 @@ pub async fn detect(configured: Vec<PathBuf>) -> Vec<JavaInstall> {
     installs
 }
 
+/// 只探测指定路径（用于加载"已持久化的 Java 列表"，不扫盘）。
+///
+/// 对应 PCL 的 `SystemJavaList`：记住上次探测结果，冷启动时不必全盘扫描。
+pub async fn probe_paths(paths: Vec<PathBuf>) -> Vec<JavaInstall> {
+    let mut set = tokio::task::JoinSet::new();
+    for p in paths {
+        if !p.is_file() {
+            continue;
+        }
+        set.spawn(async move { probe(&p).await.ok() });
+    }
+    let mut installs: Vec<JavaInstall> = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        if let Ok(Some(java)) = joined {
+            if !installs.iter().any(|j| j.home == java.home) {
+                installs.push(java);
+            }
+        }
+    }
+    installs.sort_by_key(|j| std::cmp::Reverse(j.major));
+    installs
+}
+
 /// 根据 Minecraft 版本需要的 Java 主版本，挑一个最合适的。
 pub fn select_best(installs: &[JavaInstall], required_major: i32) -> Option<&JavaInstall> {
     // 优先选"刚好够用"的最低版本，避免用 Java 21 跑 1.16。

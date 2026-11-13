@@ -138,6 +138,15 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             });
         app.settings.set("LaunchArgumentJava", selected_java);
 
+        // N4：自动搜索开关（关闭后只用已持久化的列表，冷启动更快）
+        let mut auto = app.settings.get_bool("SystemJavaAutoSearch");
+        if widgets::toggle(ui, p, &mut auto, "启动时自动搜索 Java").changed() {
+            app.settings.set("SystemJavaAutoSearch", auto);
+            if !auto {
+                app.hint("已关闭自动搜索：下次启动只检测当前列表里的 Java");
+            }
+        }
+
         if app.java_list.is_empty() {
             ui.add_space(6.0);
             ui.label(
@@ -202,23 +211,25 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         }
         ui.add_space(8.0);
         ui.add_space(10.0);
+        let mut skin_name = app.settings.get_string("LaunchSkinName");
+        ui.label(
+            RichText::new("正版皮肤玩家名（皮肤模型选「正版皮肤」时使用）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        if widgets::text_input(ui, p, &mut skin_name, "例如 Notch", 220.0).changed() {
+            app.settings.set("LaunchSkinName", skin_name);
+        }
         ui.label(RichText::new("离线皮肤模型").size(12.5).color(p.text_dim));
         let mut skin_type = app.settings.get_i64("LaunchSkinType").clamp(0, 2);
         ui.horizontal(|ui| {
-            for (v, label) in [(0i64, "默认"), (1, "Steve"), (2, "Alex")] {
+            for (v, label) in [(0i64, "默认"), (1, "Steve"), (2, "Alex"), (3, "正版皮肤")] {
                 if ui
                     .radio_value(&mut skin_type, v, RichText::new(label).size(12.0))
                     .changed()
                 {
                     app.settings.set("LaunchSkinType", skin_type);
-                    // 立即用当前离线账号重新计算 UUID
-                    if app.auth.user_type == "legacy" {
-                        app.auth = bcl_core::auth::offline_with_skin(
-                            &app.login_name,
-                            bcl_core::auth::OfflineSkin::from_i64(skin_type),
-                        );
-                        app.refresh_skin();
-                    }
+                    app.apply_skin_identity();
                 }
             }
         });

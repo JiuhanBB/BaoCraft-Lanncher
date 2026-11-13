@@ -90,6 +90,8 @@ pub enum OfflineSkin {
     Steve,
     /// 强制 Alex（细手臂）
     Alex,
+    /// 用某个正版玩家名的皮肤（PCL `LaunchSkinType=3`）
+    Premium,
 }
 
 impl OfflineSkin {
@@ -97,6 +99,7 @@ impl OfflineSkin {
         match v {
             1 => OfflineSkin::Steve,
             2 => OfflineSkin::Alex,
+            3 => OfflineSkin::Premium,
             _ => OfflineSkin::Random,
         }
     }
@@ -106,6 +109,7 @@ impl OfflineSkin {
             OfflineSkin::Random => "默认",
             OfflineSkin::Steve => "Steve",
             OfflineSkin::Alex => "Alex",
+            OfflineSkin::Premium => "正版皮肤",
         }
     }
 }
@@ -147,7 +151,8 @@ pub fn skin_model(uuid: &str) -> &'static str {
 pub fn skin_adjusted_uuid(name: &str, skin: OfflineSkin) -> String {
     let mut uuid = offline_uuid(name);
     let want = match skin {
-        OfflineSkin::Random => return uuid,
+        // Premium 由调用方先查正版 UUID，这里退回默认
+        OfflineSkin::Random | OfflineSkin::Premium => return uuid,
         OfflineSkin::Steve => "Steve",
         OfflineSkin::Alex => "Alex",
     };
@@ -173,6 +178,37 @@ pub fn offline_with_skin(name: &str, skin: OfflineSkin) -> AuthInfo {
         name: name.to_string(),
         uuid: skin_adjusted_uuid(name, skin),
         // 离线模式用全 0 令牌，和 PCL 一致
+        access_token: "00000000000000000000000000000000".to_string(),
+        user_type: "legacy".to_string(),
+        skin_url: None,
+    }
+}
+
+/// 查正版玩家名的 UUID（无横线小写）。用于「用正版皮肤」模式。
+///
+/// 走 Mojang 公开接口；查不到返回 `None`（例如该名字未注册）。
+pub async fn mojang_uuid(client: &HttpClient, name: &str, cancel: &CancelToken) -> Option<String> {
+    let url = format!(
+        "https://api.mojang.com/users/profiles/minecraft/{}",
+        name.trim()
+    );
+    let text = client.get_text(&[url], cancel).await.ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let id = v["id"].as_str()?.to_string();
+    (id.len() == 32).then_some(id)
+}
+
+/// 用正版玩家名的皮肤构造离线身份（PCL `LaunchSkinType=3`）。
+///
+/// 拿不到正版 UUID 时退回普通离线身份，并记录一条 warning。
+pub fn offline_with_premium_skin(name: &str, premium: &str, uuid: Option<String>) -> AuthInfo {
+    let uuid = uuid.unwrap_or_else(|| {
+        log::warn!("查不到正版玩家 {premium} 的 UUID，退回普通离线皮肤");
+        offline_uuid(name)
+    });
+    AuthInfo {
+        name: name.to_string(),
+        uuid,
         access_token: "00000000000000000000000000000000".to_string(),
         user_type: "legacy".to_string(),
         skin_url: None,
@@ -484,6 +520,22 @@ impl MsLogin {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn premium_skin_uses_given_uuid_and_falls_back() {
+        let a = offline_with_premium_skin(
+            "Steve",
+            "Notch",
+            Some("069a79f444e94726a5befca90e38aaf5".into()),
+        );
+        assert_eq!(a.name, "Steve");
+        assert_eq!(a.uuid, "069a79f444e94726a5befca90e38aaf5");
+        assert_eq!(a.user_type, "legacy");
+        // 查不到正版 UUID 时退回自身离线 UUID
+        let b = offline_with_premium_skin("Alex", "no-such-player", None);
+        assert_eq!(b.uuid, offline_uuid("Alex"));
+        assert_eq!(OfflineSkin::from_i64(3), OfflineSkin::Premium);
+    }
+
     #[test]
     fn skin_model_matches_pcl_xor_rule() {
         // 4 个位置全 0 → 偶数 → Steve
