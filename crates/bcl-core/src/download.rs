@@ -229,6 +229,13 @@ struct PartMeta {
     done: Vec<usize>,
 }
 
+/// 判断错误是不是「服务端不支持 Range 请求」（应当退化成单流下载）。
+fn supports_range(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}");
+    // 分片请求拿到 200（而不是 206）说明服务端忽略了 Range；416 也是同样意思
+    !(text.contains("分片请求失败（HTTP 200") || text.contains("分片请求失败（HTTP 416"))
+}
+
 fn part_path(local: &Path) -> PathBuf {
     let mut s = local.as_os_str().to_os_string();
     s.push(".bclpart");
@@ -518,10 +525,26 @@ async fn download_one(
             .await
             .with_context(|| format!("下载失败：{}", file.local.display()))?;
     } else {
-        fetcher
+        // 分片失败且原因是「服务端不支持 Range」时，退化成单流再试一次。
+        // 不少镜像（含 BMCLAPI 的 OptiFine 端点）会忽略 Range 直接回 200，
+        // 不退化会把本来能下的文件判成失败。
+        match fetcher
             .download_chunked(file, size, threads, retry, cancel, counter)
             .await
-            .with_context(|| format!("下载失败：{}", file.local.display()))?;
+        {
+            Ok(()) => {}
+            Err(e) if !supports_range(&e) => {
+                log::warn!("{} 不支持分片（{e}），改用单线程下载", file.local.display());
+                let _ = std::fs::remove_file(part_path(&file.local));
+                let _ = std::fs::remove_file(part_meta_path(&file.local));
+                counter.store(0, Ordering::Relaxed);
+                fetcher
+                    .download_single(file, size, retry, cancel, counter)
+                    .await
+                    .with_context(|| format!("下载失败：{}", file.local.display()))?;
+            }
+            Err(e) => return Err(e).with_context(|| format!("下载失败：{}", file.local.display())),
+        }
     }
 
     // 5. 校验
@@ -919,5 +942,16 @@ mod tests {
     fn stats_speed_is_zero_safe() {
         let s = DownloadStats::default();
         assert_eq!(s.speed(), 0.0);
+    }
+    #[test]
+    fn range_unsupported_errors_are_classified() {
+        // 服务端忽略 Range（回 200 / 416）应当退化成单流
+        let e200 = anyhow::anyhow!("分片请求失败（HTTP 200 OK）");
+        assert!(!supports_range(&e200));
+        let e416 = anyhow::anyhow!("分片请求失败（HTTP 416 Range Not Satisfiable）");
+        assert!(!supports_range(&e416));
+        // 其它错误例如 500 不该退化（重试更有意义）
+        let e500 = anyhow::anyhow!("分片请求失败（HTTP 500 Internal Server Error）");
+        assert!(supports_range(&e500));
     }
 }

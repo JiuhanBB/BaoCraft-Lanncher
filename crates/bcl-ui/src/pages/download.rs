@@ -566,6 +566,16 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     .color(p.warning),
             );
         }
+        if matches!(app.loader_kind, LoaderKind::OptiFine) {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "OptiFine 仅支持 1.13 及以下自动安装；1.14+ 只有图形安装器，需手动安装",
+                )
+                .size(11.5)
+                .color(p.warning),
+            );
+        }
 
         // C2：组合兼容检查 —— 检查目标版本已有的加载器与准备安装的是否冲突
         let parent = app
@@ -580,6 +590,8 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 LoaderKind::Quilt => vec![bcl_core::loaders::Component::Quilt],
                 LoaderKind::Forge => vec![bcl_core::loaders::Component::Forge],
                 LoaderKind::NeoForge => vec![bcl_core::loaders::Component::NeoForge],
+                LoaderKind::OptiFine => vec![bcl_core::loaders::Component::OptiFine],
+                LoaderKind::LiteLoader => vec![bcl_core::loaders::Component::LiteLoader],
                 _ => vec![],
             })
             .unwrap_or_default();
@@ -588,6 +600,8 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             LoaderKind::Quilt => vec![bcl_core::loaders::Component::Quilt],
             LoaderKind::Forge => vec![bcl_core::loaders::Component::Forge],
             LoaderKind::NeoForge => vec![bcl_core::loaders::Component::NeoForge],
+            LoaderKind::OptiFine => vec![bcl_core::loaders::Component::OptiFine],
+            LoaderKind::LiteLoader => vec![bcl_core::loaders::Component::LiteLoader],
             _ => vec![],
         };
         let mut combo = existing.clone();

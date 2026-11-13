@@ -251,10 +251,13 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
         ),
         def!(
             "LaunchAdvanceJvm",
-            json!(""),
+            json!(
+                "-XX:-OmitStackTraceInFastThrow -Djdk.lang.Process.allowAmbiguousCommands=True \
+                 -Dfml.ignoreInvalidMinecraftCertificates=True -Dfml.ignorePatchDiscrepancies=True"
+            ),
             Normal,
             false,
-            "JVM 参数（原样）"
+            "JVM 参数（原样，默认值与 PCL 一致）"
         ),
         def!(
             "LaunchAdvanceGame",

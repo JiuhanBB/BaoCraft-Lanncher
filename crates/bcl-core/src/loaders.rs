@@ -578,8 +578,350 @@ pub async fn list_versions(
         LoaderType::Quilt => list_quilt(client, mc_version, cancel).await,
         LoaderType::Forge => list_forge(client, mc_version, cancel).await,
         LoaderType::NeoForge => list_neoforge(client, mc_version, cancel).await,
-        other => anyhow::bail!("{} 不支持自动安装", other.name()),
+        LoaderType::OptiFine => Ok(list_optifine(client, mc_version, cancel)
+            .await?
+            .into_iter()
+            .map(|e| LoaderVersion {
+                version: e.version(),
+                mc_version: e.mcversion.clone(),
+                stable: true,
+            })
+            .collect()),
+        LoaderType::LiteLoader => Ok(list_liteloader(client, mc_version, cancel)
+            .await?
+            .into_iter()
+            .map(|e| LoaderVersion {
+                version: e.version(),
+                mc_version: e.mcversion.clone(),
+                stable: !e.version().contains("SNAPSHOT"),
+            })
+            .collect()),
+        LoaderType::Vanilla => anyhow::bail!("原版不需要安装加载器"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// OptiFine（PCL `McDownloadOptiFineLoader` 的方式 B）
+// ---------------------------------------------------------------------------
+
+/// BMCLAPI 的 OptiFine 条目。
+#[derive(Debug, Clone, Deserialize)]
+pub struct OptiFineEntry {
+    #[serde(default)]
+    pub mcversion: String,
+    /// `HD_U` / `HD_D` 等
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    /// `C5` / `G8` / `preview_OptiFine_1.12.2_HD_U_G5_pre1`
+    #[serde(default)]
+    pub patch: String,
+    #[serde(default)]
+    pub filename: String,
+}
+
+impl OptiFineEntry {
+    /// 版本串，例如 `HD_U_C5`（PCL 用它当 `optifine:OptiFine:` 的版本号）。
+    pub fn version(&self) -> String {
+        format!("{}_{}", self.kind, self.patch)
+    }
+    pub fn display(&self) -> String {
+        format!("OptiFine {} {}", self.mcversion, self.version())
+    }
+}
+
+/// 列出某版本可用的 OptiFine（走 BMCLAPI 镜像）。
+pub async fn list_optifine(
+    client: &HttpClient,
+    mc_version: &str,
+    cancel: &CancelToken,
+) -> Result<Vec<OptiFineEntry>> {
+    // BMCLAPI 对 1.8 / 1.9 要求写成 1.8.0 / 1.9.0
+    let query = match mc_version {
+        "1.8" => "1.8.0",
+        "1.9" => "1.9.0",
+        other => other,
+    };
+    let urls = vec![
+        format!("https://bmclapi2.bangbang93.com/optifine/{query}"),
+        format!("https://bmclapi2.bangbang93.com/optifine/{mc_version}"),
+    ];
+    let text = client.get_text(&urls, cancel).await?;
+    let mut list: Vec<OptiFineEntry> =
+        serde_json::from_str(&text).context("解析 OptiFine 列表失败")?;
+    list.retain(|e| !e.filename.is_empty());
+    list.sort_by_key(|e| e.version());
+    Ok(list)
+}
+
+/// OptiFine 是否需要用官方安装器（1.14+ 的 jar 只是安装器，方式 B 不适用）。
+pub fn optifine_needs_installer(mc_version: &str) -> bool {
+    let mut parts = mc_version.split('.');
+    let major: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let minor: i32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    major > 1 || (major == 1 && minor >= 14)
+}
+
+/// 安装 OptiFine（方式 B：生成 launchwrapper + tweakClass 的版本 JSON）。
+///
+/// 1.14 起 OptiFine 只提供图形安装器，无法在无界面环境里静默安装，
+/// 这里会返回明确错误而不是假装成功。
+async fn install_optifine(
+    client: &HttpClient,
+    mc_version: &str,
+    entry: &OptiFineEntry,
+    task: &Task,
+    cancel: &CancelToken,
+) -> Result<String> {
+    if optifine_needs_installer(mc_version) {
+        anyhow::bail!(
+            "OptiFine {} 起只提供图形安装器，无法自动安装；请手动下载并运行安装器，\
+             或改用同类 Mod（如 Iris + Sodium）",
+            mc_version
+        );
+    }
+    let parent_dir = PATHS.version_dir(mc_version);
+    let parent_json_path = parent_dir.join(format!("{mc_version}.json"));
+    if !parent_json_path.is_file() {
+        anyhow::bail!("请先安装原版 {mc_version}，再装 OptiFine");
+    }
+    let parent_json: crate::meta::VersionJson =
+        serde_json::from_str(&std::fs::read_to_string(&parent_json_path)?)?;
+
+    let version = entry.version();
+    let id = format!("{mc_version}-OptiFine_{version}");
+    let dir = PATHS.version_dir(&id);
+    util::create_dir_all(&dir)?;
+
+    // OptiFine jar 放到 libraries/optifine/OptiFine/<ver>/OptiFine-<ver>.jar
+    task.set_message("下载 OptiFine");
+    let lib_rel = format!("optifine/OptiFine/{version}/OptiFine-{version}.jar");
+    let lib_path = PATHS.game.join("libraries").join(&lib_rel);
+    if let Some(parent) = lib_path.parent() {
+        util::create_dir_all(parent)?;
+    }
+    if !lib_path.is_file() {
+        // BMCLAPI 的路径是 /optifine/{mc}/{type}/{patch}（不带文件名），
+        // 预览版的 type 形如 HD_U_I5、patch 形如 pre4。
+        let mc_q = match mc_version {
+            "1.8" => "1.8.0",
+            "1.9" => "1.9.0",
+            other => other,
+        };
+        let mut urls = vec![format!(
+            "https://bmclapi2.bangbang93.com/optifine/{mc_q}/{}/{}",
+            entry.kind, entry.patch
+        )];
+        // 官方源兜底：adloadx 页面里带 downloadx 链接
+        if let Ok(page) = client
+            .get_text(
+                &[format!("https://optifine.net/adloadx?f={}", entry.filename)],
+                cancel,
+            )
+            .await
+        {
+            if let Some(idx) = page.find("downloadx?f=") {
+                let rest = &page[idx..];
+                let end = rest.find(['"', '\'']).unwrap_or(rest.len());
+                urls.push(format!("https://optifine.net/{}", &rest[..end]));
+            }
+        }
+        let ft = crate::download::FileTask::new(lib_path.clone(), urls);
+        crate::download::Downloader::new(
+            client.clone(),
+            crate::download::DownloadOptions {
+                concurrency: 1,
+                ..Default::default()
+            },
+        )
+        .run(vec![ft], task, cancel)
+        .await
+        .context("下载 OptiFine 失败")?;
+    }
+
+    // 生成版本 JSON（等价 PCL 方式 B）
+    task.set_message("写入版本信息");
+    let mut json = serde_json::json!({
+        "id": id,
+        "inheritsFrom": mc_version,
+        "type": "release",
+        "time": parent_json.release_time.clone().unwrap_or_default(),
+        "releaseTime": parent_json.release_time.clone().unwrap_or_default(),
+        "mainClass": "net.minecraft.launchwrapper.Launch",
+        "libraries": [
+            {"name": format!("optifine:OptiFine:{version}")},
+            {"name": "net.minecraft:launchwrapper:1.12"}
+        ]
+    });
+    let tweak = "optifine.OptiFineTweaker";
+    if parent_json.minecraft_arguments.is_some() {
+        json["minimumLauncherVersion"] = serde_json::json!(18);
+        json["minecraftArguments"] = serde_json::json!(format!(
+            "{}  --tweakClass {tweak}",
+            parent_json.minecraft_arguments.clone().unwrap_or_default()
+        ));
+    } else {
+        json["minimumLauncherVersion"] = serde_json::json!("21");
+        json["arguments"] = serde_json::json!({
+            "game": ["--tweakClass", tweak]
+        });
+    }
+    util::write_atomic(
+        &dir.join(format!("{id}.json")),
+        serde_json::to_string_pretty(&json)?,
+    )?;
+    Ok(id)
+}
+
+// ---------------------------------------------------------------------------
+// LiteLoader（PCL `McDownloadLiteLoaderLoader`）
+// ---------------------------------------------------------------------------
+
+/// BMCLAPI 的 LiteLoader 条目。
+#[derive(Debug, Clone, Deserialize)]
+pub struct LiteLoaderEntry {
+    #[serde(default)]
+    pub mcversion: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub build: LiteLoaderBuild,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LiteLoaderBuild {
+    #[serde(default)]
+    pub tweak_class: String,
+    #[serde(default)]
+    pub libraries: Vec<LiteLoaderLib>,
+    #[serde(default)]
+    pub file: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LiteLoaderLib {
+    #[serde(default)]
+    pub name: String,
+}
+
+impl LiteLoaderEntry {
+    /// 版本串，例如 `1.12.2-SNAPSHOT`。
+    pub fn version(&self) -> String {
+        if self.version.is_empty() {
+            self.mcversion.clone()
+        } else {
+            self.version.clone()
+        }
+    }
+    pub fn display(&self) -> String {
+        format!("LiteLoader {}", self.version())
+    }
+}
+
+/// 列出某版本可用的 LiteLoader。
+pub async fn list_liteloader(
+    client: &HttpClient,
+    mc_version: &str,
+    cancel: &CancelToken,
+) -> Result<Vec<LiteLoaderEntry>> {
+    let url = "https://bmclapi2.bangbang93.com/liteloader/list".to_string();
+    let text = client.get_text(&[url], cancel).await?;
+    let all: Vec<LiteLoaderEntry> =
+        serde_json::from_str(&text).context("解析 LiteLoader 列表失败")?;
+    let mut list: Vec<LiteLoaderEntry> = all
+        .into_iter()
+        .filter(|e| e.mcversion == mc_version && !e.build.file.is_empty())
+        .collect();
+    list.sort_by_key(|e| e.version());
+    Ok(list)
+}
+
+/// 安装 LiteLoader：生成带 tweakClass 的版本 JSON 并下载它自己的库。
+async fn install_liteloader(
+    client: &HttpClient,
+    mc_version: &str,
+    entry: &LiteLoaderEntry,
+    task: &Task,
+    cancel: &CancelToken,
+) -> Result<String> {
+    let parent_dir = PATHS.version_dir(mc_version);
+    let parent_json_path = parent_dir.join(format!("{mc_version}.json"));
+    if !parent_json_path.is_file() {
+        anyhow::bail!("请先安装原版 {mc_version}，再装 LiteLoader");
+    }
+    let parent_json: crate::meta::VersionJson =
+        serde_json::from_str(&std::fs::read_to_string(&parent_json_path)?)?;
+
+    let version = entry.version();
+    let id = format!("{mc_version}-LiteLoader_{version}");
+    let dir = PATHS.version_dir(&id);
+    util::create_dir_all(&dir)?;
+
+    // LiteLoader 本体作为库
+    task.set_message("下载 LiteLoader");
+    let lib_rel = format!("com/mumfrey/liteloader/{version}/liteloader-{version}.jar");
+    let lib_path = PATHS.game.join("libraries").join(&lib_rel);
+    if let Some(parent) = lib_path.parent() {
+        util::create_dir_all(parent)?;
+    }
+    if !lib_path.is_file() {
+        let urls = vec![
+            format!(
+                "https://bmclapi2.bangbang93.com/liteloader/download?file={}&mcversion={mc_version}",
+                entry.build.file
+            ),
+            format!(
+                "https://dl.liteloader.com/versions/com/mumfrey/liteloader/{version}/liteloader-{version}.jar"
+            ),
+        ];
+        let ft = crate::download::FileTask::new(lib_path.clone(), urls);
+        crate::download::Downloader::new(
+            client.clone(),
+            crate::download::DownloadOptions {
+                concurrency: 1,
+                ..Default::default()
+            },
+        )
+        .run(vec![ft], task, cancel)
+        .await
+        .context("下载 LiteLoader 失败")?;
+    }
+
+    task.set_message("写入版本信息");
+    let mut libs: Vec<serde_json::Value> = vec![serde_json::json!({
+        "name": format!("com.mumfrey:liteloader:{version}")
+    })];
+    for l in &entry.build.libraries {
+        if !l.name.is_empty() && !libs.iter().any(|v| v["name"] == l.name) {
+            libs.push(serde_json::json!({ "name": l.name }));
+        }
+    }
+    let mut json = serde_json::json!({
+        "id": id,
+        "inheritsFrom": mc_version,
+        "type": "release",
+        "time": parent_json.release_time.clone().unwrap_or_default(),
+        "releaseTime": parent_json.release_time.clone().unwrap_or_default(),
+        "mainClass": "net.minecraft.launchwrapper.Launch",
+        "libraries": libs
+    });
+    if parent_json.minecraft_arguments.is_some() {
+        json["minimumLauncherVersion"] = serde_json::json!(18);
+        json["minecraftArguments"] = serde_json::json!(format!(
+            "{}  --tweakClass {}",
+            parent_json.minecraft_arguments.clone().unwrap_or_default(),
+            entry.build.tweak_class
+        ));
+    } else {
+        json["minimumLauncherVersion"] = serde_json::json!("21");
+        json["arguments"] = serde_json::json!({
+            "game": ["--tweakClass", entry.build.tweak_class]
+        });
+    }
+    util::write_atomic(
+        &dir.join(format!("{id}.json")),
+        serde_json::to_string_pretty(&json)?,
+    )?;
+    Ok(id)
 }
 
 /// 安装任意加载器。
@@ -617,7 +959,27 @@ pub async fn install(
             )
             .await
         }
-        other => anyhow::bail!("{} 不支持自动安装", other.name()),
+        LoaderType::OptiFine => {
+            let list = list_optifine(client, mc_version, cancel).await?;
+            let entry = list
+                .iter()
+                .find(|e| e.version() == loader_version || e.patch == loader_version)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("OptiFine {mc_version} 没有版本 {loader_version}")
+                })?;
+            install_optifine(client, mc_version, entry, task, cancel).await
+        }
+        LoaderType::LiteLoader => {
+            let list = list_liteloader(client, mc_version, cancel).await?;
+            let entry = list
+                .iter()
+                .find(|e| e.version() == loader_version)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("LiteLoader {mc_version} 没有版本 {loader_version}")
+                })?;
+            install_liteloader(client, mc_version, entry, task, cancel).await
+        }
+        LoaderType::Vanilla => anyhow::bail!("原版不需要安装加载器"),
     }
 }
 
@@ -680,5 +1042,54 @@ mod tests {
             stable: false,
         };
         assert!(v.display().contains("beta"));
+    }
+    #[test]
+    fn optifine_installer_boundary() {
+        // 1.13 及以下可以用「方式 B」
+        assert!(!optifine_needs_installer("1.12.2"));
+        assert!(!optifine_needs_installer("1.13.2"));
+        assert!(!optifine_needs_installer("1.7.10"));
+        // 1.14 起只有图形安装器
+        assert!(optifine_needs_installer("1.14"));
+        assert!(optifine_needs_installer("1.14.4"));
+        assert!(optifine_needs_installer("1.20.1"));
+        assert!(optifine_needs_installer("1.21.4"));
+    }
+
+    #[test]
+    fn optifine_entry_version_and_display() {
+        let e = OptiFineEntry {
+            mcversion: "1.12.2".into(),
+            kind: "HD_U".into(),
+            patch: "C5".into(),
+            filename: "OptiFine_1.12.2_HD_U_C5.jar".into(),
+        };
+        assert_eq!(e.version(), "HD_U_C5");
+        assert!(e.display().contains("1.12.2"));
+        // 预览版：type 自带 I5，patch 是 pre4
+        let p = OptiFineEntry {
+            mcversion: "1.20.1".into(),
+            kind: "HD_U_I5".into(),
+            patch: "pre4".into(),
+            filename: "preview_OptiFine_1.20.1_HD_U_I5_pre4.jar".into(),
+        };
+        assert_eq!(p.version(), "HD_U_I5_pre4");
+    }
+
+    #[test]
+    fn liteloader_entry_version() {
+        let e = LiteLoaderEntry {
+            mcversion: "1.12.2".into(),
+            version: "1.12.2-SNAPSHOT".into(),
+            build: LiteLoaderBuild::default(),
+        };
+        assert_eq!(e.version(), "1.12.2-SNAPSHOT");
+        // version 为空时退回 mcversion
+        let empty = LiteLoaderEntry {
+            mcversion: "1.12.2".into(),
+            version: String::new(),
+            build: LiteLoaderBuild::default(),
+        };
+        assert_eq!(empty.version(), "1.12.2");
     }
 }

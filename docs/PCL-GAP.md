@@ -383,6 +383,15 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 五类资源安装 | 只有 `Mod + Modrinth` 有安装按钮，`download_resource` 零调用 | `resources::install` 统一入口，资源包/光影/数据包真实落盘（真机验证 `SodiumTranslations.zip`、`ReShaded …zip`） |
 | CurseForge 安装 | 只能搜、永远装不了 | `/v1/mods/{id}/files` + CDN 兜底，无 key 明确报错 |
 
+### Round 10 已修（OptiFine / LiteLoader 安装 + 下载器 Range 退化）
+
+| 项 | 说明 |
+|---|---|
+| OptiFine | `list_optifine`（BMCLAPI `/optifine/{mc}`，1.8/1.9 要写 1.8.0/1.9.0）+ `install_optifine` 复刻 PCL **方式 B**：jar 落到 `libraries/optifine/OptiFine/<ver>/`，生成 `launchwrapper` + `--tweakClass optifine.OptiFineTweaker` 的版本 JSON（新旧两种 JSON 格式都处理）。1.14+ 只提供图形安装器，返回明确错误（`optifine_needs_installer`） |
+| LiteLoader | `list_liteloader`（BMCLAPI `/liteloader/list`）+ `install_liteloader`：生成 `tweakClass` 版本 JSON、下载本体与它自带的库 |
+| **下载器真 bug** | BMCLAPI 的 OptiFine 端点**忽略 Range 直接回 200**，分片逻辑把 200 当失败 → 本来能下的文件被判失败。现在 `supports_range()` 识别 200/416 并**退化成单流重试**。这修的是通用下载路径，不只是 OptiFine |
+| 验证 | 真网络端到端：`OptiFine_1.12.2_HD_U_C5` → 2,130,805 字节、`liteloader-1.12.2-SNAPSHOT.jar` → 1,680,383 字节，两份版本 JSON 都含 `--tweakClass` 与 `inheritsFrom`；列表真实拉取（OptiFine 1.12.2 17 个版本 / LiteLoader 1 个 / 1.20.1 14 个） |
+
 ### Round 9 已修（日志脱敏对齐 PCL）
 
 | 项 | 说明 |

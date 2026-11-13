@@ -72,11 +72,13 @@ impl LoaderKind {
     }
 
     /// 可以由 BCL 自动安装的加载器。
-    pub const INSTALLABLE: [LoaderKind; 4] = [
+    pub const INSTALLABLE: [LoaderKind; 6] = [
         LoaderKind::Fabric,
         LoaderKind::Quilt,
         LoaderKind::Forge,
         LoaderKind::NeoForge,
+        LoaderKind::OptiFine,
+        LoaderKind::LiteLoader,
     ];
 }
 
