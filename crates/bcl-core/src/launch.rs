@@ -90,6 +90,42 @@ impl LaunchPlan {
 /// GC 策略（对标 PCL 的 `LaunchAdvanceGC` 五档）。
 ///
 /// PCL 会先**清除**用户/版本 JSON 里已有的 GC 参数，再按 Java 版本注入；
+/// 生成编码相关的 `-D` 参数（对应 PCL `ModLaunch.vb` 的编码处理）。
+///
+/// * Java 19 起 `sun.stdout.encoding` 改名为 `stdout.encoding`；
+/// * Java 18 起 `file.encoding` 默认 UTF-8 会让老 Mod 出错，PCL 用 `COMPAT`
+///   让 JVM 回退到系统本地编码（中文 Windows 上是 GBK）。
+pub fn encoding_args(java_major: i32) -> Vec<String> {
+    let mut out = Vec::new();
+    if java_major >= 18 {
+        out.push("-Dfile.encoding=COMPAT".to_string());
+    } else {
+        out.push("-Dfile.encoding=UTF-8".to_string());
+    }
+    if java_major < 19 {
+        out.push("-Dsun.stdout.encoding=UTF-8".to_string());
+        out.push("-Dsun.stderr.encoding=UTF-8".to_string());
+    } else {
+        out.push("-Dstdout.encoding=UTF-8".to_string());
+        out.push("-Dstderr.encoding=UTF-8".to_string());
+    }
+    out
+}
+
+/// 把一行原始字节解码成字符串：优先 UTF-8，失败则按 GB18030（兼容 GBK/GB2312）。
+///
+/// 游戏输出可能是 GBK（Java 18+ 的 `file.encoding=COMPAT` 在中文 Windows 上就是
+/// GBK），直接用 `from_utf8_lossy` 会得到一大堆 `�`，甚至让 `lines()` 直接报错中断。
+pub fn decode_line(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => {
+            let (text, _, _) = encoding_rs::GB18030.decode(bytes);
+            text.into_owned()
+        }
+    }
+}
+
 /// ZGC 需要 Java 15+，分代 ZGC 需要 Java 21+，Java 23+ 默认就是分代，
 /// 所以老 Java 上会自动降级到调优 G1GC。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -370,10 +406,8 @@ pub fn build_plan(
     ));
     args.push(format!("-Dminecraft.launcher.brand={}", crate::APP_NAME));
     args.push(format!("-Dminecraft.launcher.version={}", crate::VERSION));
-    // 修复部分系统上中文路径 / 编码问题
-    args.push("-Dfile.encoding=UTF-8".to_string());
-    args.push("-Dstdout.encoding=UTF-8".to_string());
-    args.push("-Dstderr.encoding=UTF-8".to_string());
+    // 编码参数（对应 PCL ModLaunch.vb:1374-1393）
+    args.extend(encoding_args(params.gc_java_major));
     // PCL ModLaunch.vb:1373 —— Log4Shell (CVE-2021-44228) 防御
     args.push("-Dlog4j2.formatMsgNoLookups=true".to_string());
 
@@ -749,8 +783,23 @@ where
 {
     tokio::spawn(async move {
         use tokio::io::{AsyncBufReadExt, BufReader};
-        let mut lines = BufReader::new(reader).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut reader = BufReader::new(reader);
+        let mut raw: Vec<u8> = Vec::new();
+        loop {
+            raw.clear();
+            // 按字节读到换行，避免非法 UTF-8 让整条日志流中断
+            match reader.read_until(b'\n', &mut raw).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => {
+                    log::debug!("[{tag}] 读取日志失败：{e}");
+                    break;
+                }
+            }
+            while matches!(raw.last(), Some(b'\n') | Some(b'\r')) {
+                raw.pop();
+            }
+            let line = decode_line(&raw);
             log::debug!("[{tag}] {line}");
             let mut buf = buffer.lock().unwrap();
             if buf.len() >= 2000 {
@@ -958,5 +1007,34 @@ mod tests {
             &LaunchParams::default(),
         );
         assert!(err.is_err());
+    }
+    #[test]
+    fn encoding_args_switch_names_by_java_version() {
+        // Java 8：file.encoding=UTF-8，用 sun.* 名字
+        let a8 = encoding_args(8);
+        assert!(a8.contains(&"-Dfile.encoding=UTF-8".to_string()));
+        assert!(a8.contains(&"-Dsun.stdout.encoding=UTF-8".to_string()));
+        assert!(a8.contains(&"-Dsun.stderr.encoding=UTF-8".to_string()));
+        // Java 21：file.encoding=COMPAT，用新名字
+        let a21 = encoding_args(21);
+        assert!(a21.contains(&"-Dfile.encoding=COMPAT".to_string()));
+        assert!(a21.contains(&"-Dstdout.encoding=UTF-8".to_string()));
+        assert!(a21.contains(&"-Dstderr.encoding=UTF-8".to_string()));
+        assert!(!a21.iter().any(|a| a.starts_with("-Dsun.")));
+        // Java 18 是分界点
+        assert!(encoding_args(18).contains(&"-Dfile.encoding=COMPAT".to_string()));
+        assert!(encoding_args(17).contains(&"-Dfile.encoding=UTF-8".to_string()));
+    }
+
+    #[test]
+    fn decode_line_handles_utf8_and_gbk() {
+        assert_eq!(decode_line("hello".as_bytes()), "hello");
+        assert_eq!(decode_line("中文".as_bytes()), "中文");
+        // GBK 编码的「中文」= D6 D0 CE C4
+        let gbk = [0xD6u8, 0xD0, 0xCE, 0xC4];
+        assert_eq!(decode_line(&gbk), "中文");
+        // 非法字节不 panic，得到替换字符或可读文本
+        let bad = [0xFFu8, 0xFE, 0x00];
+        let _ = decode_line(&bad);
     }
 }

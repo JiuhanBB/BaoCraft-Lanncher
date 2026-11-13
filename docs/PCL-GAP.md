@@ -383,6 +383,15 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 五类资源安装 | 只有 `Mod + Modrinth` 有安装按钮，`download_resource` 零调用 | `resources::install` 统一入口，资源包/光影/数据包真实落盘（真机验证 `SodiumTranslations.zip`、`ReShaded …zip`） |
 | CurseForge 安装 | 只能搜、永远装不了 | `/v1/mods/{id}/files` + CDN 兜底，无 key 明确报错 |
 
+### Round 8 已修（编码处理对齐 PCL）
+
+| 项 | 说明 |
+|---|---|
+| 编码参数 | `launch::encoding_args(java_major)` 复刻 PCL `ModLaunch.vb:1374-1393`：Java 19 起用 `stdout.encoding`/`stderr.encoding`，之前用 `sun.*`；Java 18 起 `-Dfile.encoding=COMPAT`（回退本地编码，中文 Windows 即 GBK），之前用 `UTF-8` |
+| 日志解码 | **真 bug 修复**：原来 `BufReader::lines()` 遇到非 UTF-8 字节会直接返回 `Err`，`while let Ok(Some(..))` 于是**静默停止抓日志**。改为按字节读行 + `decode_line()`（UTF-8 优先，失败回落 GB18030），中文 Windows 的 GBK 输出不再乱码、也不会中断 |
+| 依赖 | 新增 `encoding_rs`（成熟库，GB18030 解码） |
+| 验证 | `encoding_args` 分界点测试（8/17/18/19/21）+ `decode_line` 的 UTF-8 与真实 GBK 字节（`D6 D0 CE C4` → 中文）+ 非法字节不 panic |
+
 ### Round 7 已修（崩溃分析对齐 PCL）
 
 | 项 | 说明 |
