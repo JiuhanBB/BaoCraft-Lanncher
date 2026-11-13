@@ -236,6 +236,29 @@ impl Hint {
 }
 
 /// 应用主体。
+/// 一个通用弹窗实例（PCL MyMsgBox）。
+pub struct GenericDialog {
+    pub title: String,
+    pub body: String,
+    pub kind: widgets::DialogKind,
+    pub buttons: Vec<widgets::DialogButton>,
+    pub warn: bool,
+    pub open: bool,
+    /// 点击按钮后要执行的动作
+    pub action: DialogAction,
+}
+
+/// 弹窗按钮触发的动作。
+#[derive(Debug, Clone)]
+pub enum DialogAction {
+    /// 仅提示，无副作用
+    None,
+    /// 确认删除某个版本（点第一个按钮才执行）
+    DeleteInstance(String),
+    /// 提示信息
+    Info,
+}
+
 pub struct App {
     pub rt: tokio::runtime::Runtime,
     tx: Sender<Msg>,
@@ -283,6 +306,8 @@ pub struct App {
     pub help_query: String,
     pub help_open: Option<bcl_core::help::HelpEntry>,
     pub help_entries: Vec<bcl_core::help::HelpEntry>,
+    /// 通用弹窗（PCL MyMsgBox）
+    pub dialog: Option<GenericDialog>,
     /// 整合包导出配置窗口
     pub export_open: bool,
     pub export_config: bcl_core::export::ExportConfig,
@@ -464,6 +489,7 @@ impl App {
             help_query: String::new(),
             help_open: None,
             help_entries: Vec::new(),
+            dialog: None,
             export_open: false,
             export_config: bcl_core::export::ExportConfig::default(),
             export_rules_available: Vec::new(),
@@ -3140,9 +3166,23 @@ impl App {
                                     .color(p.primary),
                             );
                         }
-                        ui.label(RichText::new(msg).size(11.5).color(p.text_faint));
+                        if !msg.is_empty() {
+                            ui.label(RichText::new(&msg).size(11.5).color(p.text_faint));
+                        }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            // B6：失败时点错误详情复制到剪贴板（PCL 失败卡片同款）
+                            if let Some(t) = &task {
+                                if let Some(err) = t.error() {
+                                    if widgets::text_button(ui, p, "复制错误").clicked() {
+                                        bcl_core::util::copy_to_clipboard(&format!(
+                                            "{}\n{}",
+                                            self.task_title, err
+                                        ));
+                                        self.hint("错误详情已复制");
+                                    }
+                                }
+                            }
                             if task.is_some() {
                                 if widgets::text_button(ui, p, "取消").clicked() {
                                     cancel_clicked = true;
@@ -3167,6 +3207,29 @@ impl App {
 
                     if h < 190.0 {
                         return;
+                    }
+
+                    // B6：任务分步详情（状态 / 耗时 / 并发设置）
+                    if let Some(t) = &task {
+                        ui.add_space(8.0);
+                        let state_text = match t.state() {
+                            bcl_core::loader::LoadState::Waiting => "等待中",
+                            bcl_core::loader::LoadState::Loading => "进行中",
+                            bcl_core::loader::LoadState::Finished => "已完成",
+                            bcl_core::loader::LoadState::Failed => "失败",
+                            bcl_core::loader::LoadState::Canceled => "已取消",
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "状态 {} · 耗时 {} · 并发 {} 文件 × {} 分片",
+                                state_text,
+                                bcl_core::util::format_duration(t.elapsed()),
+                                self.settings.get_i64("DownloadThread"),
+                                self.settings.get_i64("DownloadThreadPerFile"),
+                            ))
+                            .size(11.0)
+                            .color(p.text_faint),
+                        );
                     }
 
                     // ---- 实时统计 ----
@@ -3450,6 +3513,81 @@ impl App {
         }
     }
 
+    /// 打开一个通用文本弹窗。
+    pub fn show_message(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.dialog = Some(GenericDialog {
+            title: title.into(),
+            body: body.into(),
+            kind: widgets::DialogKind::Text,
+            buttons: vec![widgets::DialogButton::new("确定").primary()],
+            warn: false,
+            open: true,
+            action: DialogAction::Info,
+        });
+    }
+
+    /// 打开删除版本确认弹窗。
+    pub fn confirm_delete_instance(&mut self, id: String) {
+        self.dialog = Some(GenericDialog {
+            title: "删除版本".into(),
+            body: format!(
+                "确定要永久删除「{id}」吗？\n该操作不可撤销，版本目录里的存档、Mod 与配置都会一起删除。"
+            ),
+            kind: widgets::DialogKind::Text,
+            buttons: vec![
+                widgets::DialogButton::new("删除").danger(),
+                widgets::DialogButton::new("取消"),
+            ],
+            warn: true,
+            open: true,
+            action: DialogAction::DeleteInstance(id),
+        });
+    }
+
+    /// 绘制并处理通用弹窗。
+    fn generic_dialog(&mut self, ctx: &egui::Context, p: Palette) {
+        // 把弹窗整体取出来，避免在处理动作时同时持有 self 的可变借用
+        let Some(mut d) = self.dialog.take() else {
+            return;
+        };
+        let clicked = widgets::msg_box(
+            ctx,
+            p,
+            &d.title,
+            &d.body,
+            &mut d.kind,
+            &d.buttons,
+            d.warn,
+            &mut d.open,
+        );
+        let mut remove = false;
+        if let Some(idx) = clicked {
+            match d.action.clone() {
+                DialogAction::None | DialogAction::Info => {}
+                DialogAction::DeleteInstance(id) if idx == 0 => {
+                    let path = bcl_core::paths::PATHS.version_dir(&id);
+                    match std::fs::remove_dir_all(&path) {
+                        Ok(()) => {
+                            self.hint(format!("已删除 {id}"));
+                            self.refresh_instances();
+                        }
+                        Err(e) => self.hint_error(format!("删除失败：{e}")),
+                    }
+                }
+                DialogAction::DeleteInstance(_) => {}
+            }
+            remove = true;
+        }
+        if !d.open {
+            remove = true;
+        }
+        if remove {
+            self.dialog = None;
+        } else {
+            self.dialog = Some(d);
+        }
+    }
+
     /// 崩溃分析窗口。
     fn crash_window(&mut self, ctx: &egui::Context, p: Palette) {
         if !self.show_crash {
@@ -3729,6 +3867,7 @@ impl eframe::App for App {
         self.launch_error_window(&ctx, p);
         self.ms_login_window(&ctx, p);
         self.export_window(&ctx, p);
+        self.generic_dialog(&ctx, p);
         let sheet_h = if self.sheet_height > 4.0 {
             self.sheet_height + 12.0
         } else {
