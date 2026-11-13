@@ -24,6 +24,8 @@ pub enum ModpackFormat {
     Hmcl,
     /// MCBBS 整合包（`mcbbs.packmeta`，离线包）
     Mcbbs,
+    /// BCL 自己导出的整合包（`bcl-export.json`），整包解压即可还原
+    Bcl,
     Generic,
 }
 
@@ -35,6 +37,7 @@ impl ModpackFormat {
             ModpackFormat::MultiMc => "MultiMC",
             ModpackFormat::Hmcl => "HMCL",
             ModpackFormat::Mcbbs => "MCBBS",
+            ModpackFormat::Bcl => "BCL 整合包",
             ModpackFormat::Generic => "通用压缩包",
         }
     }
@@ -337,7 +340,78 @@ pub fn parse(path: &Path) -> Result<ModpackPlan> {
     let base = detect_base_prefix(&archive);
     log::debug!("整合包顶层前缀：{:?}", base);
 
-    // MCBBS（离线包，优先级最高）
+    // BCL 自己导出的包（bcl-export.json）：整包解压即可还原，
+    // 用空的覆盖前缀表示"全部解压"。
+    if let Some(text) = read_zip_entry_at(&mut archive, &base, "bcl-export.json") {
+        if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) {
+            let name = meta["name"]
+                .as_str()
+                .map(str::to_string)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()))
+                .unwrap_or_default();
+            // 版本信息从包里的版本 JSON 推：优先 inheritsFrom（继承版本），否则用文件名
+            // 先把候选名字收集出来，避免同时可变/不可变借用 archive
+            let candidates: Vec<String> = archive
+                .file_names()
+                .filter(|n| n.ends_with(".json") && !n.contains('/'))
+                .filter(|n| !n.starts_with("bcl-"))
+                .map(str::to_string)
+                .collect();
+            // 从包里的版本 JSON 推游戏版本；顺带从文件名推断加载器，
+            // 这样「导出一个 Forge/Fabric 实例再导入」不会丢加载器。
+            let mut loader: Option<String> = None;
+            let mut mc_version: Option<String> = None;
+            for n in &candidates {
+                let Some(text) = read_zip_entry(&mut archive, n) else {
+                    continue;
+                };
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                let ver = v["inheritsFrom"]
+                    .as_str()
+                    .or_else(|| v["id"].as_str())
+                    .map(str::to_string);
+                if ver.is_some() && mc_version.is_none() {
+                    mc_version = ver;
+                }
+                let stem = n.trim_end_matches(".json");
+                for (marker, prefix) in [
+                    ("-forge-", "forge-"),
+                    ("-neoforge-", "neoforge-"),
+                    ("-fabric-", "fabric-loader-"),
+                    ("-quilt-", "quilt-loader-"),
+                    ("-liteloader-", "liteloader-"),
+                ] {
+                    if let Some(idx) = stem.find(marker) {
+                        let ver = &stem[idx + marker.len()..];
+                        if !ver.is_empty() {
+                            loader = Some(format!("{prefix}{ver}"));
+                        }
+                    }
+                }
+            }
+            return Ok(ModpackPlan {
+                info: Some(ModpackInfo {
+                    format: ModpackFormat::Bcl,
+                    name,
+                    version: meta["version"].as_str().unwrap_or("").to_string(),
+                    author: meta["author"].as_str().unwrap_or("").to_string(),
+                    mc_version,
+                    loader,
+                    extra_loaders: Vec::new(),
+                    java_args: String::new(),
+                    game_args: String::new(),
+                    file_count: 0,
+                }),
+                files: Vec::new(),
+                // 空前缀 = 全部解压（见 extract_overrides_with_base）
+                overrides: vec![String::new()],
+                base: base.clone(),
+            });
+        }
+    }
+
+    // MCBBS（离线包）
     if let Some(text) = read_zip_entry_at(&mut archive, &base, "mcbbs.packmeta") {
         if let Some(mut plan) = build_mcbbs_plan(&text, path) {
             plan.base = base.clone();
@@ -585,14 +659,22 @@ pub fn extract_overrides_with_base(
         };
         let name_str = name_str.to_string();
 
-        // 只处理覆盖目录里的内容
-        let Some(prefix) = overrides
-            .iter()
-            .find(|o| name_str.starts_with(&format!("{o}/")))
-        else {
-            continue;
+        // 空前缀 = 整包解压（BCL 自己导出的包）：除元数据外全部还原
+        let all = overrides.iter().any(|o| o.is_empty());
+        let rel = if all {
+            if name_str == "bcl-export.json" {
+                continue;
+            }
+            name_str.as_str()
+        } else {
+            let Some(prefix) = overrides
+                .iter()
+                .find(|o| name_str.starts_with(&format!("{o}/")))
+            else {
+                continue;
+            };
+            &name_str[prefix.len() + 1..]
         };
-        let rel = &name_str[prefix.len() + 1..];
         if rel.is_empty() || entry.is_dir() {
             continue;
         }
@@ -894,6 +976,44 @@ mod tests {
         assert!(cleanup_failed_instance(&ours, true));
         assert!(!ours.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exported_pack_can_be_parsed_back_as_bcl_format() {
+        let dir = std::env::temp_dir().join(format!("bcl-mpround-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("export.zip");
+        write_zip(
+            &zip_path,
+            &[
+                (
+                    "bcl-export.json",
+                    r#"{"name":"我的包","version":"1.2","author":"me"}"#,
+                ),
+                ("1.16.5.json", r#"{"id":"1.16.5","type":"release"}"#),
+                ("mods/a.jar", "jar"),
+                ("config/b.cfg", "k=v"),
+            ],
+        );
+        let plan = parse(&zip_path).unwrap();
+        let info = plan.info.clone().unwrap();
+        assert_eq!(info.format, ModpackFormat::Bcl);
+        assert_eq!(info.name, "我的包");
+        assert_eq!(info.version, "1.2");
+        assert_eq!(info.mc_version.as_deref(), Some("1.16.5"));
+
+        // 空前缀 → 整包解压，且跳过元数据文件
+        let dest = dir.join("out");
+        let cancel = crate::loader::CancelToken::new();
+        let n = extract_overrides_with_base(&zip_path, &dest, &plan.overrides, &plan.base, &cancel)
+            .unwrap();
+        assert_eq!(n, 3, "应解出 3 个文件（json + mods + config）");
+        assert!(dest.join("1.16.5.json").is_file());
+        assert!(dest.join("mods/a.jar").is_file());
+        assert!(dest.join("config/b.cfg").is_file());
+        assert!(!dest.join("bcl-export.json").exists(), "元数据不应被解出");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
