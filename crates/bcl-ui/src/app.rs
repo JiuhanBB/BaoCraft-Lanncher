@@ -308,6 +308,8 @@ pub struct App {
     pub help_entries: Vec<bcl_core::help::HelpEntry>,
     /// 通用弹窗（PCL MyMsgBox）
     pub dialog: Option<GenericDialog>,
+    /// 背景音乐播放器（G4）
+    pub music: bcl_core::music::MusicPlayer,
     /// 整合包导出配置窗口
     pub export_open: bool,
     pub export_config: bcl_core::export::ExportConfig,
@@ -490,6 +492,7 @@ impl App {
             help_open: None,
             help_entries: Vec::new(),
             dialog: None,
+            music: bcl_core::music::MusicPlayer::default(),
             export_open: false,
             export_config: bcl_core::export::ExportConfig::default(),
             export_rules_available: Vec::new(),
@@ -647,6 +650,16 @@ impl App {
 
         // 恢复上次登录的微软账号（PCL 的 V2 缓存 + 静默刷新）
         app.restore_ms_account();
+
+        // G4：初始化背景音乐（扫描 Musics/，按 UiMusic* 设置恢复）
+        app.music.reload(&bcl_core::paths::PATHS.appdata);
+        app.music.shuffle = app.settings.get_bool("UiMusicRandom");
+        app.music.volume = (app.settings.get_i64("UiMusicVolume") / 10).clamp(0, 100) as u8;
+        app.music.start_with_game = app.settings.get_bool("UiMusicStart");
+        app.music.stop_with_game = app.settings.get_bool("UiMusicStop");
+        if app.settings.get_bool("UiMusicAuto") && app.settings.get_bool("UiMusic") {
+            app.music.play_next();
+        }
 
         // 初始扫描
         app.refresh_instances();
@@ -2450,6 +2463,7 @@ impl App {
                 self.log(format!("进程已启动，PID {pid}"));
                 self.game = Some(process);
                 self.running_instance = Some(inst.id.clone());
+                self.music.on_game_start();
                 // PCL LaunchArgumentVisible：0 立即关闭 / 2 隐藏退出后关闭 /
                 // 3 隐藏退出后重开 / 4 最小化 / 5 保持不变
                 let visible = self.settings.get_i64("LaunchArgumentVisible").clamp(0, 5);
@@ -2716,6 +2730,7 @@ impl App {
 
             if let Some(status) = exited {
                 self.game = None;
+                self.music.on_game_exit();
                 // 启动后自定义命令
                 let after_raw = self.settings.get_string("LaunchArgumentRunCommandAfter");
                 let vars: std::collections::HashMap<String, String> = self
@@ -2870,6 +2885,36 @@ impl App {
                         );
                         self.palette_open =
                             resp.has_focus() && !self.palette_query.trim().is_empty();
+
+                        ui.add_space(8.0);
+                        // G4：背景音乐控制（暂停/恢复/下一曲）
+                        if self.settings.get_bool("UiMusic") && !self.music.all.is_empty() {
+                            let icon = match self.music.state {
+                                bcl_core::music::MusicState::Playing => "❚❚",
+                                bcl_core::music::MusicState::Paused => "▶",
+                                bcl_core::music::MusicState::Stopped => "♪",
+                            };
+                            let btn = widgets::text_button(ui, p, icon);
+                            if btn.clicked() {
+                                match self.music.state {
+                                    bcl_core::music::MusicState::Playing => self.music.pause(),
+                                    bcl_core::music::MusicState::Paused => self.music.resume(),
+                                    bcl_core::music::MusicState::Stopped => {
+                                        self.music.play_next();
+                                    }
+                                }
+                            }
+                            if btn.secondary_clicked() {
+                                self.music.play_next();
+                            }
+                            if let Some(cur) = &self.music.current {
+                                btn.on_hover_text(
+                                    cur.file_name()
+                                        .map(|s| s.to_string_lossy().to_string())
+                                        .unwrap_or_default(),
+                                );
+                            }
+                        }
 
                         ui.add_space(8.0);
                         if widgets::text_button(ui, p, if self.dark { "浅色" } else { "深色" })
@@ -3795,6 +3840,8 @@ impl eframe::App for App {
         // 每帧采样一次下载速度，供仪表盘与底部面板共用
         self.speed
             .sample(bcl_core::stats::DOWNLOAD.bytes(), bcl_core::util::now_ms());
+        // 曲目播完自动切下一首
+        self.music.tick();
 
         {
             let ctx = ui.ctx().clone();

@@ -738,6 +738,78 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 // ---------------------------------------------------------------------------
 
 fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
+    widgets::card_titled(ui, p, "背景音乐", |ui| {
+        let mut enabled = app.settings.get_bool("UiMusic");
+        if widgets::toggle(ui, p, &mut enabled, "启用背景音乐").changed() {
+            app.settings.set("UiMusic", enabled);
+            if !enabled {
+                app.music.stop();
+            }
+        }
+        ui.add_space(4.0);
+        let mut auto = app.settings.get_bool("UiMusicAuto");
+        if widgets::toggle(ui, p, &mut auto, "打开启动器自动播放").changed() {
+            app.settings.set("UiMusicAuto", auto);
+        }
+        let mut random = app.settings.get_bool("UiMusicRandom");
+        if widgets::toggle(ui, p, &mut random, "随机播放").changed() {
+            app.settings.set("UiMusicRandom", random);
+            app.music.shuffle = random;
+        }
+        let mut start = app.settings.get_bool("UiMusicStart");
+        if widgets::toggle(ui, p, &mut start, "游戏启动后播放、退出后暂停").changed() {
+            app.settings.set("UiMusicStart", start);
+            if start {
+                app.settings.set("UiMusicStop", false);
+            }
+        }
+        let mut stop = app.settings.get_bool("UiMusicStop");
+        if widgets::toggle(ui, p, &mut stop, "游戏启动后暂停、退出后播放").changed() {
+            app.settings.set("UiMusicStop", stop);
+            if stop {
+                app.settings.set("UiMusicStart", false);
+            }
+        }
+        app.music.start_with_game = app.settings.get_bool("UiMusicStart");
+        app.music.stop_with_game = app.settings.get_bool("UiMusicStop");
+        ui.add_space(6.0);
+        let mut vol = app.settings.get_i64("UiMusicVolume").clamp(0, 1000);
+        if ui
+            .add(egui::Slider::new(&mut vol, 0..=1000).clamping(egui::SliderClamping::Always))
+            .changed()
+        {
+            app.settings.set("UiMusicVolume", vol);
+            app.music.volume = (vol / 10) as u8;
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if widgets::ghost_button(ui, p, "刷新列表").clicked() {
+                app.music.reload(&bcl_core::paths::PATHS.appdata);
+                app.hint(format!("找到 {} 首曲目", app.music.all.len()));
+            }
+            if widgets::ghost_button(ui, p, "打开音乐目录").clicked() {
+                let dir = bcl_core::paths::PATHS.appdata.join("Musics");
+                std::fs::create_dir_all(&dir).ok();
+                let _ = bcl_core::util::open_folder(&dir);
+            }
+            if widgets::ghost_button(ui, p, "下一曲").clicked() {
+                app.music.play_next();
+            }
+        });
+        ui.label(
+            RichText::new(format!(
+                "把 wav/mp3/flac/ogg/m4a 放到 Musics/ 目录；调用系统播放器（{}）",
+                bcl_core::music::available_player()
+                    .map(|(p, _)| p)
+                    .unwrap_or("未找到")
+            ))
+            .size(11.0)
+            .color(p.text_faint),
+        );
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "标题栏与窗口", |ui| {
         let mut logo_type = app.settings.get_i64("UiLogoType").clamp(0, 3);
         ui.label(RichText::new("标题栏样式").size(12.5).color(p.text_dim));

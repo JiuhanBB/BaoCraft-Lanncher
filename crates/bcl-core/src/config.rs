@@ -68,6 +68,11 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
             "启动时显示 Logo"
         ),
         def!("UiMusic", json!(true), Normal, false, "背景音乐"),
+        def!("UiMusicVolume", json!(500), Normal, false, "背景音乐音量（0~1000）"),
+        def!("UiMusicRandom", json!(true), Normal, false, "随机播放"),
+        def!("UiMusicAuto", json!(true), Normal, false, "启动器打开即自动播放"),
+        def!("UiMusicStart", json!(false), Normal, false, "游戏启动后自动播放、退出后暂停"),
+        def!("UiMusicStop", json!(false), Normal, false, "游戏启动后暂停、退出后播放"),
         def!("UiAnimation", json!(true), Normal, false, "界面动画"),
         def!("UiBlur", json!(true), Normal, false, "背景模糊"),
         def!("UiFontSize", json!(14), Normal, false, "界面字号"),
