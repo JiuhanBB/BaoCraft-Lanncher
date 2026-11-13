@@ -469,6 +469,8 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **jar 需求与版本上限冲突** | `pick_java` 用 jar 的 `java_major` 做 `required`，但区间下限来自版本号 → 若 jar 是 Java 21、版本号称最高 8，会给出自相矛盾的错误 | 下限取 `max(版本下限, jar 需求)`；若与上限冲突则以 jar 为准并丢掉上限（打 warning），不再自相矛盾 |
 | **缺 Java 时给错建议** | "无法启动"弹窗统一用 `inst.java_major` 作为建议版本；1.8.9+OptiFine 需要 Java 8 时，它却建议下载 Java 21（等于白装） | `pick_java` 改为返回 `JavaPickError{message, suggested_major}`：上限冲突时建议 `upper-1`（Java 8），其它情况建议 `min`。弹窗的「自动下载 Java」据此装**正确的版本** |
 | **Java 8 能否自动下载** | 未验证过 | 实测 `choose_component(8)` → `jre-legacy`，并**真实下载安装成功**（`~/.local/share/BCL/runtime/jre-legacy/bin/java` → `1.8.0_202`） |
+| **导出的启动脚本会坏掉** | `to_command_line` 只在"含空格"时加双引号。①Unix 双引号里 `$` 仍会展开（模组路径/参数里的 `$` 被吃掉）；②Windows 批处理里 `%` 当变量、`&` 切断命令；③带单引号的参数直接破坏语法 | 新增 `quote_arg()` 按平台转义：Unix 用单引号（`'` 用 `'\''` 拼接），Windows 一律引号 + 内部引号翻倍；批处理里 `%` → `%%`。`to_command_line` 改为逐参数调用它 |
+| **脚本能否真的跑** | 没验证过 | `examples/script_probe`：目录带空格+中文、参数里带 `$HOME`，导出脚本后用 `bash` 真跑 → 输出 `FOO=$HOME 的值`（`$` 未展开）、`SCRIPT-END`、退出码 0 → 「✓ 导出的脚本可执行，且 $ 未被展开」 |
 | **Windows 上无法覆盖损坏文件** | 提交临时文件用 `std::fs::rename`，Windows 下不能覆盖已存在文件 → 「补全文件」修损坏 jar 会直接失败（Unix 正常，所以本机测不出来） | 新增 `commit_part()`：先尽力删目标再 rename，失败则退回复制并清理 part。**端到端测试** `corrupt_target_is_redownloaded`：目标预置为损坏内容 + sha1 不符 → 本地 HTTP 重新下载 → 断言内容被替换 |
 | **旧任务的完成消息关掉新任务面板** | `Msg::Done` 无条件 `self.task = None`。任务 A 还在跑时启动任务 B，A 迟到的完成消息会把 B 的进度面板清掉（B 其实还在下） | `should_clear_task(当前标题, 完成标题)` 做归属判定；新增统一入口 `begin_task()`：开始新任务前先 `cancel()` 旧任务并记日志（避免两个下载并行抢带宽）。10 处 `Task::new + self.task = Some(...)` 全部改为走该入口 |
 | **筛选后详情与列表不一致** | 用「收藏」筛选或隐藏版本后，右侧详情仍显示列表里看不到的版本 | `clamp_visible_selection`：选中项不在可见集合时跳到第一个可见项；空集合保持原值。单测 3 组 |

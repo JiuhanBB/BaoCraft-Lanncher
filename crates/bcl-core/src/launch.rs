@@ -46,6 +46,10 @@ impl LaunchPlan {
         let cmd = self.to_command_line();
         let cwd = self.cwd.to_string_lossy();
         if cfg!(windows) {
+            // 批处理里 % 会被当成变量展开，必须写成 %%；
+            // 顺带把 cd 的路径也走一遍转义（含 & 的目录名不会切断命令）
+            let cmd = cmd.replace('%', "%%");
+            let cwd = cwd.replace('%', "%%");
             format!("@echo off\r\nchcp 65001 >nul\r\ncd /d \"{cwd}\"\r\n{cmd}\r\npause\r\n")
         } else {
             format!("#!/usr/bin/env bash\n# 由 BCL 生成\ncd \"{cwd}\" || exit 1\nexec {cmd}\n")
@@ -67,23 +71,37 @@ impl LaunchPlan {
         Ok(())
     }
 
-    /// 便于粘贴到终端复现的命令行。
+    /// 便于粘贴到终端复现的命令行（按平台正确转义）。
     pub fn to_command_line(&self) -> String {
-        let mut s = String::new();
-        s.push('"');
-        s.push_str(&self.java.to_string_lossy());
-        s.push('"');
+        let mut parts: Vec<String> = Vec::with_capacity(self.args.len() + 1);
+        parts.push(quote_arg(&self.java.to_string_lossy()));
         for arg in &self.args {
-            s.push(' ');
-            if arg.contains(' ') {
-                s.push('"');
-                s.push_str(arg);
-                s.push('"');
-            } else {
-                s.push_str(arg);
-            }
+            parts.push(quote_arg(arg));
         }
-        s
+        parts.join(" ")
+    }
+}
+
+/// 把一个参数按当前平台正确转义。
+///
+/// 之前只在「含空格」时加双引号，带 `$`、`` ` ``、`%`、`&` 的参数会直接坏掉：
+/// * Unix 的双引号里 `$` 仍会展开（例如模组路径里的 `$`）；
+/// * Windows 的批处理里 `%` 会当变量、`&` 会切断命令。
+pub fn quote_arg(arg: &str) -> String {
+    if cfg!(windows) {
+        // 一律加引号，内部的双引号用两个表示
+        format!("\"{}\"", arg.replace('"', "\"\""))
+    } else {
+        // 只含安全字符时不加引号，便于阅读
+        let safe = !arg.is_empty()
+            && arg
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_./:=+,@{}[]".contains(c));
+        if safe {
+            arg.to_string()
+        } else {
+            format!("'{}'", arg.replace('\'', "'\\''"))
+        }
     }
 }
 
@@ -1423,6 +1441,63 @@ mod tests {
                 "Java {m} 不该再传 ZGenerational"
             );
             assert!(a.iter().any(|x| x == "-XX:+UseZGC"));
+        }
+    }
+
+    #[test]
+    fn quote_arg_handles_special_characters() {
+        if cfg!(windows) {
+            // Windows：一律加引号，内部引号翻倍
+            assert_eq!(quote_arg("a b"), "\"a b\"");
+            assert_eq!(quote_arg(r#"x"y"#), "\"x\"\"y\"");
+        } else {
+            // Unix：安全字符不加引号
+            assert_eq!(quote_arg("-Xmx2G"), "-Xmx2G");
+            assert_eq!(
+                quote_arg("/home/u/.minecraft/versions/1.20.1"),
+                "/home/u/.minecraft/versions/1.20.1"
+            );
+            // 含空格 → 单引号
+            assert_eq!(quote_arg("a b"), "'a b'");
+            // 含 $ → 必须单引号，否则会被 shell 展开
+            assert_eq!(quote_arg("-Dfoo=$HOME"), "'-Dfoo=$HOME'");
+            // 含单引号 → 用 '\'' 拼接
+            assert_eq!(quote_arg("it's"), "'it'\\''s'");
+            // 空串也要能表示
+            assert_eq!(quote_arg(""), "''");
+        }
+    }
+
+    #[test]
+    fn script_quotes_java_and_args() {
+        let plan = LaunchPlan {
+            java: std::path::PathBuf::from("/opt/jdk 21/bin/java"),
+            args: vec!["-Dfoo=$HOME".into(), "--username".into(), "Steve".into()],
+            cwd: std::path::PathBuf::from("/tmp/我的 世界"),
+            main_class: "Main".into(),
+            classpath: vec![],
+            natives_dir: std::path::PathBuf::from("/tmp/n"),
+            priority: 1,
+            ram_mb: 2048,
+        };
+        let line = plan.to_command_line();
+        if cfg!(windows) {
+            assert!(line.contains("\"/opt/jdk 21/bin/java\""), "{line}");
+        } else {
+            assert!(line.contains("'/opt/jdk 21/bin/java'"), "{line}");
+            assert!(
+                line.contains("'-Dfoo=$HOME'"),
+                "含 $ 的参数必须单引号：{line}"
+            );
+            assert!(line.contains("--username Steve"), "{line}");
+        }
+        let script = plan.to_script();
+        if cfg!(windows) {
+            assert!(script.contains("chcp 65001"));
+            assert!(script.contains("cd /d"));
+        } else {
+            assert!(script.starts_with("#!/usr/bin/env bash"));
+            assert!(script.contains("cd \"/tmp/我的 世界\""));
         }
     }
 }
