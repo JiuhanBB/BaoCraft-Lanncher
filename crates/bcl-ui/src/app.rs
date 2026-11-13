@@ -283,6 +283,10 @@ pub struct App {
     pub help_query: String,
     pub help_open: Option<bcl_core::help::HelpEntry>,
     pub help_entries: Vec<bcl_core::help::HelpEntry>,
+    /// 整合包导出配置窗口
+    pub export_open: bool,
+    pub export_config: bcl_core::export::ExportConfig,
+    pub export_rules_available: Vec<String>,
     launcher_visible_mode: i64,
     pending_minimize: bool,
     pending_hide: bool,
@@ -460,6 +464,9 @@ impl App {
             help_query: String::new(),
             help_open: None,
             help_entries: Vec::new(),
+            export_open: false,
+            export_config: bcl_core::export::ExportConfig::default(),
+            export_rules_available: Vec::new(),
             launcher_visible_mode: 5,
             pending_minimize: false,
             pending_hide: false,
@@ -1009,6 +1016,44 @@ impl App {
     }
 
     /// 把当前版本导出成 zip。
+    /// 打开整合包导出配置窗口（PCL PageInstanceExport）。
+    pub fn open_export_config(&mut self) {
+        let Some(inst) = self.current_instance().cloned() else {
+            self.hint_error("请先选择一个版本");
+            return;
+        };
+        self.export_config =
+            bcl_core::export::ExportConfig::load(&bcl_core::export::config_path(&inst.dir));
+        if self.export_config.name.is_empty() {
+            self.export_config.name = inst.display_name();
+        }
+        self.export_rules_available = bcl_core::export::scan_rules(&inst.dir);
+        self.export_open = true;
+    }
+
+    /// 按当前配置真正导出整合包。
+    pub fn run_export(&mut self) {
+        let Some(inst) = self.current_instance().cloned() else {
+            return;
+        };
+        let _ = self
+            .export_config
+            .save(&bcl_core::export::config_path(&inst.dir));
+        let target = bcl_core::paths::PATHS.base.join(format!(
+            "{}.zip",
+            bcl_core::paths::sanitize_file_name(&self.export_config.name)
+        ));
+        match bcl_core::export::export_with_config(&inst.dir, &target, &self.export_config) {
+            Ok(count) => {
+                self.hint_success(format!("已导出 {count} 个文件到 {}", target.display()));
+                let _ = bcl_core::util::open_folder(&bcl_core::paths::PATHS.base);
+                self.export_open = false;
+            }
+            Err(e) => self.hint_error(bcl_core::error::display_error(&e)),
+        }
+    }
+
+    /// 快速导出（跳过配置，打包整个版本目录）。
     pub fn export_instance(&mut self) {
         let Some(inst) = self.current_instance().cloned() else {
             self.hint_error("请先选择一个版本");
@@ -1801,6 +1846,18 @@ impl App {
         let mut mod_files: Vec<std::path::PathBuf> = Vec::new();
         let mut logs: Vec<std::path::PathBuf> = Vec::new();
         let mut other: Vec<std::path::PathBuf> = Vec::new();
+        // PCL：浏览器下载栏拖入的 file:/// 文本要转成本地路径
+        let extra_paths: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.bytes().ok())
+                .map(|b| String::from_utf8_lossy(&b).to_string())
+                .filter_map(|t| bcl_core::util::file_url_to_path(&t))
+                .collect()
+        });
+        let mut dropped = dropped;
+        dropped.extend(extra_paths);
         for path in dropped {
             let name = path
                 .file_name()
@@ -3299,6 +3356,100 @@ impl App {
         }
     }
 
+    /// 整合包导出配置窗口（PCL PageInstanceExport）。
+    fn export_window(&mut self, ctx: &egui::Context, p: Palette) {
+        if !self.export_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("导出整合包")
+            .open(&mut open)
+            .title_bar(false)
+            .frame(widgets::dialog_frame(p))
+            .collapsible(false)
+            .resizable(true)
+            .default_size([520.0, 560.0])
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(RichText::new("导出整合包").size(16.0).strong().color(p.text));
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("按 PCL 的勾选式文件规则打包，配置会保存在版本目录")
+                        .size(11.5)
+                        .color(p.text_faint),
+                );
+                ui.add_space(8.0);
+                widgets::text_input(ui, p, &mut self.export_config.name, "整合包名称", 320.0);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    widgets::text_input(ui, p, &mut self.export_config.version, "版本", 140.0);
+                    widgets::text_input(ui, p, &mut self.export_config.author, "作者", 160.0);
+                });
+                widgets::text_input(
+                    ui,
+                    p,
+                    &mut self.export_config.description,
+                    "描述（可选）",
+                    400.0,
+                );
+                ui.add_space(10.0);
+                ui.label(RichText::new("打包内容").size(13.0).strong().color(p.text));
+                ui.add_space(4.0);
+                let mut include_mods = self.export_config.include_mods;
+                if widgets::toggle(ui, p, &mut include_mods, "内嵌 Mod 文件（否则只写索引）")
+                    .changed()
+                {
+                    self.export_config.include_mods = include_mods;
+                }
+                let rules = self.export_rules_available.clone();
+                ui.horizontal_wrapped(|ui| {
+                    for rule in &rules {
+                        let mut selected = self.export_config.rules.contains(rule);
+                        if ui.checkbox(&mut selected, RichText::new(rule).size(11.5)).changed() {
+                            if selected {
+                                if !self.export_config.rules.contains(rule) {
+                                    self.export_config.rules.push(rule.clone());
+                                }
+                            } else {
+                                self.export_config.rules.retain(|r| r != rule);
+                            }
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("黑名单（跳过）：Quark Programmer Art / EuphoriaPatches / PCL2 Skin / 临时文件")
+                        .size(11.0)
+                        .color(p.text_faint),
+                );
+                ui.label(
+                    RichText::new("注意：二次分发 Mod 时请遵守各自的许可证。")
+                        .size(11.0)
+                        .color(p.warning),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if widgets::primary_button(ui, p, "导出").clicked() {
+                        self.run_export();
+                    }
+                    if widgets::ghost_button(ui, p, "保存配置").clicked() {
+                        if let Some(inst) = self.current_instance() {
+                            let _ = self
+                                .export_config
+                                .save(&bcl_core::export::config_path(&inst.dir));
+                            self.hint_success("已保存导出配置");
+                        }
+                    }
+                    if widgets::ghost_button(ui, p, "关闭").clicked() {
+                        self.export_open = false;
+                    }
+                });
+            });
+        if !open {
+            self.export_open = false;
+        }
+    }
+
     /// 崩溃分析窗口。
     fn crash_window(&mut self, ctx: &egui::Context, p: Palette) {
         if !self.show_crash {
@@ -3577,6 +3728,7 @@ impl eframe::App for App {
         self.crash_window(&ctx, p);
         self.launch_error_window(&ctx, p);
         self.ms_login_window(&ctx, p);
+        self.export_window(&ctx, p);
         let sheet_h = if self.sheet_height > 4.0 {
             self.sheet_height + 12.0
         } else {

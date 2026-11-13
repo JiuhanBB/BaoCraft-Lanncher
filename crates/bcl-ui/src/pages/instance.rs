@@ -333,6 +333,9 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 app.instance_action_text = inst.id.clone();
             }
             if widgets::ghost_button(ui, p, "导出").clicked() {
+                app.open_export_config();
+            }
+            if widgets::ghost_button(ui, p, "快速导出").clicked() {
                 app.export_instance();
             }
             if widgets::ghost_button(ui, p, "启动脚本").clicked() {

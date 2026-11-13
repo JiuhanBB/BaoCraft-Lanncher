@@ -288,6 +288,69 @@ where
 // 外部程序
 // ---------------------------------------------------------------------------
 
+/// 把浏览器拖入的 `file:///` 文本转成本地路径（PCL `DragHelper` 的等价物）。
+pub fn file_url_to_path(text: &str) -> Option<std::path::PathBuf> {
+    let t = text.trim().trim_matches('"');
+    let rest = t.strip_prefix("file:///")?;
+    // file:///tmp/x 的第三个斜杠是根目录，rest 是 "tmp/x"，要补回前导 /
+    let rest = format!("/{rest}");
+    // 百分号解码
+    let mut bytes = Vec::new();
+    let raw = rest.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            let hex = &rest[i + 1..i + 3];
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                bytes.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    let path = String::from_utf8_lossy(&bytes);
+    let p = std::path::PathBuf::from(path.as_ref());
+    p.is_file().then_some(p)
+}
+
+/// 系统诊断信息（PCL `FeedbackInfo` 的等价物），用于反馈时写进日志。
+pub fn system_diagnostics() -> Vec<String> {
+    let mut out = vec![
+        format!("BCL 版本：{}", crate::VERSION),
+        format!(
+            "操作系统：{} {} {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            std::env::consts::FAMILY
+        ),
+        format!("Minecraft 平台名：{}", crate::paths::os_name()),
+        format!("游戏目录：{}", crate::paths::PATHS.game.display()),
+        format!("配置目录：{}", crate::paths::PATHS.appdata.display()),
+        format!("程序目录：{}", crate::paths::PATHS.base.display()),
+        format!("可用内存：{} MB", crate::memory::available_mb()),
+        format!(
+            "Rust 版本：{}",
+            option_env!("CARGO_PKG_RUST_VERSION").unwrap_or("unknown")
+        ),
+    ];
+    out.push(format!(
+        "游戏目录可写：{}",
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(crate::paths::PATHS.game.join(".bcl-write-test"))
+            .map(|_| {
+                let _ = std::fs::remove_file(crate::paths::PATHS.game.join(".bcl-write-test"));
+                "是"
+            })
+            .unwrap_or("否")
+    ));
+    out
+}
+
 /// 用系统默认程序打开 URL。
 pub fn open_url(url: &str) -> Result<()> {
     open_target(url)
@@ -379,6 +442,22 @@ pub fn copy_to_clipboard(text: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn file_url_decodes_spaces_and_cjk() {
+        let dir = std::env::temp_dir().join(format!("bcl-fileurl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("我的 mod.jar");
+        std::fs::write(&file, b"x").unwrap();
+        let encoded = format!(
+            "file:///{}/%E6%88%91%E7%9A%84%20mod.jar",
+            dir.to_string_lossy().trim_start_matches('/')
+        );
+        assert_eq!(file_url_to_path(&encoded), Some(file));
+        assert_eq!(file_url_to_path("not-a-url"), None);
+        assert_eq!(file_url_to_path("file:///no/such/file"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]
