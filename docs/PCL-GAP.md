@@ -33,12 +33,12 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | A7 | 进程优先级（高/中/低） | `LaunchArgumentPriority` | ✅ | Windows creation_flags / Unix nice(2) | |
 | A8 | 启动器可见性 5 档 | `LaunchArgumentVisible` | ✅ | ViewportCommand Visible/Minimized/Close |
 | A9 | 窗口模式 5 档 | `LaunchArgumentWindowType` | ✅ | 全屏/最大化/自定义尺寸 |
-| A10 | 游戏窗口标题 | `LaunchArgumentTitle` | ✅ | 全局+版本级，支持标记 |
+| A10 | 游戏窗口标题 | `LaunchArgumentTitle` | 🚧 | 设置项在，但 vanilla 无 `--title` 参数（PCL 靠 Java agent），目前**不会真的改标题**，也不再传非法参数 |
 | A11 | 主界面自定义信息 | `LaunchArgumentInfo` | ✅ | `-Dbcl.customInfo=` 注入 | |
 | A12 | **智能 GC 5 策略**（ZGC/分代 ZGC/G1/不指定/调优 G1）+ 按 Java 版本自动降级 + 先清除旧 GC 参数 | `LaunchAdvanceGC` / `VersionAdvanceGC` | ✅ | `GcStrategy` 5 档 + Java 版本降级 + 清除旧 GC 参数 + 设置页下拉 |
 | A13 | 全局 + 版本两级启动前命令（**版本不覆盖全局，先全局后版本**）+ 各自等待开关 | `LaunchAdvanceRun` / `VersionAdvanceRun` / `*RunWait` | ✅ | 先全局后版本顺序执行（等待开关未做） |
 | A14 | 启动后命令 | — | ✅ | `LaunchArgumentRunCommandAfter` |
-| A15 | 禁用 JLW / LUA / SSL 证书验证 | `LaunchAdvanceDisableJLW` 等 | ✅ | JLW 中文路径修复（自定义 javaagent 自动禁用）、LUA 3.4.1 注入、SSL 开关；高性能 GPU 注册表属 Windows 特有 | |
+| A15 | 禁用 JLW / LUA / SSL 证书验证 | `LaunchAdvanceDisableJLW` 等 | 🚧 | 之前只是塞了个无效的 `-Doolloo.jlw.tmpdir`（假实现）。现在改为真实有效行为：Java<18 补 `sun.jnu.encoding`、自定义 `-javaagent` 时不干扰；**未打包 JavaWrapper agent**，Windows 老版 Java 的中文参数仍需 agent 才能根治 |
 | A16 | 30+ 替换标记 | — | ✅ | `markers.rs`，含 `{setup:KEY}` 敏感过滤、`{variable:}`、路径加引号 |
 | A17 | 导出启动脚本（走同一流水线） | — | ✅ | `LaunchPlan::to_script/save_script`，版本页「启动脚本」按钮 | |
 | A18 | 检测游戏窗口已启动（日志判定） | ✅ | `looks_like_started` 接线，记录标题与状态；任务栏进度属平台特性未做 |
@@ -459,6 +459,16 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 项 | 说明 |
 |---|---|
 | N1 译名 | 新增 `translate.rs`：内置 60+ 常见 Mod/光影/资源包中文名，`normalize` + 候选回退（`sodium-fabric-0.5.8.jar` → `钠`），用户 `translate.json` 覆盖优先；MCIM 在本机解析到代理 fake-IP 不可达，故设计为离线优先 + 可选远程。真机验证：资源包落盘为 `[钠 汉化包] SodiumTranslations.zip`；原名已含译名时不重复叠加（`ReShaded …zip` 保持原样） |
+
+### Round 11 已修（启动参数三个真问题）
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| **自动进服（1.20+）** | 一直用 `--server/--port` | 按 PCL 的 `ReleaseTime > 2023-05-04` 判定改用 `--quickPlayMultiplayer host:port`（`needs_quick_play`），1.20+ 才能真正进服 |
+| **窗口尺寸（1.13+）** | 现代版本只在 `json.arguments.is_none()` 时补 `--width/--height`，而 1.13+ 的这两条挂在 `has_custom_resolution` 规则下会被过滤 → **设置里的窗口大小对 1.13+ 完全无效** | 始终补上并去重（`remove_option`），全屏时抑制；新增两个测试覆盖「去重」与「全屏不传尺寸」 |
+| **`--title`** | 把 `--title` 传给游戏 | vanilla 没有这个参数（可能触发 UnrecognizedOptionException）。改为不传 + debug 日志，A10 降级为 🚧 |
+| JLW | 只加了 `-Doolloo.jlw.tmpdir`，没有 agent，等于假实现 | 去掉假参数，改为 Java<18 补 `sun.jnu.encoding`（真实有效），并在文档标明 agent 未打包 |
+| 实例列表缓存 | 计划做 PCL 的 `InitMcInstanceListWithCache` | **实测 41 个版本 load 仅 44ms**（`examples/scan_bench`），不值得加缓存复杂度，明确不做 |
 
 ### 非 UI 对齐现状（Round 10 末）
 

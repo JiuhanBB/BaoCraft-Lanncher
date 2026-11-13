@@ -90,6 +90,36 @@ impl LaunchPlan {
 /// GC 策略（对标 PCL 的 `LaunchAdvanceGC` 五档）。
 ///
 /// PCL 会先**清除**用户/版本 JSON 里已有的 GC 参数，再按 Java 版本注入；
+/// 删除 `--opt value` 形式的选项（连同它的值）。
+fn remove_option(args: &mut Vec<String>, opt: &str) {
+    while let Some(i) = args.iter().position(|a| a == opt) {
+        args.remove(i);
+        if i < args.len() {
+            args.remove(i);
+        }
+    }
+}
+
+/// 自动进服是否需要 QuickPlay（对应 PCL 的 `ReleaseTime > 2023-05-04` 判断）。
+///
+/// Minecraft 1.20 起 `--server/--port` 不再自动进入服务器，必须用
+/// `--quickPlayMultiplayer host:port`。没有发布时间的老版本一律走旧参数。
+pub fn needs_quick_play(release_time: Option<&str>) -> bool {
+    let Some(text) = release_time else {
+        return false;
+    };
+    // 形如 2023-06-12T10:00:00+08:00；只比较年月日
+    let date = text.split('T').next().unwrap_or("");
+    let mut parts = date.split('-');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i32>(), m.parse::<u32>(), d.parse::<u32>()) else {
+        return false;
+    };
+    (y, m, d) > (2023, 5, 4)
+}
+
 /// 生成编码相关的 `-D` 参数（对应 PCL `ModLaunch.vb` 的编码处理）。
 ///
 /// * Java 19 起 `sun.stdout.encoding` 改名为 `stdout.encoding`；
@@ -421,12 +451,22 @@ pub fn build_plan(
     // 用户自定义
     args.extend(extra_jvm.iter().cloned());
 
-    // A15：JLW（Java Launch Wrapper）—— 修复 Java 18- 中文路径启动失败。
-    // PCL 在用户已有自定义 javaagent 时会自动禁用 JLW，这里照搬。
+    // A15：JLW（Java Launch Wrapper）—— PCL 用它修复 Java 18- 下命令行参数
+    // 被系统代码页破坏的问题（JDK-8272352），需要配套的 `JavaWrapper.jar`。
+    //
+    // BCL 没有打包那个 Java agent，所以**不能**假装启用它：
+    // 这里只做两件真实有效的事 ——
+    //   1. 用户已自带 `-javaagent` 时不干扰（与 PCL 一致）；
+    //   2. 对 Java 18 以下补上 `sun.jnu.encoding`，缓解中文路径/参数乱码。
+    // 真正的 agent 注入留待后续（见 docs/PCL-GAP.md A15）。
     let has_custom_agent = extra_jvm.iter().any(|a| a.contains("-javaagent"));
     let use_jlw = !params.disable_jlw && !has_custom_agent;
-    if use_jlw {
-        args.push(format!("-Doolloo.jlw.tmpdir={}", PATHS.base.display()));
+    if use_jlw
+        && params.gc_java_major > 0
+        && params.gc_java_major < 18
+        && !args.iter().any(|a| a.starts_with("-Dsun.jnu.encoding="))
+    {
+        args.push("-Dsun.jnu.encoding=UTF-8".to_string());
     }
     // A15：LUA（LWJGL Unsafe Agent）—— 仅当依赖里含 lwjgl 3.4.1 时才注入
     let has_lwjgl_341 = json
@@ -466,28 +506,37 @@ pub fn build_plan(
         }
     }
 
-    // 分辨率（老版本没有 arguments 时才需要手动补）
-    if json.arguments.is_none() {
+    // 分辨率：**必须**由启动器补，不能只靠版本 JSON。
+    //
+    // 现代版本（1.13+）的 `--width/--height` 挂在 `rules: has_custom_resolution`
+    // 下，游戏不会自己声明这个 feature，于是那两条参数会被规则过滤掉 ——
+    // 结果就是「设置里改了窗口大小但游戏还是 854×480」。PCL 的做法是永远补上、
+    // 之后去重（ModLaunch.vb:1412），这里照做：先删掉已有项，再追加我们的值。
+    let (w, h) = if params.maximized {
+        // Minecraft 没有 --maximized，用较大的默认值近似
+        (1920u32, 1080u32)
+    } else {
+        (params.window_width, params.window_height)
+    };
+    if !params.fullscreen {
+        remove_option(&mut args, "--width");
+        remove_option(&mut args, "--height");
         args.push("--width".to_string());
-        args.push(params.window_width.to_string());
+        args.push(w.to_string());
         args.push("--height".to_string());
-        args.push(params.window_height.to_string());
+        args.push(h.to_string());
     }
 
+    // 自定义窗口标题：vanilla 没有 `--title` 参数（PCL 是靠 Java agent 调
+    // SetWindowText 实现的）。这里不能把非法参数塞给游戏，否则可能触发
+    // UnrecognizedOptionException；只记录意图，等 JLW agent 落地后再真正生效。
     if let Some(title) = &params.title {
         if !title.trim().is_empty() {
-            args.push("--title".to_string());
-            args.push(title.clone());
+            log::debug!("自定义窗口标题「{title}」需要 JLW agent，当前版本忽略");
         }
     }
     if params.fullscreen {
         args.push("--fullscreen".to_string());
-    } else if params.maximized {
-        // Minecraft 没有 --maximized，用屏幕分辨率近似
-        args.push("--width".to_string());
-        args.push("1920".to_string());
-        args.push("--height".to_string());
-        args.push("1080".to_string());
     }
     if let Some(info) = &params.custom_info {
         if !info.trim().is_empty() && !info.contains(['"', '\'']) {
@@ -497,15 +546,23 @@ pub fn build_plan(
     }
 
     if let Some(server) = &params.server {
-        if !server.trim().is_empty() {
-            let (host, port) = match server.split_once(':') {
-                Some((h, p)) => (h.to_string(), p.to_string()),
-                None => (server.clone(), "25565".to_string()),
-            };
-            args.push("--server".to_string());
-            args.push(host);
-            args.push("--port".to_string());
-            args.push(port);
+        let server = server.trim();
+        if !server.is_empty() {
+            // PCL ModLaunch.vb:1487 —— 2023-05-04 之后发布的版本（1.20+）改用
+            // QuickPlay，`--server/--port` 在新版本已不会自动连接。
+            if needs_quick_play(json.release_time.as_deref()) {
+                args.push("--quickPlayMultiplayer".to_string());
+                args.push(server.to_string());
+            } else {
+                let (host, port) = match server.split_once(':') {
+                    Some((h, p)) => (h.to_string(), p.to_string()),
+                    None => (server.to_string(), "25565".to_string()),
+                };
+                args.push("--server".to_string());
+                args.push(host);
+                args.push("--port".to_string());
+                args.push(port);
+            }
         }
     }
 
@@ -918,7 +975,8 @@ mod tests {
         };
         let plan = build_plan(&inst, &json, &java, &auth, &params).unwrap();
         assert!(plan.args.iter().any(|a| a == "--fullscreen"));
-        assert!(plan.args.iter().any(|a| a == "--title"));
+        // --title 不是 vanilla 参数，现在不再传给游戏（等 JLW agent）
+        assert!(!plan.args.iter().any(|a| a == "--title"));
         assert!(plan.args.iter().any(|a| a.contains("bcl.customInfo")));
         assert_eq!(plan.priority, 2);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1036,5 +1094,229 @@ mod tests {
         // 非法字节不 panic，得到替换字符或可读文本
         let bad = [0xFFu8, 0xFE, 0x00];
         let _ = decode_line(&bad);
+    }
+    #[test]
+    fn quick_play_boundary_matches_pcl() {
+        // 2023-05-04 之后（1.20+）用 QuickPlay
+        assert!(needs_quick_play(Some("2023-06-12T10:00:00+08:00")));
+        assert!(needs_quick_play(Some("2024-01-01T00:00:00+08:00")));
+        // 更早的版本用 --server/--port
+        assert!(!needs_quick_play(Some("2023-05-04T00:00:00+08:00")));
+        assert!(!needs_quick_play(Some("2021-01-15T00:00:00+08:00")));
+        assert!(!needs_quick_play(Some("2017-09-18T08:39:46+08:00")));
+        // 缺失或格式不对时不冒险
+        assert!(!needs_quick_play(None));
+        assert!(!needs_quick_play(Some("")));
+        assert!(!needs_quick_play(Some("unknown")));
+    }
+    #[test]
+    fn build_plan_uses_quickplay_for_new_versions() {
+        let params = LaunchParams {
+            ram_mb: 2048,
+            window_width: 854,
+            window_height: 480,
+            server: Some("mc.example.com:25565".into()),
+            ..Default::default()
+        };
+        let auth = crate::auth::offline("Steve");
+
+        // 1.20 (2023-06) → --quickPlayMultiplayer host:port
+        let new_json = VersionJson {
+            id: "1.20.1".into(),
+            main_class: Some("net.minecraft.client.main.Main".into()),
+            release_time: Some("2023-06-12T10:00:00+08:00".into()),
+            ..Default::default()
+        };
+        // 需要一个真实存在的 jar，否则 classpath 为空会直接拒绝
+        let dir = std::env::temp_dir().join(format!("bcl-qp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.20.1.jar"), b"jar").unwrap();
+        let inst = Instance::new("1.20.1", &dir);
+        let plan = build_plan(&inst, &new_json, Path::new("/usr/bin/java"), &auth, &params)
+            .expect("应能构建计划");
+        let i = plan.args.iter().position(|a| a == "--quickPlayMultiplayer");
+        assert!(i.is_some(), "1.20 应使用 QuickPlay：{:?}", plan.args);
+        assert_eq!(
+            plan.args.get(i.unwrap() + 1).map(String::as_str),
+            Some("mc.example.com:25565")
+        );
+        assert!(!plan.args.iter().any(|a| a == "--server"));
+
+        // 1.16.5 (2021) → 仍用 --server + --port
+        let old_json = VersionJson {
+            id: "1.16.5".into(),
+            main_class: Some("net.minecraft.client.main.Main".into()),
+            release_time: Some("2021-01-15T00:00:00+08:00".into()),
+            ..Default::default()
+        };
+        std::fs::write(dir.join("1.16.5.jar"), b"jar").unwrap();
+        let old_inst = Instance::new("1.16.5", &dir);
+        let old_plan = build_plan(
+            &old_inst,
+            &old_json,
+            Path::new("/usr/bin/java"),
+            &auth,
+            &params,
+        )
+        .expect("应能构建计划");
+        let si = old_plan.args.iter().position(|a| a == "--server");
+        assert!(si.is_some(), "老版本应使用 --server：{:?}", old_plan.args);
+        assert_eq!(
+            old_plan.args.get(si.unwrap() + 1).map(String::as_str),
+            Some("mc.example.com")
+        );
+        assert!(old_plan.args.iter().any(|a| a == "--port"));
+        assert!(!old_plan.args.iter().any(|a| a == "--quickPlayMultiplayer"));
+    }
+    #[test]
+    fn jlw_does_not_fake_java_agent() {
+        let dir = std::env::temp_dir().join(format!("bcl-jlw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.16.5.jar"), b"fake").unwrap();
+        let inst = crate::instance::Instance::new("1.16.5", &dir);
+        let json: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.16.5","mainClass":"net.minecraft.client.main.Main",
+                "minecraftArguments":"--username ${auth_player_name}"}"#,
+        )
+        .unwrap();
+
+        // 默认（无自定义 agent）：不应出现任何 JavaWrapper/jlw 的假参数
+        let plan = build_plan(
+            &inst,
+            &json,
+            &std::path::PathBuf::from("/opt/jdk/bin/java"),
+            &crate::auth::offline("Steve"),
+            &LaunchParams::default(),
+        )
+        .unwrap();
+        assert!(
+            !plan.args.iter().any(|a| a.contains("oolloo.jlw")),
+            "不应伪造 JLW 参数：{:?}",
+            plan.args
+        );
+        assert!(
+            !plan.args.iter().any(|a| a.contains("JavaWrapper")),
+            "没有 agent jar 就不该注入：{:?}",
+            plan.args
+        );
+
+        // Java 8 + 未禁用 JLW → 补 sun.jnu.encoding 缓解乱码
+        let mut p8 = LaunchParams {
+            gc_java_major: 8,
+            ..Default::default()
+        };
+        let plan8 = build_plan(
+            &inst,
+            &json,
+            &std::path::PathBuf::from("/opt/jdk/bin/java"),
+            &crate::auth::offline("Steve"),
+            &p8,
+        )
+        .unwrap();
+        assert!(plan8.args.iter().any(|a| a == "-Dsun.jnu.encoding=UTF-8"));
+
+        // 用户禁用 JLW → 不加该参数
+        p8.disable_jlw = true;
+        let plan_off = build_plan(
+            &inst,
+            &json,
+            &std::path::PathBuf::from("/opt/jdk/bin/java"),
+            &crate::auth::offline("Steve"),
+            &p8,
+        )
+        .unwrap();
+        assert!(!plan_off
+            .args
+            .iter()
+            .any(|a| a == "-Dsun.jnu.encoding=UTF-8"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn window_size_always_applied_and_deduplicated() {
+        let dir = std::env::temp_dir().join(format!("bcl-win-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.20.1.jar"), b"fake").unwrap();
+        let inst = crate::instance::Instance::new("1.20.1", &dir);
+        // 现代格式：game 参数里已经带了一组 --width/--height（rules 之外的情况）
+        let json: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.20.1","mainClass":"net.minecraft.client.main.Main",
+                "arguments":{"game":["--width","111","--height","222","--username","${auth_player_name}"]}}"#,
+        )
+        .unwrap();
+        let params = LaunchParams {
+            window_width: 1280,
+            window_height: 720,
+            ..Default::default()
+        };
+        let plan = build_plan(
+            &inst,
+            &json,
+            &std::path::PathBuf::from("/opt/jdk/bin/java"),
+            &crate::auth::offline("Steve"),
+            &params,
+        )
+        .unwrap();
+        let widths: Vec<&String> = plan.args.iter().filter(|a| *a == "--width").collect();
+        assert_eq!(widths.len(), 1, "只应剩一组 --width：{:?}", plan.args);
+        let i = plan.args.iter().position(|a| a == "--width").unwrap();
+        assert_eq!(plan.args[i + 1], "1280");
+        let j = plan.args.iter().position(|a| a == "--height").unwrap();
+        assert_eq!(plan.args[j + 1], "720");
+        assert!(!plan.args.iter().any(|a| a == "111" || a == "222"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fullscreen_suppresses_size_args() {
+        let dir = std::env::temp_dir().join(format!("bcl-winfs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.20.1.jar"), b"fake").unwrap();
+        let inst = crate::instance::Instance::new("1.20.1", &dir);
+        let json: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.20.1","mainClass":"net.minecraft.client.main.Main","arguments":{"game":[]}}"#,
+        )
+        .unwrap();
+        let params = LaunchParams {
+            fullscreen: true,
+            ..Default::default()
+        };
+        let plan = build_plan(
+            &inst,
+            &json,
+            &std::path::PathBuf::from("/opt/jdk/bin/java"),
+            &crate::auth::offline("Steve"),
+            &params,
+        )
+        .unwrap();
+        assert!(plan.args.iter().any(|a| a == "--fullscreen"));
+        assert!(!plan.args.iter().any(|a| a == "--width"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn custom_title_is_not_passed_to_game() {
+        let dir = std::env::temp_dir().join(format!("bcl-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.20.1.jar"), b"fake").unwrap();
+        let inst = crate::instance::Instance::new("1.20.1", &dir);
+        let json: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.20.1","mainClass":"net.minecraft.client.main.Main","arguments":{"game":[]}}"#,
+        )
+        .unwrap();
+        let params = LaunchParams {
+            title: Some("我的世界".into()),
+            ..Default::default()
+        };
+        let plan = build_plan(
+            &inst,
+            &json,
+            &std::path::PathBuf::from("/opt/jdk/bin/java"),
+            &crate::auth::offline("Steve"),
+            &params,
+        )
+        .unwrap();
+        // vanilla 不认 --title，传了可能直接崩
+        assert!(!plan.args.iter().any(|a| a == "--title"), "{:?}", plan.args);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
