@@ -444,6 +444,44 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             );
         }
 
+        // C2：组合兼容检查 —— 检查目标版本已有的加载器与准备安装的是否冲突
+        let parent = app
+            .instances
+            .iter()
+            .find(|i| i.id == app.loader_mc)
+            .cloned();
+        let existing: Vec<bcl_core::loaders::Component> = parent
+            .as_ref()
+            .map(|i| match i.loader {
+                LoaderKind::Fabric => vec![bcl_core::loaders::Component::Fabric],
+                LoaderKind::Quilt => vec![bcl_core::loaders::Component::Quilt],
+                LoaderKind::Forge => vec![bcl_core::loaders::Component::Forge],
+                LoaderKind::NeoForge => vec![bcl_core::loaders::Component::NeoForge],
+                _ => vec![],
+            })
+            .unwrap_or_default();
+        let wanted: Vec<bcl_core::loaders::Component> = match app.loader_kind {
+            LoaderKind::Fabric => vec![bcl_core::loaders::Component::Fabric],
+            LoaderKind::Quilt => vec![bcl_core::loaders::Component::Quilt],
+            LoaderKind::Forge => vec![bcl_core::loaders::Component::Forge],
+            LoaderKind::NeoForge => vec![bcl_core::loaders::Component::NeoForge],
+            _ => vec![],
+        };
+        let mut combo = existing.clone();
+        combo.extend(wanted.iter().copied());
+        combo.dedup();
+        let mc = parent
+            .as_ref()
+            .map(|i| i.mc_version.clone())
+            .unwrap_or_default();
+        let conflicts = bcl_core::loaders::check_compatibility(&combo, &mc);
+        if !conflicts.is_empty() {
+            ui.add_space(6.0);
+            for c in &conflicts {
+                ui.label(RichText::new(format!("✗ {c}")).size(11.5).color(p.danger));
+            }
+        }
+
         ui.add_space(12.0);
 
         ui.horizontal(|ui| {
@@ -492,7 +530,10 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
         ui.add_space(16.0);
 
-        let ready = !app.loader_mc.is_empty() && app.loader_pick.is_some() && app.task.is_none();
+        let ready = !app.loader_mc.is_empty()
+            && app.loader_pick.is_some()
+            && app.task.is_none()
+            && conflicts.is_empty();
         if widgets::primary_button_enabled(
             ui,
             p,

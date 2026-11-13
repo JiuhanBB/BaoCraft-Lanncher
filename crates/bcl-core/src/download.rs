@@ -693,8 +693,13 @@ impl ChunkFetcher {
             f.set_len(size)?;
         }
 
-        let chunk_size = size.div_ceil(threads as u64).max(1);
-        let ranges: Vec<(usize, u64, u64)> = (0..threads)
+        // B4：动态加减线程（工作窃取）。
+        // 切成 3 倍于并发数的分片放进共享队列，只启动 `threads` 个 worker；
+        // 快的 worker 会多取几片，慢的与失败重试的不会拖住整体 —— 等价于
+        // PCL 的 NetThread 动态加线程，但用更简单的 work-stealing 实现。
+        let n_chunks = (threads as u64 * 3).clamp(3, 64);
+        let chunk_size = size.div_ceil(n_chunks).max(1);
+        let ranges: Vec<(usize, u64, u64)> = (0..n_chunks as usize)
             .map(|i| {
                 let start = i as u64 * chunk_size;
                 let end = ((i as u64 + 1) * chunk_size).min(size);
@@ -710,43 +715,62 @@ impl ChunkFetcher {
             }
         }
 
+        // 共享队列：还没完成的分片
+        let queue: Arc<Mutex<Vec<(usize, u64, u64)>>> = Arc::new(Mutex::new(
+            ranges
+                .into_iter()
+                .filter(|(i, _, _)| !meta.done.contains(i))
+                .collect(),
+        ));
+        let results: Arc<Mutex<Vec<Result<usize, anyhow::Error>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
         let mut join_set = tokio::task::JoinSet::new();
-        for (index, start, end) in ranges {
-            if meta.done.contains(&index) {
-                continue;
-            }
+        for _ in 0..threads {
             let client = self.client.clone();
             let part = part.clone();
             let cancel = cancel.clone();
             let counter = counter.clone();
             let urls = file.urls.clone();
             let limiter = self.limiter.clone();
+            let queue = queue.clone();
+            let results = results.clone();
             join_set.spawn(async move {
-                fetch_range(
-                    &client, retry, &urls, &part, start, end, &cancel, &counter, &limiter,
-                )
-                .await
-                .map(|_| index)
+                loop {
+                    let (index, start, end) = {
+                        let mut q = queue.lock().unwrap();
+                        match q.pop() {
+                            Some(r) => r,
+                            None => break,
+                        }
+                    };
+                    let r = fetch_range(
+                        &client, retry, &urls, &part, start, end, &cancel, &counter, &limiter,
+                    )
+                    .await
+                    .map(|_| index);
+                    let failed = r.is_err();
+                    results.lock().unwrap().push(r);
+                    if failed {
+                        break; // 某一片彻底失败就停手，交给上层重试
+                    }
+                }
             });
         }
+        while join_set.join_next().await.is_some() {}
 
         let mut first_err: Option<anyhow::Error> = None;
-        while let Some(joined) = join_set.join_next().await {
-            match joined {
-                Ok(Ok(index)) => {
+        for r in results.lock().unwrap().drain(..) {
+            match r {
+                Ok(index) => {
                     meta.done.push(index);
                     if let Ok(text) = serde_json::to_string(&meta) {
                         let _ = std::fs::write(&meta_path, text);
                     }
                 }
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
                 Err(e) => {
                     if first_err.is_none() {
-                        first_err = Some(anyhow::Error::new(e).context("分片任务崩溃"));
+                        first_err = Some(e);
                     }
                 }
             }
