@@ -458,6 +458,24 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 |---|---|
 | N1 译名 | 新增 `translate.rs`：内置 60+ 常见 Mod/光影/资源包中文名，`normalize` + 候选回退（`sodium-fabric-0.5.8.jar` → `钠`），用户 `translate.json` 覆盖优先；MCIM 在本机解析到代理 fake-IP 不可达，故设计为离线优先 + 可选远程。真机验证：资源包落盘为 `[钠 汉化包] SodiumTranslations.zip`；原名已含译名时不重复叠加（`ReShaded …zip` 保持原样） |
 
+### Round 16 已修（启动标记补齐 + 真实版本 JSON 校验）
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| **`${libraries_directory}`** | 未替换。部分 Forge/加载器 JSON 用它 → 会把这个字面量当成路径塞进参数 | 与 `${library_directory}` 同值 |
+| **`${primary_jar}`** | 未替换 | 指向 `versions/<id>/<id>.jar`（PCL #6942 同款） |
+| **`${pure_directory}`** | 未替换 | 启动器自身目录（PCL 自定义标记，JLW 等场景用） |
+| 验证 | — | 新 `examples/launch_plan_check`：拉**真实 Mojang 版本 JSON**（1.20.1 / 1.6.4）构建启动计划，断言**零残留 `${...}` 占位符**，并核对主类、`--username`、进服方式、窗口尺寸 |
+
+实测输出：
+```
+1.20.1: 参数 52 个，主类 net.minecraft.client.main.Main，残留占位符 0 个
+  进服方式：--quickPlayMultiplayer   窗口：--width 1280 --height 720
+1.6.4: 参数 38 个，主类 net.minecraft.client.main.Main，残留占位符 0 个
+  进服方式：--server/--port          窗口：--width 1280 --height 720
+✓ 真实版本 JSON 下无残留占位符
+```
+
 ### Round 15 已修（MCBBS→OptiFine 链路 / 加载器串解析 / natives 残留）
 
 | 项 | 之前 | 现在 |

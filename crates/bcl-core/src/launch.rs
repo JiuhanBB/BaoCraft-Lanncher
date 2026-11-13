@@ -442,6 +442,13 @@ pub fn build_plan(
         assets_index_name: assets_index,
         natives_directory: natives_dir.to_string_lossy().to_string(),
         library_directory: PATHS.libraries().to_string_lossy().to_string(),
+        libraries_directory: PATHS.libraries().to_string_lossy().to_string(),
+        primary_jar: instance
+            .dir
+            .join(format!("{}.jar", instance.id))
+            .to_string_lossy()
+            .to_string(),
+        pure_directory: PATHS.base.to_string_lossy().to_string(),
         classpath: classpath
             .iter()
             .map(|p| p.to_string_lossy().to_string())
@@ -695,6 +702,12 @@ struct Substitution {
     assets_index_name: String,
     natives_directory: String,
     library_directory: String,
+    /// 部分 Forge 版本 JSON 用的是 `${libraries_directory}`（带 s）
+    libraries_directory: String,
+    /// 某些加载器/版本 JSON 用 `${primary_jar}` 指向版本 jar
+    primary_jar: String,
+    /// PCL 自定义标记：启动器自身目录（供 JLW 等使用）
+    pure_directory: String,
     classpath: String,
     classpath_separator: String,
     launcher_name: String,
@@ -709,7 +722,7 @@ struct Substitution {
 impl Substitution {
     fn apply(&self, arg: &str) -> String {
         let mut out = arg.to_string();
-        let pairs: [(&str, &str); 22] = [
+        let pairs: [(&str, &str); 25] = [
             ("${auth_player_name}", &self.auth_player_name),
             ("${auth_uuid}", &self.auth_uuid),
             ("${auth_access_token}", &self.auth_access_token),
@@ -723,6 +736,9 @@ impl Substitution {
             ("${assets_index_name}", &self.assets_index_name),
             ("${natives_directory}", &self.natives_directory),
             ("${library_directory}", &self.library_directory),
+            ("${libraries_directory}", &self.libraries_directory),
+            ("${primary_jar}", &self.primary_jar),
+            ("${pure_directory}", &self.pure_directory),
             ("${classpath}", &self.classpath),
             ("${classpath_separator}", &self.classpath_separator),
             ("${launcher_name}", &self.launcher_name),
@@ -933,6 +949,9 @@ mod tests {
             assets_index_name: "5".into(),
             natives_directory: "/n".into(),
             library_directory: "/l".into(),
+            libraries_directory: "/l".into(),
+            primary_jar: "/v/1.20.1.jar".into(),
+            pure_directory: "/p".into(),
             classpath: "/c".into(),
             classpath_separator: ":".into(),
             launcher_name: "BCL".into(),
@@ -946,6 +965,10 @@ mod tests {
         assert_eq!(s.apply("${auth_player_name}"), "Steve");
         assert_eq!(s.apply("--uuid ${auth_uuid}"), "--uuid abc");
         assert_eq!(s.apply("no-vars"), "no-vars");
+        // PCL 表里存在、我们之前漏掉的三个标记
+        assert_eq!(s.apply("${libraries_directory}"), "/l");
+        assert_eq!(s.apply("${primary_jar}"), "/v/1.20.1.jar");
+        assert_eq!(s.apply("${pure_directory}"), "/p");
     }
 
     #[tokio::test]
