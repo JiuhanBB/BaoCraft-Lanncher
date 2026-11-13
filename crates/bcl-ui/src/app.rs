@@ -271,6 +271,24 @@ pub enum DialogAction {
     Info,
 }
 
+/// 选择 Java 失败时的信息 + 建议安装的主版本。
+///
+/// 有了 `suggested_major`，"无法启动"弹窗里的「自动下载 Java」才能装对版本
+/// （例如 1.8.9 + OptiFine 需要 Java 8，而不是机器上已有的 Java 21）。
+struct JavaPickError {
+    message: String,
+    suggested_major: i32,
+}
+
+impl JavaPickError {
+    fn new(message: String, suggested_major: i32) -> Self {
+        Self {
+            message,
+            suggested_major: suggested_major.max(1),
+        }
+    }
+}
+
 pub struct App {
     pub rt: tokio::runtime::Runtime,
     tx: Sender<Msg>,
@@ -2048,7 +2066,7 @@ impl App {
         ) {
             Ok(j) => j,
             Err(e) => {
-                self.hint_error(e);
+                self.hint_error(e.message);
                 return;
             }
         };
@@ -2658,7 +2676,7 @@ impl App {
         &self,
         inst: &bcl_core::instance::Instance,
         instance_java_override: &str,
-    ) -> Result<bcl_core::java::JavaInstall, String> {
+    ) -> Result<bcl_core::java::JavaInstall, JavaPickError> {
         let required = inst.java_major.max(1);
 
         // A4：PCL 的 VersionArgumentJavaV2 四模式
@@ -2677,8 +2695,11 @@ impl App {
             match bcl_core::javarange::VersionRange::parse(&inst_range) {
                 Ok(r) => Some(r),
                 Err(e) => {
-                    return Err(format!(
-                        "版本设置里的 Java 版本范围有误：{e}\n当前值：{inst_range}\n正确示例：[21.0, ) 或 [17.0.1, 25.0)"
+                    return Err(JavaPickError::new(
+                        format!(
+                            "版本设置里的 Java 版本范围有误：{e}\n当前值：{inst_range}\n正确示例：[21.0, ) 或 [17.0.1, 25.0)"
+                        ),
+                        required,
                     ));
                 }
             }
@@ -2693,9 +2714,12 @@ impl App {
                     }
                 }
             }
-            return Err(format!(
-                "版本设置要求使用版本文件夹中的 Java，但 {} 里没有找到合适的 Java。",
-                inst.dir.display()
+            return Err(JavaPickError::new(
+                format!(
+                    "版本设置要求使用版本文件夹中的 Java，但 {} 里没有找到合适的 Java。",
+                    inst.dir.display()
+                ),
+                required,
             ));
         }
 
@@ -2712,21 +2736,27 @@ impl App {
                 .find(|j| j.path.to_string_lossy() == explicit)
             {
                 if j.major < required {
-                    return Err(format!(
-                        "{} 需要 Java {}，但设置里指定的是 Java {}。\n\
-                         请在「设置 · 启动」把 Java 改成自动选择，或安装 Java {}。",
-                        inst.display_name(),
+                    return Err(JavaPickError::new(
+                        format!(
+                            "{} 需要 Java {}，但设置里指定的是 Java {}。\n\
+                             请在「设置 · 启动」把 Java 改成自动选择，或安装 Java {}。",
+                            inst.display_name(),
+                            required,
+                            j.major,
+                            required
+                        ),
                         required,
-                        j.major,
-                        required
                     ));
                 }
                 if let Some(r) = &range {
                     if !r.contains(bcl_core::javarange::from_major(j.major)) {
-                        return Err(format!(
-                            "版本设置的 Java 范围是 {}，但指定的是 Java {}",
-                            r.describe(),
-                            j.major
+                        return Err(JavaPickError::new(
+                            format!(
+                                "版本设置的 Java 范围是 {}，但指定的是 Java {}",
+                                r.describe(),
+                                j.major
+                            ),
+                            required,
                         ));
                     }
                 }
@@ -2802,7 +2832,16 @@ impl App {
                 }
             }
             Ok(None) => {}
-            Err(msg) => return Err(format!("{msg}。\n请安装对应版本的 Java 后重试。")),
+            Err(msg) => {
+                // 上限冲突：建议安装的正是上限内的最高版本（如 Java 8）
+                let suggest = upper.map(|u| u - 1).unwrap_or(min);
+                return Err(JavaPickError::new(
+                    format!(
+                        "{msg}。\n点「自动下载 Java」可以装一个 Java {suggest}，或手动安装后重试。"
+                    ),
+                    suggest,
+                ));
+            }
         }
 
         let have = if self.java_list.is_empty() {
@@ -2824,12 +2863,15 @@ impl App {
                     .unwrap_or_default()
             )
         };
-        Err(format!(
-            "{} 需要 Java {} 或更高，{have}。\n\
-             装一个 Java {} 之后，到「设置 · 启动」点「重新扫描」即可。",
-            inst.display_name(),
-            required,
-            required
+        Err(JavaPickError::new(
+            format!(
+                "{} 需要 Java {} 或更高，{have}。\n\
+                 装一个 Java {} 之后，到「设置 · 启动」点「重新扫描」即可。",
+                inst.display_name(),
+                min,
+                min
+            ),
+            min,
         ))
     }
 
@@ -2970,10 +3012,11 @@ impl App {
         self.java_needed = None;
         let java = match self.pick_java(&inst, &inst_java) {
             Ok(j) => j,
-            Err(msg) => {
-                self.log(format!("启动被阻止：{msg}"));
-                self.java_needed = Some(inst.java_major.max(1));
-                self.launch_error = Some(msg);
+            Err(e) => {
+                self.log(format!("启动被阻止：{}", e.message));
+                // 用建议的主版本（上限冲突时是 8，而不是机器上已有的 21）
+                self.java_needed = Some(e.suggested_major);
+                self.launch_error = Some(e.message);
                 return;
             }
         };

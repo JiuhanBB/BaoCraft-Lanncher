@@ -466,6 +466,8 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **`${primary_jar}`** | 未替换 | 指向 `versions/<id>/<id>.jar`（PCL #6942 同款） |
 | **`${pure_directory}`** | 未替换 | 启动器自身目录（PCL 自定义标记，JLW 等场景用） |
 | **启动链路本身** | 一直只验证"计划正确"，没验证过**真的能把进程拉起来** | 新 `examples/launch_probe`：用 javac 现编一个 Java 探针类当「游戏」，走真实 `launch()`（spawn → 读日志 → 退出码），实测输出 `ARGS=10`、`ARG:Steve`、`ARG:--width 854`、`ENC=UTF-8`、`PROBE-END`、`✓ 启动链路打通` |
+| **缺 Java 时给错建议** | "无法启动"弹窗统一用 `inst.java_major` 作为建议版本；1.8.9+OptiFine 需要 Java 8 时，它却建议下载 Java 21（等于白装） | `pick_java` 改为返回 `JavaPickError{message, suggested_major}`：上限冲突时建议 `upper-1`（Java 8），其它情况建议 `min`。弹窗的「自动下载 Java」据此装**正确的版本** |
+| **Java 8 能否自动下载** | 未验证过 | 实测 `choose_component(8)` → `jre-legacy · Java 8 (8u202)`，即点按钮真的能下到 Java 8（Mojang 官方运行时） |
 | **非标准版本名的 Java 需求** | 只看版本号解析 → 自定义整合包名（`我的整合包`、怪快照名）一律当 Java 8 | 新增 `bounds_for_release`：版本号解析不出时用 `ReleaseTime` 与 PCL 的四个时间分界（2024-04-02→21 / 2021-11-16→17 / 2021-06-11→16 / 2017→8）兜底 |
 | **OptiFine 检测** | 只看 loader / 库 / 主类，**漏了老格式**：1.12- 的 OptiFine 把 tweakClass 写在 `minecraftArguments` 字符串里 → 检测失败 → 上限约束不生效 | 同时检查 `minecraftArguments` 与 `arguments.game/jvm`。用真实装出来的 `1.12.2 + OptiFine` 实例验证：`optifine=true`、区间 `[8..9)`、只有 Java 21 时给出「该版本最高只支持 Java 8，但当前装的是 Java 21」 |
 | **Java 需求上限** | 只算下限（`required_major_for`），于是 1.8~1.11 带 OptiFine、1.5.2 及更早这些"只支持 Java 8"的组合会被塞上 Java 21 → 启动即崩 | 新增 `java::bounds_for`（复刻 PCL `ModJava.vb:142-195` 的 AddConstraint）与 `java::pick_major`：按 `[min, upper)` 选**尽量低**的 Java；若只有超上限的 Java，直接给出「该版本最高只支持 Java 8，但当前装的是 Java 21」而不是硬着头皮启动 |
