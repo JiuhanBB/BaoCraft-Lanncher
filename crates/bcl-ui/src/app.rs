@@ -171,6 +171,8 @@ pub enum Msg {
     ModSearch(Vec<modrinth::SearchHit>),
     /// 社区资源搜索结果
     ResourceSearch(Vec<bcl_core::resources::ResourceHit>),
+    /// 资源详情的版本文件列表
+    ResourceVersions(String, Vec<bcl_core::modrinth::Version>),
     /// 自动下载的 Java 运行时已装好
     JavaInstalled(Box<JavaInstall>),
     /// 微软设备码
@@ -407,6 +409,11 @@ pub struct App {
     pub resource_query: String,
     pub resource_results: Vec<bcl_core::resources::ResourceHit>,
     pub resource_searching: bool,
+    /// 当前打开的资源详情（项目 id + 标题）
+    pub resource_detail: Option<(String, String)>,
+    /// 详情里的版本文件
+    pub resource_versions: Vec<bcl_core::modrinth::Version>,
+    pub resource_versions_loading: bool,
     pub mod_searching: bool,
     /// 可更新的 Mod
     pub mod_updates: Vec<modrinth::ModUpdate>,
@@ -562,6 +569,9 @@ impl App {
             resource_query: String::new(),
             resource_results: Vec::new(),
             resource_searching: false,
+            resource_detail: None,
+            resource_versions: Vec::new(),
+            resource_versions_loading: false,
             mod_searching: false,
             mod_updates: Vec::new(),
             mod_updating: false,
@@ -1717,6 +1727,33 @@ impl App {
     }
 
     /// 在 Modrinth 上搜索 Mod（按当前实例的游戏版本与加载器筛选）。
+    /// 打开资源详情，拉取该项目的版本文件列表（PCL PageDownloadCompDetail）。
+    pub fn open_resource_detail(&mut self, id: String, title: String) {
+        self.resource_detail = Some((id.clone(), title));
+        self.resource_versions.clear();
+        self.resource_versions_loading = true;
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let mc = self
+            .current_instance()
+            .map(|i| i.mc_version.clone())
+            .unwrap_or_default();
+        let loader = self
+            .current_instance()
+            .map(|i| i.loader)
+            .unwrap_or(LoaderKind::Vanilla);
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let cancel = bcl_core::loader::CancelToken::new();
+            let list = bcl_core::modrinth::versions(&client, &id, &mc, loader, &cancel)
+                .await
+                .unwrap_or_default();
+            let _ = tx.send(Msg::ResourceVersions(id, list));
+        });
+    }
+
     /// 搜索社区资源（五类 × Modrinth + CurseForge）。
     pub fn search_resources(&mut self) {
         if self.resource_searching {
@@ -2759,6 +2796,10 @@ impl App {
                 } else {
                     self.hint_success(format!("找到 {n} 个资源"));
                 }
+            }
+            Msg::ResourceVersions(_id, versions) => {
+                self.resource_versions_loading = false;
+                self.resource_versions = versions;
             }
             Msg::Mods(list) => {
                 self.mods = list;
