@@ -257,10 +257,54 @@ fn os_version_string() -> String {
     #[cfg(target_os = "linux")]
     {
         if let Some(v) = read_os_release() {
-            return v;
+            v
+        } else {
+            std::env::consts::OS.to_string()
         }
     }
-    std::env::consts::OS.to_string()
+    #[cfg(target_os = "windows")]
+    {
+        use std::sync::OnceLock;
+        static CACHE: OnceLock<String> = OnceLock::new();
+        // `ver` 只跑一次并缓存：rules 求值很频繁，不能每次都起进程
+        CACHE
+            .get_or_init(|| {
+                std::process::Command::new("cmd")
+                    .args(["/c", "ver"])
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .and_then(|s| parse_windows_ver(&s))
+                    .unwrap_or_else(|| "windows".to_string())
+            })
+            .clone()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        std::env::consts::OS.to_string()
+    }
+}
+
+/// 从 `Microsoft Windows [Version 10.0.19045.4046]` 里取出 `10.0.19045.4046`。
+///
+/// 之前 Windows 上直接返回字面量 `"windows"`，于是所有 `os.version` 规则
+/// （形如 `^10\.`）永远匹配不上——虽然用得少，但会静默丢掉依赖或参数。
+pub fn parse_windows_ver(text: &str) -> Option<String> {
+    // 英文系统是 `[Version 10.0.19045.4046]`，中文系统是 `[版本 10.0.19045.4046]`，
+    // 所以别硬编码 `Version` 这个词，直接取方括号里最后一段像版本号的内容。
+    let start = text.rfind('[')? + 1;
+    let rest = &text[start..];
+    let end = rest.find(']')?;
+    let inner = &rest[..end];
+    inner
+        .split_whitespace()
+        .rev()
+        .find(|t| t.chars().next().is_some_and(|c| c.is_ascii_digit()) && t.contains('.'))
+        .map(|t| {
+            t.trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
 }
 
 #[cfg(target_os = "linux")]
@@ -725,6 +769,22 @@ mod tests {
                 .filter(|l| l.name.contains("natives-linux"))
                 .count(),
             2
+        );
+    }
+
+    #[test]
+    fn parses_windows_version_from_ver_output() {
+        assert_eq!(
+            parse_windows_ver("Microsoft Windows [Version 10.0.19045.4046]\r\n"),
+            Some("10.0.19045.4046".to_string())
+        );
+        assert!(parse_windows_ver("Microsoft Windows [版本 10.0.22631.3155]").is_some());
+        assert_eq!(parse_windows_ver("no version here"), None);
+        assert_eq!(parse_windows_ver(""), None);
+        // 真实规则里的 ^10\. 能匹配上
+        let re = regex::Regex::new("^10\\.").unwrap();
+        assert!(
+            re.is_match(&parse_windows_ver("Microsoft Windows [Version 10.0.19045.4046]").unwrap())
         );
     }
 }
