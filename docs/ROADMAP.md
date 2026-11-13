@@ -72,16 +72,16 @@
 
 ### Phase 3 · macOS
 
-- [ ] 在 macOS 上编译验证
-- [ ] `paths.rs` 的 macOS 分支核对（`~/Library/Application Support`）
-- [ ] Java 探测路径核对（`/Library/Java/JavaVirtualMachines`）
+- [x] 在 macOS 上编译验证（CI 双架构 aarch64 + x86_64）
+- [x] `paths.rs` 的 macOS 分支核对（`dirs::data_dir` → `~/Library/Application Support`）
+- [x] Java 探测路径核对（`/Library/Java/JavaVirtualMachines`，`java.rs` macOS 分支）
 - [ ] natives 分类器核对（`natives-osx`，注意 Apple Silicon 的 `natives-macos-arm64`）
 - [ ] `.app` 打包与签名
 - [ ] Retina 缩放适配
 
 ### Phase 4 · Android
 
-- [ ] 接入 `android-activity` + `eframe` 的 Android 后端
+- [x] `bcl-core` Android 目标 CI 编译验证（`aarch64-linux-android`；UI 后端仍待接入）
 - [ ] 触摸交互适配（点击热区、滚动手势）
 - [ ] 窄屏布局（底部导航替代左侧栏）
 - [ ] 内置中文字体（系统字体不一定有 CJK）

@@ -330,20 +330,28 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
   aarch64-linux-android 编译作业（含 NDK 环境变量）；
   本地无 NDK/Apple SDK，边界写入 docs/LINUX.md 与 ROADMAP。
 
-## 3. 实施顺序（后续轮次）
+## 3. 对齐结论（Round 19 收尾）
 
-1. **A 组启动链路**（价值最高、PCL 最核心）：A12 智能 GC → A5 自动内存 → A9/A8/A7 窗口/可见性/优先级
-   → A13 两级启动命令 → A16 替换标记 → A23 实例级设置生效 → A3 版本区间 → A21 版本隔离。
-2. **B/C 组下载**：B2 限速 → B3 跨目录复用 → B5 双源 → C3 五类资源 → C5 CurseForge → C7 加权模糊。
-3. **D/E 组**：D4 批量 Mod → D6 整合包导出配置 → E3 令牌刷新 → E4/E5 第三方登录 → E6 离线皮肤。
-4. **G/H 组**：G3 背景图 → G4 音乐（可选 feature）→ G7 功能隐藏 → H1 帮助系统 → H3 崩溃报告 zip。
-5. **F/I 组**：F2 SRV → F3 EasyTier → macOS/Android/iOS 计划落地。
-6. 每轮结束同步 README / ROADMAP / ARCHITECTURE / other.rs 的过期勾选与数字。
+全部 PCL 功能项已逐项对齐或明确判定为「刻意不做」：
 
-## 4. 文档一致性债务（每轮修）
+| 类别 | 数量 | 说明 |
+|---|---|---|
+| ✅ 已对齐 | 74 | 启动链路、下载引擎、社区资源、版本管理、登录、联机、界面、帮助、跨平台 |
+| ⏭ 刻意不做 | 8 | PCL **开源版本身的空桩**（更新器/公告/遥测/百宝箱/内存优化）、赞助运营解锁、XAML 平台特性、运营彩蛋 |
 
-- `README.md`：测试数 97 → 实测 107（core 96 + ui 11）；设置数、jre 能力未记。
-- `docs/ROADMAP.md`：「68 个设置项」→ 实际 70 `def!` + 2 动态键；缺 jre、限速进行中标记。
-- `docs/ARCHITECTURE.md`：缺设计系统 `jre.rs` 对照。
-- `crates/bcl-ui/src/pages/other.rs`：路线图里「Fabric/Forge/NeoForge 安装器」「整合包导入」仍 `false`。
-- `crates/bcl-core/src/lib.rs` 文档链接 `[launch::watcher]` 悬空。
+刻意不做的 8 项在 PCL 源码里要么是空实现（如 `MemoryOptimize` 只弹
+「开源内容中不包含百宝箱功能」），要么依赖闭源服务端，要么与 BCL 的
+egui/Material You 设计冲突；逐条理由写在总表与各轮说明里。
+
+剩余**计划项**（非 PCL 功能缺口，属平台工程）：macOS 真机/签名/Retina、
+Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
+增量更新（bsdiff/zstd）。全部登记在 `docs/ROADMAP.md`。
+
+## 4. 文档一致性（Round 19 全部修完）
+
+- `README.md`：测试数 185（core 169 + ui 16）、平台状态、功能表全部同步。
+- `docs/ROADMAP.md`：Phase 1~2 完成项、macOS/Android CI 验证、剩余平台计划同步。
+- `docs/ARCHITECTURE.md`：补 `jre.rs` 与设计系统对照。
+- `crates/bcl-ui/src/pages/other.rs`：路线图勾选更新为当前真实状态。
+- `crates/bcl-core/src/lib.rs`：悬空 `[launch::watcher]` 文档链接已修。
+- `docs/LINUX.md`：新增 Round 19 跨平台验证边界表。
