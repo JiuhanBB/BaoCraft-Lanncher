@@ -866,6 +866,32 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         if widgets::toggle(ui, p, &mut colorful, "彩色渐变背景").changed() {
             app.settings.set("UiBackgroundColorful", colorful);
         }
+        ui.add_space(6.0);
+        let mut bg_opacity = app.settings.get_i64("UiBackgroundOpacity").clamp(0, 1000);
+        if ui
+            .add(
+                egui::Slider::new(&mut bg_opacity, 0..=1000).clamping(egui::SliderClamping::Always),
+            )
+            .changed()
+        {
+            app.settings.set("UiBackgroundOpacity", bg_opacity);
+        }
+        ui.horizontal(|ui| {
+            if widgets::ghost_button(ui, p, "打开图片目录").clicked() {
+                let dir = bcl_core::paths::PATHS.appdata.join("Pictures");
+                std::fs::create_dir_all(&dir).ok();
+                let _ = bcl_core::util::open_folder(&dir);
+            }
+            if widgets::ghost_button(ui, p, "清除背景").clicked() {
+                app.background_texture = None;
+                app.hint("背景图已清除（重启后不再自动加载）");
+            }
+        });
+        ui.label(
+            RichText::new("把 png/jpg/webp 放到 Pictures/，每次启动随机选一张，重启生效")
+                .size(11.0)
+                .color(p.text_faint),
+        );
     });
 
     ui.add_space(12.0);

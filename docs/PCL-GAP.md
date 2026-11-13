@@ -41,7 +41,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | A15 | 禁用 JLW / LUA / SSL 证书验证 | `LaunchAdvanceDisableJLW` 等 | ✅ | JLW 中文路径修复（自定义 javaagent 自动禁用）、LUA 3.4.1 注入、SSL 开关；高性能 GPU 注册表属 Windows 特有 | |
 | A16 | 30+ 替换标记 | — | ✅ | `markers.rs`，含 `{setup:KEY}` 敏感过滤、`{variable:}`、路径加引号 |
 | A17 | 导出启动脚本（走同一流水线） | — | ✅ | `LaunchPlan::to_script/save_script`，版本页「启动脚本」按钮 | |
-| A18 | 等待游戏窗口出现 / 动态改标题 / 任务栏进度 | `ModWatcher` | ❌ | BCL 只监视进程 + 日志 |
+| A18 | 检测游戏窗口已启动（日志判定） | ✅ | `looks_like_started` 接线，记录标题与状态；任务栏进度属平台特性未做 |
 | A19 | 自动进入服务器（禁 `http://` 前缀/引号） | `VersionServerEnter` | ✅ | 版本级优先，输入校验 |
 | A20 | 游戏自动设中文 | `ToolHelpChinese` | ✅ | 写 options.txt 的 lang，按 MC 版本决定 zh_CN/zh_cn，已有存档不改 | |
 | A21 | 版本隔离 5 档（全局默认 + 单版本开关） | `LaunchArgumentIndieV2` / `VersionArgumentIndieV2` | ✅ | `Instance::game_dir` 完整照搬判定，已存在 mods/saves 自动隔离 |
@@ -84,7 +84,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | D5 | 从文件安装 Mod（拖拽多文件） | ✅ | `.jar/.zip/.litemod` 拖拽批量安装，自动处理 `.disabled` |
 | D6 | 整合包导出（勾选式文件规则 + 配置读写 + 黑名单 + 元数据） | ✅ | `export.rs` + 导出配置窗口；联网补元数据/打包 Java 未做 |
 | D7 | 整合包导入 4 格式 | ✅ |
-| D8 | 更换 Mod 加载器 / 补全 / 重装 | 🚧 有补全，无重装/换加载器 |
+| D8 | 更换 Mod 加载器 / 补全 / 重装 | ✅ | 版本页「重装」「换加载器」按钮，沿继承链找根版本 |
 
 ### E. 登录
 
@@ -96,7 +96,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | E4 | 统一通行证 Nide8 | ✅ | `yggdrasil.rs` 完整 validate/refresh/authenticate 三接口 + `nide8auth.jar` javaagent 注入 |
 | E5 | Authlib-Injector / LittleSkin | ✅ | `authlib-injector.jar` javaagent + prefetched 元数据 + 拖入链接自动配置 + 预设 |
 | E6 | 离线皮肤模型（随机/Steve/Alex） | ✅ | `McSkinSex` XOR 规则 + UUID 末 5 位微调；正版玩家名/自定义皮肤资源包未做 |
-| E7 | 皮肤 3D 预览 / 换肤 | ❌ |
+| E7 | 皮肤 2D 预览 / 官方换肤入口 / Steve-Alex 模型 | ✅ | 皮肤原图纹理 + 启动页预览卡片；3D 预览未做 |
 | E8 | 按版本限制登录方式 5 档 | ✅ | 启动前校验，实例设置页可编辑 |
 
 ### F. 联机
@@ -114,7 +114,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 |---|---|---|
 | G1 | Material You 动态色板 + 深浅主题 | ✅ （自研，非 PCL 的 HSL 15 主题，属设计升级） |
 | G2 | 主题 HSL 四滑条 / 15 个主题 / 隐藏主题解锁 | ⏭ 解锁体系是赞助运营，不做 |
-| G3 | 彩色渐变背景开关 / 窗口不透明度 | `UiBackgroundColorful` | 🚧 彩色背景已接，不透明度与背景图未做 |
+| G3 | 背景图 / 不透明度 / 彩色渐变开关 | ✅ | Pictures/ 随机选图、半透明叠加、13 档中的拉伸实现、设置页控制 |
 | G4 | 背景音乐（洗牌/音量/联动游戏启停/下一曲/自动播放） | ✅ | `music.rs` 调系统播放器（ffplay/mpv/aplay/vlc），无播放器时优雅降级；进度环未做 |
 | G5 | 标题栏（无/默认/文本/图片、居左） | ✅ | `UiLogoType/Text/Left` 生效 |
 | G6 | 自定义主页 25 预设 / 本地 XAML / 联网版本化缓存 / 24 种 CustomEvent 事件 | ❌ BCL 用仪表盘取代，属设计差异 |
@@ -279,6 +279,19 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 - **F3 邀请码逻辑**：新模块 `invite.rs`（生成、从完整消息提取、O→0/I→1、
   v1 补 `-0105E`、HMCL/PCL CE 识别、版本校验），10 个单测含真实格式往返。
   EasyTier 二进制编排属外部程序，保留为计划项。
+
+## 2n. 本轮（Round 15）已补
+
+- **A18 游戏启动检测**：`looks_like_started` 从无调用变为接入日志流，
+  记录窗口标题与启动状态，退出时复位。
+- **E7 皮肤预览**：`fetch_skin` 接线（原来只有头像），皮肤原图纹理 +
+  启动页 2D 预览卡片 + 官方换肤入口 + Steve/Alex 模型显示。
+- **D8 重装 / 换加载器**：版本页两个新按钮，换加载器沿 `inheritsFrom` 链
+  找根版本并预填下载页，重装删本版本 jar 后走补全文件。
+- **G3 背景图**：`Pictures/` 每次启动随机选一张、半透明叠加（可调不透明度）、
+  设置页打开目录/清除/滑块；彩色渐变开关已有。
+- **顺手修真 bug**：`theme::tests` 的全局 `SEED`/`CACHE` 被并发测试覆盖，
+  导致 `invalid_seed_is_ignored` 偶发失败；加模块级互斥锁，8 轮连跑无波动。
 
 ## 3. 实施顺序（后续轮次）
 
