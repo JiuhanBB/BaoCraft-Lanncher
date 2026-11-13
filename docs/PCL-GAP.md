@@ -347,6 +347,31 @@ egui/Material You 设计冲突；逐条理由写在总表与各轮说明里。
 Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 增量更新（bsdiff/zstd）。全部登记在 `docs/ROADMAP.md`。
 
+## 5. 用户实测回归（Round 20）
+
+现象：用户点「自动下载 Java」装好 Java 25 后，点「启动游戏」仍报没找到 Java，
+点「重新扫描 Java」也没用。
+
+根因（两处）：
+1. `jre::install_component` 把运行时装到 `<appdata>/runtime/<component>/`，
+   但 `java::search_roots()` 只列系统 JDK 目录，**漏了 BCL 自己的 runtime 目录**，
+   所以重扫永远扫不到刚装好的 Java。
+2. `Msg::JavaInstalled` 只触发异步 `refresh_java()`，没把装好的 `JavaInstall`
+   立即放进 `java_list`；扫描期间点启动必然还是「没找到」。
+
+修复：
+- `search_roots()` 增加 `<appdata>/runtime` 与 `<game>/runtime` 两个根。
+- `JavaInstalled` 立刻把新 Java 插入 `java_list`（按 major 排序）、清掉错误弹窗，
+  再触发后台重扫；不擅自替用户启动游戏，只提示「现在可以直接点启动游戏」。
+- 「重新扫描 Java」按钮置 `pending_relaunch_after_java`，扫描完成的 `Msg::Java`
+  里若扫到 Java 就自动关掉「无法启动」弹窗，形成闭环。
+- 新增回归测试 `search_roots_include_bcl_runtime_dirs` 与两个 example。
+
+真机验证（用户环境里实际存在的
+`~/.local/share/BCL/runtime/java-runtime-epsilon/bin/java`）：
+- `java_detect`：检测到 2 个 Java（25 自动下载 + 21 系统），包含自动下载运行时 = true
+- `java_pick`：需要 Java 25 → 选中 Java 25；需要 Java 26 → 正确拦截
+
 ## 4. 文档一致性（Round 19 全部修完）
 
 - `README.md`：测试数 185（core 169 + ui 16）、平台状态、功能表全部同步。
