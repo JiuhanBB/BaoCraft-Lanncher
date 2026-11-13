@@ -6,8 +6,8 @@
 |---|---|---|
 | **Windows** | ✅ 可用 | 主目标平台，与 PCL 功能对齐 |
 | **Linux** | ✅ 可用 | 当前开发环境，已验证编译/运行/下载 |
-| **macOS** | ✅ CI 双架构编译 | `paths.rs` / `java.rs` 有 macOS 分支；CI 编译 aarch64 + x86_64，缺真机/签名/Retina 实测 |
-| **Android** | 🚧 核心库 CI 编译 | `bcl-core` 已有 aarch64-linux-android CI 作业；UI 后端/JRE 分发待接入 |
+| **macOS** | 🚧 有代码分支、未验证 | `paths.rs` / `java.rs` 有 macOS 分支；缺编译环境、真机、签名、Retina |
+| **Android** | 📋 计划 | 需 NDK 才能编译；UI 后端与 JRE 分发待接入 |
 | **iOS** | 📋 计划 | 同上，但 App Store 政策与 JVM 沙箱限制是主要障碍 |
 
 > 核心库 `bcl-core` 完全不依赖 UI，也不直接调用任何平台 API——
@@ -72,7 +72,7 @@
 
 ### Phase 3 · macOS
 
-- [x] 在 macOS 上编译验证（CI 双架构 aarch64 + x86_64）
+- [ ] 在 macOS 上编译验证（需要 macOS 机器）
 - [x] `paths.rs` 的 macOS 分支核对（`dirs::data_dir` → `~/Library/Application Support`）
 - [x] Java 探测路径核对（`/Library/Java/JavaVirtualMachines`，`java.rs` macOS 分支）
 - [ ] natives 分类器核对（`natives-osx`，注意 Apple Silicon 的 `natives-macos-arm64`）
@@ -81,7 +81,7 @@
 
 ### Phase 4 · Android
 
-- [x] `bcl-core` Android 目标 CI 编译验证（`aarch64-linux-android`；UI 后端仍待接入）
+- [ ] `bcl-core` Android 目标编译验证（需要 NDK；UI 后端仍待接入）
 - [ ] 触摸交互适配（点击热区、滚动手势）
 - [ ] 窄屏布局（底部导航替代左侧栏）
 - [ ] 内置中文字体（系统字体不一定有 CJK）

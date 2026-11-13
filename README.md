@@ -3,7 +3,7 @@
 一个用 **Rust** 重写的跨平台 Minecraft 启动器，参考 [PCL（Plain Craft Launcher）](https://github.com/Meloong-Git/PCL) 的设计与交互，界面与游戏功能保持一致，同时补上 PCL 缺少的跨平台能力。
 
 ```
-Windows ✅   Linux ✅   macOS ✅(CI 双架构编译)   Android 🚧(核心库 CI 编译)   iOS 📋
+Windows ✅(交叉编译验证)   Linux ✅(真机验证)   macOS 🚧(有代码分支，未验证)   Android 📋   iOS 📋
 ```
 
 ![仪表盘](docs/screenshots/dashboard.png)
@@ -110,7 +110,7 @@ Fabulously Optimized · Fabric   Ready        （41 个模组 + config/resourcep
 * 这个过程里还抓出一个移植 bug：`-XX:G1NewSizePercent` 是实验参数，
   必须先 `-XX:+UnlockExperimentalVMOptions`，否则 JVM 直接起不来（PCL 原版也是这么排的）。
 
-`cargo test` 共 233 个单元测试，`cargo clippy --all-targets -- -D warnings` 零警告。
+`cargo test` 共 235 个单元测试，`cargo clippy --all-targets -- -D warnings` 零警告。
 
 ## 界面
 
@@ -247,7 +247,7 @@ cargo run -p bcl-core --example plan
 | 平台 | 状态 |
 |---|---|
 | Linux | 真机验证：编译、运行、下载、安装、**实际启动 Minecraft 1.21.4** |
-| Windows | Windows 专用 API 已交叉编译验证；完整构建由 CI 矩阵覆盖（本地缺 mingw 工具链） |
+| Windows | Windows 专用 API 已交叉编译验证；完整构建需在 Windows 上做（本地缺 mingw 工具链） |
 | macOS / Android / iOS | 代码路径已留好，未真机验证，见 [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 详见 [docs/LINUX.md](docs/LINUX.md) 末尾的验证边界表。

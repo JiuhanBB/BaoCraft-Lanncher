@@ -141,9 +141,9 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 
 | # | 平台 | 状态 |
 |---|---|---|
-| I1 | Windows | ✅ 交叉编译 API 验证 + CI 矩阵，无真机 |
+| I1 | Windows | 🚧 仅 `#[cfg(windows)]` API 交叉编译，无完整构建、无真机 |
 | I2 | Linux | ✅ 真机 |
-| I3 | macOS 双架构编译验证 / Android 核心编译验证 | ✅ | CI 新增 `macos-universal`（aarch64 + x86_64）与 `android-core` 作业；签名/打包/Retina/真机仍待实测 |
+| I3 | macOS / Android | ❌ 未验证 | 无编译环境（无 Apple 工具链、无 NDK）；签名/打包/Retina/真机全部未做 |
 | I4 | Android | 📋 计划（eframe + android-activity，JRE 分发是最大障碍） |
 | I5 | iOS | 📋 计划（App Store 政策） |
 
@@ -325,10 +325,8 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
   Ping、导入整合包、改设置），危险事件「继续 / 免确认」；
   仪表盘渲染自定义卡片 + 设置页「自定义主页」卡片。
   XAML 与 25 个运营预设属 PCL 平台特性，用仪表盘与预设等价替代。
-- **I3 跨平台编译验证**：CI 新增 macOS universal 双架构
-  （aarch64-apple-darwin / x86_64-apple-darwin）真编译 + Android 核心库
-  aarch64-linux-android 编译作业（含 NDK 环境变量）；
-  本地无 NDK/Apple SDK，边界写入 docs/LINUX.md 与 ROADMAP。
+- **I3 跨平台**：本机既无 NDK 也无 Apple 工具链，macOS / Android 的编译与运行
+  均未验证；项目不使用 GitHub Actions，边界如实写入 docs/LINUX.md 与 ROADMAP。
 
 ## 3. 对齐结论（Round 19 收尾）
 
@@ -460,6 +458,16 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 |---|---|
 | N1 译名 | 新增 `translate.rs`：内置 60+ 常见 Mod/光影/资源包中文名，`normalize` + 候选回退（`sodium-fabric-0.5.8.jar` → `钠`），用户 `translate.json` 覆盖优先；MCIM 在本机解析到代理 fake-IP 不可达，故设计为离线优先 + 可选远程。真机验证：资源包落盘为 `[钠 汉化包] SodiumTranslations.zip`；原名已含译名时不重复叠加（`ReShaded …zip` 保持原样） |
 
+### Round 13 已修（MCBBS addons / 加载器链 / 失败回滚 / 移除 CI）
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| **MCBBS `addons`** | 只读 `launch.version`，**完全不读 `addons`** → MCBBS 整合包会被装成纯原版，Forge/Fabric/OptiFine 全丢 | 解析 `addons[]` 的 `game/forge/neoforge/fabric/quilt/optifine`，第一项作主加载器、其余进 `extra_loaders` |
+| **加载器链** | 只装一个加载器 | `install` 按链依次安装，第二级起继承上一级实例（Forge + OptiFine 这类组合能装上） |
+| **整合包自带启动参数** | 忽略 `launchInfo` | `javaArgument` / `launchArgument` 写入实例设置 `VersionAdvanceJvm` / `VersionAdvanceGame` |
+| **安装失败回滚** | 失败会留下"缺少 jar/JSON"的半成品版本，用户得手动删 | `cleanup_failed_instance`：用安装前版本快照判定「是否本次新建」，只删自己建的目录；失败即清理 |
+| **GitHub Actions** | 曾是 macOS universal / Android 核心的"验证"来源 | **按要求移除整个 workflow**，并把 README / LINUX / ROADMAP / PCL-GAP / 关于页里所有"CI 验证过"的说法改回真实状态（未验证） |
+
 ### Round 12 已修（整合包顶层目录 / HMCL / MCBBS + GC 参数对齐）
 
 | 项 | 之前 | 现在 |
@@ -524,7 +532,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 ## 4. 文档一致性（Round 19 全部修完）
 
 - `README.md`：测试数 185（core 169 + ui 16）、平台状态、功能表全部同步。
-- `docs/ROADMAP.md`：Phase 1~2 完成项、macOS/Android CI 验证、剩余平台计划同步。
+- `docs/ROADMAP.md`：Phase 1~2 完成项、macOS/Android 真实状态、剩余平台计划同步。
 - `docs/ARCHITECTURE.md`：补 `jre.rs` 与设计系统对照。
 - `crates/bcl-ui/src/pages/other.rs`：路线图勾选更新为当前真实状态。
 - `crates/bcl-core/src/lib.rs`：悬空 `[launch::watcher]` 文档链接已修。

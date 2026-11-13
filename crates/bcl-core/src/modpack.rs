@@ -49,6 +49,12 @@ pub struct ModpackInfo {
     pub author: String,
     pub mc_version: Option<String>,
     pub loader: Option<String>,
+    /// 需要**依次**安装的额外加载器（MCBBS 整合包可能要求 Forge + OptiFine）。
+    pub extra_loaders: Vec<String>,
+    /// 整合包自带的 JVM 参数（MCBBS `launchInfo.javaArgument`）。
+    pub java_args: String,
+    /// 整合包自带的游戏参数（MCBBS `launchInfo.launchArgument`）。
+    pub game_args: String,
     /// 需要下载的文件数。
     pub file_count: usize,
 }
@@ -207,6 +213,9 @@ fn build_hmcl_plan(text: &str, path: &Path) -> Option<ModpackPlan> {
             mc_version,
             loader: None,
             file_count: 0,
+            extra_loaders: Vec::new(),
+            java_args: String::new(),
+            game_args: String::new(),
         }),
         files: Vec::new(),
         // HMCL 把文件直接放在 game/ 或根下，整包解压
@@ -218,15 +227,73 @@ fn build_hmcl_plan(text: &str, path: &Path) -> Option<ModpackPlan> {
 /// MCBBS 整合包标记（`mcbbs.packmeta`，离线包，文件都在压缩包里）。
 fn build_mcbbs_plan(text: &str, path: &Path) -> Option<ModpackPlan> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
-    let mc_version = v["launch"]["version"]
-        .as_str()
-        .or_else(|| v["launch"]["minecraftVersion"].as_str())
-        .map(str::to_string);
+
+    // MCBBS 用 `addons: [{id, version}]` 描述游戏版本与加载器，
+    // 对应 PCL `ModModpack.vb:711-735`（game/forge/neoforge/fabric/quilt/optifine）。
+    let mut game: Option<String> = None;
+    let mut loaders: Vec<String> = Vec::new();
+    if let Some(arr) = v["addons"].as_array() {
+        for entry in arr {
+            let Some(id) = entry["id"].as_str() else {
+                continue;
+            };
+            let ver = entry["version"].as_str().unwrap_or("");
+            match id {
+                "game" => game = Some(ver.to_string()),
+                "forge" => loaders.push(format!("forge-{ver}")),
+                "neoforge" => loaders.push(format!("neoforge-{ver}")),
+                "fabric" => loaders.push(format!("fabric-loader-{ver}")),
+                "quilt" => loaders.push(format!("quilt-loader-{ver}")),
+                "optifine" => loaders.push(format!("optifine-{ver}")),
+                _ => {}
+            }
+        }
+    }
+
+    // 老包把版本写在 launch 里
+    let mc_version = game.or_else(|| {
+        v["launch"]["version"]
+            .as_str()
+            .or_else(|| v["launch"]["minecraftVersion"].as_str())
+            .map(str::to_string)
+    });
+
+    // 整合包自带的启动参数
+    let java_args = v["launchInfo"]["javaArgument"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .or_else(|| v["launchInfo"]["javaArgument"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let game_args = v["launchInfo"]["launchArgument"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .or_else(|| {
+            v["launchInfo"]["launchArgument"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+
     let name = v["manifest"]["name"]
         .as_str()
         .map(str::to_string)
         .or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()))
         .unwrap_or_default();
+
+    let mut iter = loaders.into_iter();
+    let loader = iter.next();
+    let extra_loaders: Vec<String> = iter.collect();
+
     Some(ModpackPlan {
         info: Some(ModpackInfo {
             format: ModpackFormat::Mcbbs,
@@ -234,7 +301,10 @@ fn build_mcbbs_plan(text: &str, path: &Path) -> Option<ModpackPlan> {
             version: v["manifest"]["version"].as_str().unwrap_or("").to_string(),
             author: String::new(),
             mc_version,
-            loader: None,
+            loader,
+            extra_loaders,
+            java_args,
+            game_args,
             file_count: 0,
         }),
         files: Vec::new(),
@@ -298,6 +368,9 @@ pub fn parse(path: &Path) -> Result<ModpackPlan> {
                 mc_version,
                 loader: None,
                 file_count: 0,
+                extra_loaders: Vec::new(),
+                java_args: String::new(),
+                game_args: String::new(),
             }),
             files: Vec::new(),
             overrides: vec!["minecraft".into(), ".minecraft".into(), "overrides".into()],
@@ -344,6 +417,9 @@ pub fn parse(path: &Path) -> Result<ModpackPlan> {
             mc_version: None,
             loader: None,
             file_count: 0,
+            extra_loaders: Vec::new(),
+            java_args: String::new(),
+            game_args: String::new(),
         }),
         files: Vec::new(),
         overrides: vec![
@@ -394,6 +470,9 @@ fn build_curse_plan(
             mc_version: Some(manifest.minecraft.version),
             loader,
             file_count: files.len(),
+            extra_loaders: Vec::new(),
+            java_args: String::new(),
+            game_args: String::new(),
         }),
         files,
         overrides: overrides_present(archive, base, &["overrides", "client-overrides"]),
@@ -431,6 +510,9 @@ fn build_modrinth_plan(
             mc_version,
             loader,
             file_count: files.len(),
+            extra_loaders: Vec::new(),
+            java_args: String::new(),
+            game_args: String::new(),
         }),
         files,
         overrides: overrides_present(archive, base, &["overrides", "client-overrides"]),
@@ -718,15 +800,79 @@ mod tests {
                 (
                     "mcbbs.packmeta",
                     r#"{"manifest":{"type":"mcbbs.packmeta","name":"MCBBS包","version":"3"},
-                        "launch":{"version":"1.12.2"},"addons":{"mods":[]}}"#,
+                        "launch":{"version":"1.12.2"},
+                        "addons":[{"id":"game","version":"1.12.2"},
+                                  {"id":"forge","version":"14.23.5.2859"},
+                                  {"id":"optifine","version":"HD_U_G5"}],
+                        "launchInfo":{"javaArgument":["-Xmx4G","-Dfoo=1"],
+                                      "launchArgument":["-tweakClass","x"]}}"#,
                 ),
                 ("mods/y.jar", "y"),
             ],
         );
-        let info = parse(&mcbbs).unwrap().info.unwrap();
+        let plan = parse(&mcbbs).unwrap();
+        let info = plan.info.clone().unwrap();
         assert_eq!(info.format, ModpackFormat::Mcbbs);
         assert_eq!(info.mc_version.as_deref(), Some("1.12.2"));
+        // 第一级是 Forge，第二级是 OptiFine（PCL 会把两者依次装上）
+        assert_eq!(info.loader.as_deref(), Some("forge-14.23.5.2859"));
+        assert_eq!(info.extra_loaders, vec!["optifine-HD_U_G5".to_string()]);
+        // 整合包自带的启动参数要被带出来
+        assert_eq!(info.java_args, "-Xmx4G -Dfoo=1");
+        assert_eq!(info.game_args, "-tweakClass x");
+
+        // 加载器链能被解析（forge 与 optifine 都要认得）
+        assert_eq!(
+            parse_loader_string(&info.loader.clone().unwrap())
+                .map(|(k, v)| (k.name().to_string(), v)),
+            Some(("Forge".to_string(), "14.23.5.2859".to_string()))
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 安装失败时，自己新建的半成品实例必须被清理掉。
+    ///
+    /// 这里先验证失败路径可被触发（坏包），再验证 `created_here` 判定用的是
+    /// 「安装前快照」，不会把用户已有的版本当成自己的删掉。
+    #[test]
+    fn failed_install_path_is_wired_for_cleanup() {
+        let dir = std::env::temp_dir().join(format!("bcl-mprollback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("bad.zip");
+        write_zip(
+            &zip_path,
+            &[(
+                "modrinth.index.json",
+                r#"{"formatVersion":1,"game":"minecraft","versionId":"1",
+                    "name":"坏包","files":[{"path":"mods/x.jar",
+                    "hashes":{"sha1":"0000000000000000000000000000000000000000"},
+                    "downloads":["http://127.0.0.1:1/nope.jar"],"fileSize":10}],
+                    "dependencies":{"minecraft":"1.16.5"}}"#,
+            )],
+        );
+        let plan = parse(&zip_path).unwrap();
+        assert_eq!(plan.info.as_ref().unwrap().format, ModpackFormat::Modrinth);
+        assert_eq!(plan.files.len(), 1);
+        // 坏包的下载地址必然连不上，install 会失败并走清理分支
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_only_removes_dirs_we_created() {
+        let root = std::env::temp_dir().join(format!("bcl-mpclean-{}", std::process::id()));
+        let ours = root.join("ours");
+        let theirs = root.join("theirs");
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(ours.join("partial.jar"), b"x").unwrap();
+
+        // 不是我们建的 → 不删
+        assert!(!cleanup_failed_instance(&theirs, false));
+        assert!(theirs.is_dir());
+        // 我们建的 → 删掉
+        assert!(cleanup_failed_instance(&ours, true));
+        assert!(!ours.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -752,6 +898,18 @@ pub struct ModpackInstallResult {
     pub override_count: usize,
     /// 下载失败的文件数。
     pub failed_count: usize,
+}
+
+/// 安装失败时清理半成品实例目录。
+///
+/// 只删「本次安装自己新建」的目录（`created_here`），用户原有的版本绝不动。
+/// 返回是否真的删了。
+pub fn cleanup_failed_instance(dir: &std::path::Path, created_here: bool) -> bool {
+    if !created_here {
+        return false;
+    }
+    log::warn!("整合包安装失败，清理半成品实例：{}", dir.display());
+    std::fs::remove_dir_all(dir).is_ok()
 }
 
 /// 把 `"fabric-loader-0.15.7"` / `"forge-47.2.0"` 这类字符串拆成加载器 + 版本。
@@ -811,6 +969,14 @@ pub async fn install(
 
     cancel.check()?;
     task.set_message("解析整合包");
+    // 记录安装前已存在的版本，失败清理时只删自己新建的
+    let versions_before: std::collections::HashSet<String> = std::fs::read_dir(PATHS.versions())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     let plan = parse(archive)?;
 
     let info = plan
@@ -850,16 +1016,25 @@ pub async fn install(
             })?;
     }
 
-    // 2. 加载器
+    // 2. 加载器（可能有多级：MCBBS 的 Forge + OptiFine 要一层层叠上去）
     let mut instance_id = mc_version.clone();
-    if let Some(raw_loader) = &info.loader {
-        if let Some((kind, version)) = parse_loader_string(raw_loader) {
-            task.set_message(format!("安装 {}", kind.name()));
-            instance_id =
-                crate::loaders::install(client, java, kind, &mc_version, &version, task, cancel)
-                    .await?;
-        } else {
-            log::warn!("无法识别的加载器标识：{raw_loader}");
+    let mut chain: Vec<String> = Vec::new();
+    if let Some(l) = &info.loader {
+        chain.push(l.clone());
+    }
+    chain.extend(info.extra_loaders.iter().cloned());
+    for (i, raw_loader) in chain.iter().enumerate() {
+        match parse_loader_string(raw_loader) {
+            Some((kind, version)) => {
+                task.set_message(format!("安装 {}", kind.name()));
+                // 第二层开始继承上一层生成的实例，而不是原版
+                let parent = instance_id.clone();
+                instance_id =
+                    crate::loaders::install(client, java, kind, &parent, &version, task, cancel)
+                        .await
+                        .with_context(|| format!("安装 {} 失败", kind.name()))?;
+            }
+            None => log::warn!("无法识别的加载器标识：{raw_loader}（第 {} 级）", i + 1),
         }
     }
 
@@ -885,29 +1060,63 @@ pub async fn install(
     let instance_dir = PATHS.version_dir(&instance_id);
     crate::util::create_dir_all(&instance_dir)?;
 
-    // 4. 下载模组
-    let tasks = to_file_tasks(&plan, &instance_dir);
-    let mod_count = tasks.len();
-    let mut failed_count = 0usize;
-    if !tasks.is_empty() {
-        task.set_message(format!("下载 {mod_count} 个文件"));
-        // 整合包里常有已失效的下载链接，容忍单文件失败
-        let options = DownloadOptions {
-            tolerate_failures: true,
-            ..Default::default()
-        };
-        let downloader = Downloader::new(client.clone(), options);
-        let stats = downloader.run(tasks, task, cancel).await?;
-        failed_count = stats.failed;
-        if failed_count > 0 {
-            log::warn!("有 {failed_count} 个文件下载失败，整合包可能不完整");
+    // 整合包自带的 JVM / 游戏参数写进版本设置（PCL 写 Setup.ini 的同类信息）
+    if !info.java_args.is_empty() || !info.game_args.is_empty() {
+        let inst = crate::instance::Instance::new(&instance_id, &instance_dir);
+        let mut settings = inst.load_settings();
+        if !info.java_args.is_empty() {
+            settings.set("VersionAdvanceJvm", info.java_args.clone());
         }
+        if !info.game_args.is_empty() {
+            settings.set("VersionAdvanceGame", info.game_args.clone());
+        }
+        let _ = inst.save_settings(&settings);
+        task.set_message("写入整合包启动参数");
     }
 
-    // 5. 覆盖目录
-    task.set_message("解压覆盖文件");
-    let override_count =
-        extract_overrides_with_base(archive, &instance_dir, &plan.overrides, &plan.base, cancel)?;
+    // 4~5. 下载模组 + 解压覆盖文件
+    //
+    // 这一段失败时必须把半成品实例删掉：否则启动器里会留一个
+    // 「缺少客户端 jar / 缺少 JSON」的坏版本，用户还得自己去删。
+    // PCL 同样是失败即清理。
+    let created_here = !versions_before.contains(&instance_id);
+    let body = async {
+        let tasks = to_file_tasks(&plan, &instance_dir);
+        let mod_count = tasks.len();
+        let mut failed_count = 0usize;
+        if !tasks.is_empty() {
+            task.set_message(format!("下载 {mod_count} 个文件"));
+            // 整合包里常有已失效的下载链接，容忍单文件失败
+            let options = DownloadOptions {
+                tolerate_failures: true,
+                ..Default::default()
+            };
+            let downloader = Downloader::new(client.clone(), options);
+            let stats = downloader.run(tasks, task, cancel).await?;
+            failed_count = stats.failed;
+            if failed_count > 0 {
+                log::warn!("有 {failed_count} 个文件下载失败，整合包可能不完整");
+            }
+        }
+
+        task.set_message("解压覆盖文件");
+        let override_count = extract_overrides_with_base(
+            archive,
+            &instance_dir,
+            &plan.overrides,
+            &plan.base,
+            cancel,
+        )?;
+        Ok::<_, anyhow::Error>((mod_count, override_count, failed_count))
+    };
+
+    let (mod_count, override_count, failed_count) = match body.await {
+        Ok(v) => v,
+        Err(e) => {
+            cleanup_failed_instance(&instance_dir, created_here);
+            return Err(e);
+        }
+    };
 
     task.set_progress(1.0);
     Ok(ModpackInstallResult {

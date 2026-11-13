@@ -246,7 +246,7 @@ End Enum
 | Linux 编译 / 运行 / 下载 / 安装 / 启动 | ✅ 真机验证 | 见 README「验证记录」，含 Minecraft 1.21.4 实机启动 |
 | Linux natives 选择（`rules` 求值） | ✅ 真机验证 | 1.16.5 解出 `liblwjgl.so` / `libopenal.so` / `libjinput-linux.so` |
 | Windows 专用 API 用法 | 🟡 交叉编译通过 | `x86_64-pc-windows-gnu` 目标下，`FileExt::seek_write`、`cmd /C start`、`cmd /C clip`、路径大小写归一化等均能编译 |
-| Windows 完整构建 | 🟡 由 CI 覆盖 | `.github/workflows/build.yml` 的 `windows-latest` 矩阵；本机缺 mingw + root，无法本地交叉编译（`ring` 需要 C 工具链） |
+| Windows 完整构建 | ❌ 未验证 | 本机缺 mingw + root，无法本地交叉编译（`ring` 需要 C 工具链）；需在 Windows 上构建 |
 | macOS / Android / iOS | 📋 仅代码路径 | `paths.rs` / `java.rs` 有对应 `#[cfg]` 分支，未真机验证 |
 
 > 本地交叉编译失败的原因记一下：`reqwest` 用 `rustls` → `ring`，`ring` 带 C 代码，
@@ -258,10 +258,10 @@ End Enum
 | 平台 | 本次验证方式 | 仍未验证 |
 |---|---|---|
 | Linux x86_64 | 真机运行 / 下载 / 安装 / 启动 / 截图 / 全部单测 | — |
-| Windows x86_64 | CI `windows-latest` release 构建 + `#[cfg(windows)]` API 交叉编译检查 | 真机运行 |
-| macOS aarch64 / x86_64 | CI `macos-universal` 作业真编译两个 target | 真机运行、`.app` 打包、签名、Retina |
-| Android aarch64 | CI `android-core` 作业编译 `bcl-core`（含 NDK CC/AR） | UI 后端、JRE 分发、真机 |
+| Windows x86_64 | `#[cfg(windows)]` API 交叉编译检查（`x86_64-pc-windows-gnu`） | 完整构建、真机运行 |
+| macOS aarch64 / x86_64 | 未编译（无 Apple 工具链） | 全部：编译、真机、`.app` 打包、签名、Retina |
+| Android aarch64 | 未编译（本机无 NDK） | 编译、UI 后端、JRE 分发、真机 |
 | iOS | 未编译（App Store 政策 + JIT 限制） | 全部 |
 
-本地环境没有 Android NDK（缺 `aarch64-linux-android-clang`），因此 Android
-编译验证放到 GitHub Actions runner 上完成，不作为本地真机验证结论。
+本地环境没有 Android NDK（缺 `aarch64-linux-android-clang`），也没有 Apple 工具链，
+因此 macOS / Android 的编译与运行**均未验证**；本项目不使用 GitHub Actions 做 CI。
