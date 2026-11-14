@@ -508,6 +508,10 @@ const RULES: &[Rule] = &[
         "Found a duplicate mod",
         "Found duplicate mods",
         "ModResolutionException: Duplicate",
+        // Fabric Loader 的说法
+        "Duplicate mods found for",
+        "Duplicate mod id",
+        "duplicate mod id",
     ] },
     Rule { kind: CrashKind::IncompatibleMods, patterns: &["Incompatible mods found!"] },
     Rule { kind: CrashKind::MissingDependency, patterns: &[
@@ -645,6 +649,7 @@ pub fn extract_duplicate_mods(text: &str) -> Vec<String> {
     let mut out = BTreeSet::new();
     for line in text.lines() {
         let t = line.trim();
+        // Forge：`Mod ID: 'jei'` / `Found a duplicate mod jei-1.12.2.jar at ...`
         if let Some(idx) = t.find("Mod ID: '") {
             let rest = &t[idx + "Mod ID: '".len()..];
             if let Some(end) = rest.find('\'') {
@@ -654,11 +659,31 @@ pub fn extract_duplicate_mods(text: &str) -> Vec<String> {
                 }
             }
         }
-        if t.contains("Found a duplicate mod") {
-            if let Some(start) = t.find("mod ") {
-                let name = t[start + 4..].trim();
-                if name.ends_with(".jar") {
-                    out.insert(name.to_string());
+        if let Some(idx) = t.find("Found a duplicate mod ") {
+            // 后面可能还跟着 " at /path/to/x.jar"，只取第一个词并去掉句尾符号
+            let rest = &t[idx + "Found a duplicate mod ".len()..];
+            let name = rest
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches([',', '.', ';', ':']);
+            if name.ends_with(".jar") {
+                out.insert(name.to_string());
+            }
+        }
+        // Fabric：`Duplicate mods found for 'fabric-api'` / `Duplicate mod id 'x'`
+        for needle in ["Duplicate mods found for ", "Duplicate mod id "] {
+            if let Some(idx) = t.find(needle) {
+                let rest = t[idx + needle.len()..].trim_start();
+                let rest = rest.trim_start_matches(['\'', '"', ':']);
+                let id: String = rest
+                    .chars()
+                    .take_while(|c| {
+                        c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.'
+                    })
+                    .collect();
+                if !id.is_empty() && id.len() < 60 {
+                    out.insert(id);
                 }
             }
         }
@@ -671,7 +696,10 @@ pub fn extract_missing_dependencies(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_block = false;
     for line in text.lines() {
-        if line.contains("Missing or unsupported mandatory dependencies:") {
+        if line.contains("Missing or unsupported mandatory dependencies:")
+            || line.contains("Unmet dependency listing:")
+            || line.contains("Mod resolution encountered an incompatible mod set")
+        {
             in_block = true;
             continue;
         }
@@ -736,13 +764,28 @@ pub fn java_major_from_log(text: &str) -> Option<i32> {
 
 /// 判断日志是否代表一次崩溃。
 pub fn looks_like_crash(text: &str) -> bool {
-    text.contains("---- Minecraft Crash Report ----")
-        || text.contains("A fatal error has been detected")
-        || text.contains("Exception in thread \"main\"")
-        || text.contains("Uncaught exception in thread")
-        || text.contains("java.lang.OutOfMemoryError")
-        || text.contains("Exiting with code")
-        || text.contains("Caught exception")
+    const MARKERS: &[&str] = &[
+        "---- Minecraft Crash Report ----",
+        "A fatal error has been detected",
+        "Exception in thread",
+        "Uncaught exception in thread",
+        "java.lang.OutOfMemoryError",
+        "Exiting with code",
+        "Caught exception",
+        // 加载器在「进游戏之前」就失败：这类日志里没有 MC 崩溃报告头，
+        // 但用户看到的就是「点了启动没反应」，必须同样进入分析。
+        "net.fabricmc.loader.impl.FormattedException",
+        "Mod resolution encountered an incompatible mod set",
+        "net.minecraftforge.fml.LoadingFailedException",
+        "LoadingFailedException",
+        "java.lang.UnsupportedClassVersionError",
+        "Missing or unsupported mandatory dependencies:",
+        "DuplicateModsFoundException",
+        // JVM 原生崩溃（hs_err 文件里必有这句）
+        "EXCEPTION_ACCESS_VIOLATION",
+        "# Problematic frame:",
+    ];
+    MARKERS.iter().any(|m| text.contains(m))
 }
 
 /// 从日志里抽模组名。
@@ -1589,5 +1632,57 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
             suspect.mods
         );
         assert!(suspect.evidence.iter().any(|e| e.contains("堆栈涉及")));
+    }
+
+    #[test]
+    fn fabric_duplicate_and_missing_dependency_phrasing() {
+        // Fabric 的重复模组
+        let dup =
+            "net.fabricmc.loader.impl.FormattedException: Duplicate mods found for 'fabric-api'\n\
+                   \t- fabric-api-0.92.jar";
+        assert!(extract_duplicate_mods(dup).contains(&"fabric-api".to_string()));
+
+        // Forge 的行尾还有 at /path，之前 ends_with(".jar") 会漏
+        let forge = "Found a duplicate mod jei-1.12.2-4.16.jar at mods/jei-1.12.2-4.16.jar";
+        assert!(
+            extract_duplicate_mods(forge).contains(&"jei-1.12.2-4.16.jar".to_string()),
+            "{:?}",
+            extract_duplicate_mods(forge)
+        );
+
+        // Fabric 的缺前置清单
+        let missing = "net.fabricmc.loader.impl.FormattedException: Mod resolution encountered an incompatible mod set!\n\
+                       Unmet dependency listing:\n\
+                       \t - Mod 'Sodium' (sodium) 0.5.8 requires any version of fabric-api, which is missing!\n\
+                       \t - Mod 'Extra' (extra) 1.0 requires mod 'cloth-config', which is missing!";
+        let list = extract_missing_dependencies(missing);
+        assert!(list.iter().any(|l| l.contains("fabric-api")), "{list:?}");
+        assert!(list.iter().any(|l| l.contains("cloth-config")), "{list:?}");
+
+        // 分类也要对
+        let report = analyze(missing);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == CrashKind::MissingDependency),
+            "{:?}",
+            report.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn loader_failures_count_as_crash() {
+        // 加载器在进游戏前失败：没有 MC 崩溃报告头，也要进入分析
+        for text in [
+            "net.fabricmc.loader.impl.FormattedException: Mod resolution encountered an incompatible mod set!",
+            "net.minecraftforge.fml.LoadingFailedException: Loading errors encountered: [mods]",
+            "java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been compiled by a more recent version",
+            "# A fatal error has been detected by the Java Runtime Environment:\n#  SIGSEGV",
+        ] {
+            assert!(looks_like_crash(text), "应判定为崩溃：{text}");
+        }
+        // 正常日志不应误判
+        assert!(!looks_like_crash("[12:00:00] [main/INFO]: Done (3.2s)!"));
     }
 }
