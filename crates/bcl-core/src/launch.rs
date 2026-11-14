@@ -56,7 +56,11 @@ impl LaunchPlan {
         }
     }
 
-    /// 写脚本到文件（Unix 加可执行位）。
+    /// 写脚本到文件。
+    ///
+    /// **脚本里有正版访问令牌**（`--accessToken` / `--session`），所以 Unix 上
+    /// 只给当前用户读写执行（0700），别让同机其他用户读到；Windows 上靠
+    /// 用户目录本身的 ACL。
     pub fn save_script(&self, path: &std::path::Path) -> std::io::Result<()> {
         use std::io::Write;
         let mut f = std::fs::File::create(path)?;
@@ -64,9 +68,7 @@ impl LaunchPlan {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut p = f.metadata()?.permissions();
-            p.set_mode(p.mode() | 0o111);
-            std::fs::set_permissions(path, p)?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
         }
         Ok(())
     }
@@ -1618,6 +1620,30 @@ mod tests {
         let masked = crate::privacy::sanitize(&plan.to_command_line(), None, None);
         assert!(!masked.contains(token), "日志里不应出现完整令牌：{masked}");
         assert!(masked.contains("0f3a9"), "应保留首 5 位便于排查：{masked}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_script_is_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bcl-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = LaunchPlan {
+            java: PathBuf::from("/opt/jdk/bin/java"),
+            args: vec!["--accessToken abc".into()],
+            cwd: dir.clone(),
+            main_class: "Main".into(),
+            classpath: vec![],
+            natives_dir: dir.clone(),
+            priority: 1,
+            ram_mb: 2048,
+        };
+        let path = dir.join("启动.sh");
+        plan.save_script(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "脚本含令牌，权限必须是 0700，实际 {mode:o}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2145,7 +2145,10 @@ impl App {
         match plan.save_script(&path) {
             Ok(()) => {
                 self.hint_success(format!("已导出：{}", path.display()));
+                // 脚本里带着登录令牌，别让用户随手发出去
+                self.hint("脚本包含登录令牌，请不要分享给他人");
                 self.log(format!("导出启动脚本：{}", path.display()));
+                self.log("提示：该脚本包含登录令牌，请勿分享");
             }
             Err(e) => self.hint_error(format!("写入脚本失败：{e}")),
         }
