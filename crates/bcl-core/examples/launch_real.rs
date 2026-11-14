@@ -1,0 +1,101 @@
+//! 真机启动：把装好的实例真的跑起来，等日志出现「已进入游戏」的标志再退出。
+//!
+//! 运行：`cargo run -p bcl-core --example launch_real -- 1.12.2`
+//!
+//! 需要图形环境（X11/Wayland + OpenGL）。没有显示服务时会明确跳过。
+
+use std::time::{Duration, Instant};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let version = std::env::args().nth(1).unwrap_or_else(|| "1.12.2".into());
+    let dir = std::env::temp_dir().join("bcl-install-test");
+    std::env::set_var("BCL_GAME_DIR", &dir);
+
+    let has_display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();
+    let mut list = bcl_core::instance::Instance::scan_dir(&dir.join("versions"));
+    for inst in &mut list {
+        inst.load()?;
+    }
+    let Some(inst) = list.iter().find(|i| i.id == version) else {
+        println!("跳过：没有实例 {version}（先跑 `cargo run -p bcl-core --example install -- {version}`）");
+        return Ok(());
+    };
+    if !has_display {
+        println!("跳过：当前环境没有图形服务（DISPLAY / WAYLAND_DISPLAY 都没有）");
+        return Ok(());
+    }
+    if !inst.launchable() {
+        println!("跳过：实例状态 {:?}（{}）", inst.state, inst.info);
+        return Ok(());
+    }
+
+    // 选 Java：按版本要求挑（1.12.2 → 8）
+    let need = bcl_core::java::required_major_for(&inst.mc_version);
+    let all = bcl_core::java::detect(vec![]).await;
+    let Some(java) = all.iter().find(|j| j.major == need) else {
+        println!("跳过：没有 Java {need}（需求来自 {version}）");
+        return Ok(());
+    };
+    println!(
+        "启动 {}，Java {}（{}），状态 {:?}",
+        inst.display_name(),
+        java.major,
+        java.path.display(),
+        inst.state
+    );
+
+    let json = inst.resolve_json()?;
+    let auth = bcl_core::auth::offline("TestPlayer");
+    let params = bcl_core::launch::LaunchParams {
+        ram_mb: 2048,
+        window_width: 854,
+        window_height: 480,
+        ..Default::default()
+    };
+    let plan = bcl_core::launch::build_plan(inst, &json, &java.path, &auth, &params)?;
+
+    let mut proc = bcl_core::launch::launch(&plan).await?;
+    println!("已启动，PID {:?}", proc.pid());
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut started = false;
+    let mut tail: Vec<String> = Vec::new();
+    while Instant::now() < deadline {
+        if let Some(code) = proc.try_wait()? {
+            println!("游戏提前退出，退出码 {code:?}");
+            break;
+        }
+        let lines = proc.drain_log();
+        for line in &lines {
+            if bcl_core::launch::looks_like_started(std::slice::from_ref(line)) {
+                started = true;
+                println!("✓ 检测到启动标志：{}", line.trim());
+            }
+        }
+        tail.extend(lines);
+        if started {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // 等一会儿让主界面渲染出来（如果真的起来了）
+    if started {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let alive = proc.try_wait()?.is_none();
+    println!("进程仍在运行：{alive}");
+    proc.kill();
+    let _ = proc.try_wait();
+
+    if !started {
+        println!("\n最后 15 行输出：");
+        for l in tail.iter().rev().take(15).collect::<Vec<_>>().iter().rev() {
+            println!("  {}", l.trim());
+        }
+    }
+    anyhow::ensure!(started, "没有等到启动标志");
+    println!("✓ 真实启动成功（实例 {}，Java {}）", inst.id, java.major);
+    Ok(())
+}
