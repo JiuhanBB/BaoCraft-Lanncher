@@ -524,6 +524,11 @@ const RULES: &[Rule] = &[
         "has mods that were not found",
         "requires any version of",
     ] },
+    Rule { kind: CrashKind::FabricSolution, patterns: &[
+        "A potential solution has been determined:",
+        "A potential solution has been determined, this may resolve your problem:",
+        "确定了一种可能的解决方法，这样做可能会解决你的问题：",
+    ] },
     Rule { kind: CrashKind::ModConfig, patterns: &["Failed loading config file "] },
     Rule { kind: CrashKind::CertainMod, patterns: &["Caught exception from ", "LoaderExceptionModCrash: Caught exception from "] },
     Rule { kind: CrashKind::ModMixin, patterns: &[
@@ -536,11 +541,6 @@ const RULES: &[Rule] = &[
     ] },
     Rule { kind: CrashKind::ModInitFailed, patterns: &["Failed to create mod instance."] },
     Rule { kind: CrashKind::ModLoaderError, patterns: &["Mod resolution failed"] },
-    Rule { kind: CrashKind::FabricSolution, patterns: &[
-        "A potential solution has been determined:",
-        "A potential solution has been determined, this may resolve your problem:",
-        "确定了一种可能的解决方法，这样做可能会解决你的问题：",
-    ] },
     Rule { kind: CrashKind::FabricError, patterns: &["An exception was thrown, the game will display an error screen and halt."] },
     Rule { kind: CrashKind::ForgeError, patterns: &["Multiple entries with same key: "] },
     Rule { kind: CrashKind::SuspectMod, patterns: &["Suspected Mod", "-- MOD "] },
@@ -897,6 +897,33 @@ pub fn analyze(text: &str) -> CrashReport {
                 mods,
             });
         }
+    }
+
+    // Fabric 的「模组集合不兼容」有两种成因：缺前置、版本冲突。
+    // 前者上面已经命中 MissingDependency；后者（`requires version 0.5.8 or
+    // later of sodium`）不会命中任何规则，会掉进 Unknown —— 这里补一条。
+    if text.contains("Mod resolution encountered an incompatible mod set")
+        && !report
+            .findings
+            .iter()
+            .any(|f| f.kind == CrashKind::MissingDependency)
+    {
+        let evidence: Vec<String> = text
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                t.starts_with("- ")
+                    && (t.contains("requires") || t.contains("is incompatible with"))
+            })
+            .take(5)
+            .map(|l| l.trim().to_string())
+            .collect();
+        let mods = related_mods(&evidence, &report.mods);
+        report.findings.push(Finding {
+            kind: CrashKind::IncompatibleMods,
+            evidence,
+            mods,
+        });
     }
 
     // 日志要求的 Java 版本：给 UI 一个可点击的「安装 Java X」入口
@@ -1728,5 +1755,42 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
         // 与 Java 无关的崩溃不应给出该字段
         let oom = "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError: Java heap space\n";
         assert_eq!(analyze(oom).java_needed, None);
+    }
+
+    #[test]
+    fn fabric_resolution_failure_classified_by_cause() {
+        // 真·缺前置：Fabric 的固定措辞 "requires any version of … which is missing!"
+        let missing = "net.fabricmc.loader.impl.FormattedException: Mod resolution encountered an incompatible mod set!\n\
+                       \t - Mod 'Extra' (extra) 1.0 requires any version of cloth-config, which is missing!";
+        let report = analyze(missing);
+        assert!(report.is_crash);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == CrashKind::MissingDependency),
+            "{:?}",
+            report.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
+        );
+
+        // 版本冲突（只是版本对不上）：不该算「缺前置」，应给出「模组互不兼容」
+        let conflict = "net.fabricmc.loader.impl.FormattedException: Mod resolution encountered an incompatible mod set!\n\
+                        \t - Mod 'A' (a) 1.0 requires version 2.0 of b, but only 1.5 is present!\n\
+                        \t - Mod 'A' (a) 1.0 is incompatible with 'C' (c) 2.0";
+        let report = analyze(conflict);
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|f| f.kind == CrashKind::MissingDependency),
+            "版本冲突不应报成缺前置：{:?}",
+            report.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
+        );
+        let inc = report
+            .findings
+            .iter()
+            .find(|f| f.kind == CrashKind::IncompatibleMods);
+        assert!(inc.is_some(), "应判为模组互不兼容");
+        assert!(!inc.unwrap().evidence.is_empty(), "应带上冲突清单");
     }
 }
