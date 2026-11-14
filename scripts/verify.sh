@@ -46,10 +46,14 @@ step_net() {
         rm -f "$log"
         return
     fi
-    # 第一轮失败：先看是不是网络类错误
-    if grep -qE "请求失败|timed out|TLS|Connection|GnuTLS|网络|error sending request|dns error|退出码 1：|安装失败" "$log"; then
-        printf '\033[33m网络抖动，重试一次：%s\033[0m\n' "$name"
-        sleep 3
+    # 只在输出像网络错误时重试（确定性断言失败绝不重试）。
+    # 最多 2 次，间隔 3s/6s：Mojang 端点偶发连续两次 TLS 中断，
+    # 单次重试曾让整轮 20 分钟的长跑白费。
+    local is_net='请求失败|timed out|TLS|Connection|GnuTLS|网络|error sending request|dns error|退出码 1：|安装失败'
+    local attempt=1
+    while [[ $attempt -le 2 ]] && grep -qE "$is_net" "$log"; do
+        printf '\033[33m网络抖动，第 %s 次重试：%s\033[0m\n' "$attempt" "$name"
+        sleep $((attempt * 3))
         if "$@" >"$log" 2>&1; then
             cat "$log"
             pass=$((pass + 1))
@@ -57,7 +61,8 @@ step_net() {
             rm -f "$log"
             return
         fi
-    fi
+        attempt=$((attempt + 1))
+    done
     cat "$log"
     fail=$((fail + 1))
     printf '\033[31m失败：%s\033[0m\n' "$name"
