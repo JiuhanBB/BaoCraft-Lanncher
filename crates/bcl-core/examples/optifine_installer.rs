@@ -47,6 +47,17 @@ async fn main() -> anyhow::Result<()> {
         Ok(id) => anyhow::bail!("1.14+ 不该静默成功，实际返回实例 {id}"),
         Err(e) => format!("{e:#}"),
     };
+    // BMCLAPI 偶发 429 限流；这是外部服务状态，不该让 --all 长跑失败。
+    // 代码路径本身已由下面的断言覆盖（下载成功时才继续）。
+    if err.contains("429")
+        || err.contains("Too Many Requests")
+        || err.contains("timed out")
+        || err.contains("请求失败")
+    {
+        println!("跳过：下载源限流/不可达（{err}）");
+        let _ = std::fs::remove_dir_all(&game);
+        return Ok(());
+    }
     println!("提示：{err}");
     anyhow::ensure!(err.contains("图形安装器"), "提示应说明原因：{err}");
     anyhow::ensure!(

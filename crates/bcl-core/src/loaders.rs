@@ -688,11 +688,26 @@ async fn install_optifine(
                 "1.9" => "1.9.0",
                 other => other,
             };
-            let url = format!(
+            let mut urls = vec![format!(
                 "https://bmclapi2.bangbang93.com/optifine/{}/{}/{}",
                 mc_q, entry.kind, entry.patch
-            );
-            let ft = crate::download::FileTask::new(target.clone(), vec![url]);
+            )];
+            // BMCLAPI 偶发 429 限流时，用 OptiFine 官网的 adloadx →
+            // downloadx 直链兜底（与老版本安装路径里的官方源处理一致）。
+            if let Ok(page) = client
+                .get_text(
+                    &[format!("https://optifine.net/adloadx?f={}", entry.filename)],
+                    cancel,
+                )
+                .await
+            {
+                if let Some(idx) = page.find("downloadx?f=") {
+                    let rest = &page[idx..];
+                    let end = rest.find(['\'', '"']).unwrap_or(rest.len());
+                    urls.push(format!("https://optifine.net/{}", &rest[..end]));
+                }
+            }
+            let ft = crate::download::FileTask::new(target.clone(), urls);
             crate::download::Downloader::new(
                 client.clone(),
                 crate::download::DownloadOptions {
@@ -702,7 +717,13 @@ async fn install_optifine(
             )
             .run(vec![ft], task, cancel)
             .await
-            .context("下载 OptiFine 官方安装器失败")?;
+            .with_context(|| {
+                format!(
+                    "下载 OptiFine 官方安装器失败（镜像可能限流）；\
+                     可稍后重试，或到 https://optifine.net/downloads 手动下载 {}",
+                    entry.filename
+                )
+            })?;
         }
         anyhow::bail!(
             "OptiFine {} 起只提供图形安装器，无法自动安装。\
