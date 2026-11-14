@@ -66,7 +66,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | # | PCL 功能 | BCL 状态 |
 |---|---|---|
 | C1 | 原版版本安装（正式/快照/预发布/远古/愚人节） | ✅ | 4 档筛选 + 徽章，923 个版本实测 |
-| C2 | 组合兼容检查（8 组件规则） | ✅ | `loaders.rs::check_compatibility` + 下载页红色冲突提示并禁用安装；OptiFine/LiteLoader 安装器本身未做 |
+| C2 | 组合兼容检查（8 组件规则） | ✅ | `loaders.rs::check_compatibility` + 下载页红色冲突提示并禁用安装；OptiFine（≤1.13）/ LiteLoader 安装器亦已实现（`loader_install_extra` 真机下载 2.13MB / 1.68MB jar 验证）。OptiFine 1.14+ 因官方只发 GUI 安装器未做 |
 | C3 | **5 类社区资源**：Mod / 整合包 / 数据包 / 资源包 / 光影包 | ✅ | `resources.rs::install` 真正落盘到各自目录（此前只有 Mod+Modrinth 能装）；整合包仍走导入流程 |
 | C4 | 按大版本分组 / 资源详情页（多文件版本/依赖/复制标题+ID） | ✅ | 下载页分组显示 + 详情页 + 版本文件列表与必需前置 |
 | C5 | CurseForge 搜索 **+ 安装** | ✅ | `/v1/mods/{id}/files` 取文件，`downloadUrl` 为空时按 CDN 规则兜底（`curseforge_cdn_urls`），无 key 明确报错 |
@@ -627,7 +627,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 崩溃分析（46 类 + 提取器）/ 错误报告 zip / 脱敏 | ✅ |
 | 编码（Java 版本相关参数 + GBK 日志解码） | ✅ |
 | 隐私（令牌/用户名打码） | ✅ |
-| 设置键接线 | ✅ 非 UI 键 100%（14 个剩余全是 UI 或 PCL 空桩） |
+| 设置键接线 | ✅ 非 UI 键 100%（Round 80 重新审计：128 个 `def!` 键、116 个 `settings.*` 引用；11 个"未定义"全是版本级键，存于 `bcl-settings.json`，设计如此） |
 | 增量更新（MSDelta 替代） | ⏭ 无补丁源，PCL 自建服务端才有 |
 | 自动更新 / 公告 / 遥测 / 百宝箱 / 内存优化 | ⏭ PCL 开源版即空桩 |
 | 试玩模式 `--demo` | ✅ 已修（Round 34）：`LaunchParams.demo` + 版本级 `VersionLaunchDemo` 开关 + 版本设置页「以试玩模式启动」，单测验证与用户参数不重复 |
