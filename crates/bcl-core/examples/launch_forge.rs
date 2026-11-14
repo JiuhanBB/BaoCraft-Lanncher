@@ -78,24 +78,36 @@ async fn main() -> anyhow::Result<()> {
         .join("libraries/optifine/OptiFine")
         .join(OPTIFINE)
         .join(format!("OptiFine-{OPTIFINE}.jar"));
-    // 上次已装好完整链式实例时跳过安装：Forge installer 每次重跑都会
-    // 重新下它的老库（scala-compiler 等），外部源一波动就前功尽弃。
-    // --all 会反复跑这个例子，这里复用已验证过的产物。
-    if !(chain_json.is_file() && of_jar.is_file()) {
-        println!("=== 装 Forge {FORGE}（Java {}）===", java.major);
-        let task = Task::new("装 Forge");
-        let got = loaders::install(
-            &client,
-            Some(&java.path),
-            LoaderType::Forge,
-            MC,
-            FORGE,
-            &task,
-            &cancel,
-        )
-        .await?;
-        anyhow::ensure!(got == forge_id, "Forge 实例 id 不符：{got}");
-        println!("Forge 实例：{got}");
+    // 分级复用，避免每次 --all 都重跑脆弱的 Forge installer：
+    //   · 链式实例已完整 → 两步都跳过
+    //   · Forge 版本已装好 → 只补 OptiFine（不再跑 installer 下老库）
+    //   · 都没有 → 完整安装
+    // 这个例子验证的是「Forge+OptiFine 能不能真启动」，不是
+    // 「Forge installer 能不能下载 scala-compiler」。
+    let forge_json = bcl_core::paths::PATHS
+        .version_dir(&forge_id)
+        .join(format!("{forge_id}.json"));
+    if chain_json.is_file() && of_jar.is_file() {
+        println!("复用已装好的链式实例：{chain_id}");
+    } else {
+        if !forge_json.is_file() {
+            println!("=== 装 Forge {FORGE}（Java {}）===", java.major);
+            let task = Task::new("装 Forge");
+            let got = loaders::install(
+                &client,
+                Some(&java.path),
+                LoaderType::Forge,
+                MC,
+                FORGE,
+                &task,
+                &cancel,
+            )
+            .await?;
+            anyhow::ensure!(got == forge_id, "Forge 实例 id 不符：{got}");
+            println!("Forge 实例：{got}");
+        } else {
+            println!("复用已装好的 Forge 实例：{forge_id}");
+        }
 
         // 3) 在 Forge 之上叠 OptiFine（这是 Round 39 修的多级链）
         println!("=== 装 OptiFine {OPTIFINE} ===");
@@ -111,8 +123,6 @@ async fn main() -> anyhow::Result<()> {
         )
         .await?;
         anyhow::ensure!(got == chain_id, "链式实例 id 不符：{got}");
-    } else {
-        println!("复用已装好的链式实例：{chain_id}");
     }
     println!("链式实例：{chain_id}");
 

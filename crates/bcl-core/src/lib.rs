@@ -55,6 +55,7 @@ pub mod skin;
 pub mod stats;
 pub mod translate;
 pub mod util;
+pub mod window_title;
 pub mod yggdrasil;
 
 pub use error::Canceled;

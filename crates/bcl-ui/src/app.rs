@@ -394,6 +394,8 @@ pub struct App {
     pub game_started: bool,
     /// 用户主动点了「结束游戏」（此时非 0 退出码不该触发崩溃分析）。
     game_stopping_by_user: bool,
+    /// 待设置的游戏窗口标题（窗口可能比日志标志晚出现，需重试）。
+    pending_title: Option<(u32, String)>,
     /// 最近一次崩溃分析结果
     pub crash_report: Option<bcl_core::crash::CrashReport>,
     pub show_crash: bool,
@@ -605,6 +607,7 @@ impl App {
             running_instance: None,
             game_started: false,
             game_stopping_by_user: false,
+            pending_title: None,
             crash_report: None,
             show_crash: false,
             launch_error: None,
@@ -3439,6 +3442,15 @@ impl App {
                 self.game = Some(process);
                 self.game_started = false;
                 self.game_stopping_by_user = false;
+                // PCL：版本级标题优先，为空才用全局
+                let version_title = inst.load_settings().get_string("VersionArgumentTitle");
+                let raw_title = if version_title.trim().is_empty() {
+                    self.settings.get_string("LaunchArgumentTitle")
+                } else {
+                    version_title
+                };
+                let title = expand(&raw_title, false);
+                self.pending_title = (!title.trim().is_empty()).then_some((pid, title));
                 self.running_instance = Some(inst.id.clone());
                 self.music.on_game_start();
                 // N3：累计启动次数 + 记录上次运行的版本（PCL SystemCount / SystemLastVersion）
@@ -3806,13 +3818,31 @@ impl App {
                 {
                     self.game_started = true;
                     self.log("游戏窗口已启动");
-                    let t = self.settings.get_string("LaunchArgumentTitle");
-                    if !t.trim().is_empty() {
-                        // 动态改标题由游戏自己处理 --title，这里只记录
-                        self.log(format!("窗口标题：{t}"));
-                    }
                 }
                 self.log.push(l.clone());
+            }
+            // A10：窗口出现后从外部改标题（vanilla 没有 --title 参数）。
+            // 窗口可能比日志标志晚创建，WindowNotFound 时保留 pending 下帧重试。
+            if self.game_started {
+                if let Some((pid, title)) = self.pending_title.clone() {
+                    match bcl_core::window_title::set_window_title(pid, &title) {
+                        bcl_core::window_title::TitleResult::Applied => {
+                            self.log(format!(
+                                "{}：{title}",
+                                bcl_core::window_title::describe(
+                                    bcl_core::window_title::TitleResult::Applied
+                                )
+                            ));
+                            self.pending_title = None;
+                        }
+                        bcl_core::window_title::TitleResult::WindowNotFound => {}
+                        r @ (bcl_core::window_title::TitleResult::Unsupported
+                        | bcl_core::window_title::TitleResult::Failed) => {
+                            self.log(bcl_core::window_title::describe(r));
+                            self.pending_title = None;
+                        }
+                    }
+                }
             }
             if self.log.len() > 1000 {
                 let excess = self.log.len() - 1000;
