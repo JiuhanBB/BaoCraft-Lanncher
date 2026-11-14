@@ -4683,6 +4683,17 @@ impl App {
                     .map(|f| f.kind == bcl_core::crash::CrashKind::JavaVersion)
                     .unwrap_or(false);
                 ui.horizontal(|ui| {
+                    // 日志已经说明要 Java 几：直接给一键安装，不用让用户自己找
+                    if let Some(major) = report.java_needed {
+                        let installed = self.java_list.iter().any(|j| j.major == major);
+                        if !installed
+                            && widgets::primary_button(ui, p, &format!("安装 Java {major}"))
+                                .clicked()
+                        {
+                            self.auto_install_java(major);
+                            self.show_crash = false;
+                        }
+                    }
                     if java_problem && widgets::primary_button(ui, p, "去设置换 Java").clicked()
                     {
                         self.page = Page::Setup;

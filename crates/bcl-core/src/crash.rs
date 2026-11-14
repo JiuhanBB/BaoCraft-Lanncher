@@ -240,6 +240,8 @@ pub struct CrashReport {
     pub mods: Vec<String>,
     /// 是否是崩溃（而不是正常退出）。
     pub is_crash: bool,
+    /// 日志要求的 Java 主版本（如 17/21）；有了它 UI 才能直接提供「安装 Java X」。
+    pub java_needed: Option<i32>,
 }
 
 impl CrashReport {
@@ -411,16 +413,7 @@ impl CrashReport {
                 out.push_str(&format!("{}. {}\n", i + 1, f.kind.title()));
                 out.push_str(&format!("   建议：{}\n", f.kind.advice()));
                 if f.kind == CrashKind::JavaVersion {
-                    if let Some(major) = f
-                        .evidence
-                        .iter()
-                        .find_map(|e| java_major_from_log(e))
-                        .or_else(|| {
-                            self.findings.iter().find_map(|x| {
-                                x.evidence.iter().find_map(|e| java_major_from_log(e))
-                            })
-                        })
-                    {
+                    if let Some(major) = self.java_needed {
                         out.push_str(&format!(
                             "   这段日志需要 Java {}（class file version {}）\n",
                             major,
@@ -905,6 +898,15 @@ pub fn analyze(text: &str) -> CrashReport {
             });
         }
     }
+
+    // 日志要求的 Java 版本：给 UI 一个可点击的「安装 Java X」入口
+    report.java_needed = java_major_from_log(text).or_else(|| {
+        report
+            .findings
+            .iter()
+            .find(|f| f.kind == CrashKind::JavaVersion)
+            .and_then(|f| f.evidence.iter().find_map(|e| java_major_from_log(e)))
+    });
 
     // 驱动细分：hs_err 里 EXCEPTION_ACCESS_VIOLATION + 特定 dll
     if text.contains("EXCEPTION_ACCESS_VIOLATION") {
@@ -1713,5 +1715,18 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
         assert!(out.contains("未能定位具体原因"), "{out}");
         assert!(out.contains("mods 目录改名"), "应给出可执行建议：{out}");
         assert!(out.contains("导出错误报告"), "{out}");
+    }
+
+    #[test]
+    fn report_exposes_java_requirement_for_ui() {
+        let text = "---- Minecraft Crash Report ----\n\
+                    java.lang.UnsupportedClassVersionError: has been compiled by a more recent version (class file version 65.0)\n";
+        let report = analyze(text);
+        assert_eq!(report.java_needed, Some(21), "应给出 Java 21");
+        assert!(report.to_text().contains("需要 Java 21"));
+
+        // 与 Java 无关的崩溃不应给出该字段
+        let oom = "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError: Java heap space\n";
+        assert_eq!(analyze(oom).java_needed, None);
     }
 }
