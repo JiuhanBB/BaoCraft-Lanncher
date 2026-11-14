@@ -620,6 +620,45 @@ pub fn extract_culprit_mods(text: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// Fabric 在「A potential solution has been determined:」后面列出具体做法
+/// （每行形如 `   - Install fabric-api, any version.`）。
+///
+/// 通用证据只带「匹配行 + 下一行」，多条方案时用户只能看到第一条，
+/// 所以这里单独把整个方案块取出来。
+pub fn extract_fabric_solutions(text: &str) -> Vec<String> {
+    const HEADS: &[&str] = &[
+        "A potential solution has been determined:",
+        "A potential solution has been determined, this may resolve your problem:",
+        "确定了一种可能的解决方法，这样做可能会解决你的问题：",
+    ];
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if !HEADS.iter().any(|h| line.contains(h)) {
+            continue;
+        }
+        let mut out: Vec<String> = Vec::new();
+        for next in lines.iter().skip(i + 1) {
+            let t = next.trim();
+            if t.is_empty() {
+                break;
+            }
+            // 方案条目以 `- ` 开头；遇到别的段落就停
+            if t.starts_with("- ") {
+                out.push(t.to_string());
+                if out.len() >= 6 {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    Vec::new()
+}
+
 /// 从堆栈帧里猜哪些已装模组参与其中（PCL `AnalyzeModName` 的简化版）。
 ///
 /// 做法：只看 `at <类名>` 行，把类名按 `.`/`/`/`$` 切开，逐段与已装模组 id
@@ -896,6 +935,18 @@ pub fn analyze(text: &str) -> CrashReport {
                 evidence,
                 mods,
             });
+        }
+    }
+
+    // Fabric 自带的解决方案：把整块方案列出来，别只显示标题行
+    if let Some(f) = report
+        .findings
+        .iter_mut()
+        .find(|f| f.kind == CrashKind::FabricSolution)
+    {
+        let solutions = extract_fabric_solutions(text);
+        if !solutions.is_empty() {
+            f.evidence = solutions;
         }
     }
 
@@ -1792,5 +1843,31 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
             .find(|f| f.kind == CrashKind::IncompatibleMods);
         assert!(inc.is_some(), "应判为模组互不兼容");
         assert!(!inc.unwrap().evidence.is_empty(), "应带上冲突清单");
+    }
+
+    #[test]
+    fn fabric_solutions_listed_in_full() {
+        let text = "net.fabricmc.loader.impl.FormattedException: Mod resolution encountered an incompatible mod set!\n\
+                    A potential solution has been determined, this may resolve your problem:\n\
+                    \t - Install fabric-api, any version.\n\
+                    \t - Replace mod 'Extra' (extra) 1.0 with any version that is compatible.\n\
+                    \n\
+                    A potential solution has been determined, this may resolve your problem:\n";
+        let solutions = extract_fabric_solutions(text);
+        assert_eq!(solutions.len(), 2, "{solutions:?}");
+        assert!(solutions[0].contains("fabric-api"));
+        assert!(solutions[1].contains("Extra"));
+
+        // 结论里应带上这两条，而不是只有标题行
+        let report = analyze(text);
+        let f = report
+            .findings
+            .iter()
+            .find(|f| f.kind == CrashKind::FabricSolution)
+            .expect("应有 FabricSolution 结论");
+        assert!(f.evidence.len() >= 2, "{:?}", f.evidence);
+        assert!(f.evidence.iter().any(|e| e.contains("fabric-api")));
+        let text_out = report.to_text();
+        assert!(text_out.contains("fabric-api"), "{text_out}");
     }
 }
