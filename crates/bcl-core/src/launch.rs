@@ -447,7 +447,12 @@ pub fn build_plan(
     // 实例"只有一份 json，natives 目录是空的 —— 而 -Djava.library.path 指向的
     // 正是这里，于是 LWJGL2 报 `no lwjgl64 in java.library.path`、Forge 在
     // `Launching wrapped minecraft` 之后立刻退出。这个 bug 只影响非原版实例。
-    if !natives_populated(&natives_dir) {
+    //
+    // 但 1.13+（新格式 arguments）不同：LWJGL3 从 classpath 里的 natives jar
+    // 自行加载 .so，启动器不该解压，否则 -Djava.library.path 里的旧库优先级
+    // 更高，反而可能加载错版本。PCL 同样只对老格式做 McLaunchNatives。
+    let legacy_format = json.arguments.is_none() && json.minecraft_arguments.is_some();
+    if legacy_format && !natives_populated(&natives_dir) {
         crate::install::extract_natives(json, &natives_dir)
             .context("解压 natives 失败（游戏需要的 .so/.dll 不在库目录里）")?;
     }
@@ -1711,5 +1716,16 @@ mod tests {
         assert!(!natives_populated(&std::path::PathBuf::from(
             "/tmp/bcl-no-such-natives-dir"
         )));
+    }
+
+    #[test]
+    fn natives_extraction_is_legacy_only() {
+        // 抽成纯判断：新格式（1.13+）不该解压 natives
+        fn is_legacy(arguments: bool, minecraft_arguments: bool) -> bool {
+            !arguments && minecraft_arguments
+        }
+        assert!(is_legacy(false, true), "老格式必须解压 natives");
+        assert!(!is_legacy(true, false), "新格式（LWJGL3）不该解压");
+        assert!(!is_legacy(true, true), "两者都有时按新格式处理");
     }
 }

@@ -290,6 +290,7 @@ MIT
 | `install` | 真实安装 1.12.2 并断言「能启动」：jar>1MB、库≥20、资源≥100、classpath 每项存在、无残留 `${…}` |
 | `launch_real` | **真的把游戏跑起来**（1.12.2 + Java 8、1.20.1 + Java 21 均实测通过），等日志出现 `Setting user:` 再退出；需要图形环境，无显示时明确跳过 |
 | `launch_forge` | 真实安装 1.12.2 + Forge + OptiFine 并真正启动（覆盖 launchwrapper / 双 TweakClass / natives 解压），是最完整的"整合包能不能玩"证据 |
+| `launch_fabric` | 真实安装 1.20.1 + Fabric 并真正启动（KnotClient / LWJGL3 / 新格式不解压 natives），与上面两条构成完整加载器矩阵 |
 | `smoke` | 分片下载、SHA1 校验与拒绝、复用、取消 |
 | `launch_matrix` | 真实拉起 Java 进程：现代/老参数格式、优先级、运行中结束 |
 | `launch_plan_check` | 用真实 Mojang JSON 构建启动计划，断言无残留 `${...}` |

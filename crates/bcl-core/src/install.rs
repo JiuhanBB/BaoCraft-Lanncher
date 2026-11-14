@@ -404,6 +404,13 @@ pub fn is_excluded(excludes: &[regex::Regex], name: &str) -> bool {
 
 /// 把 natives 包解压到目标目录。
 pub fn extract_natives(json: &VersionJson, dest: &Path) -> Result<()> {
+    // 1.13+（新格式 arguments）用 LWJGL3：原生库在 classpath 的 natives jar
+    // 里，由 LWJGL 自行加载。启动器解压一份到 -Djava.library.path 反而可能
+    // 让旧库优先于 jar 里的库被加载。PCL 的 McLaunchNatives 也只对老格式做。
+    // 老格式（minecraftArguments）才需要解压，给 -Djava.library.path 用。
+    if json.arguments.is_some() && json.minecraft_arguments.is_none() {
+        return Ok(());
+    }
     util::create_dir_all(dest)?;
 
     // 解压前先清空：切换加载器 / Java 位数后，旧的 .so/.dll 可能与新库冲突
@@ -622,5 +629,31 @@ mod tests {
         // 非法正则被跳过而不是整包失败
         let bad = compile_excludes(&["[".to_string()]);
         assert!(bad.is_empty());
+    }
+
+    #[test]
+    fn modern_format_does_not_extract_natives() {
+        let dir = std::env::temp_dir().join(format!("bcl-natmodern-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 放一个「本该由 LWJGL3 从 jar 加载」的库，启动器不该碰它
+        std::fs::write(dir.join("libglfw.so"), b"from-jar").unwrap();
+        let json: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.20.1","libraries":[],"arguments":{"game":[],"jvm":[]}}"#,
+        )
+        .unwrap();
+        extract_natives(&json, &dir).unwrap();
+        assert!(
+            dir.join("libglfw.so").is_file(),
+            "新格式不该清空/重解压 natives 目录"
+        );
+        // 老格式仍会解压（清掉旧文件）
+        let legacy: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.12.2","libraries":[],"minecraftArguments":"--username ${auth_player_name}"}"#,
+        )
+        .unwrap();
+        extract_natives(&legacy, &dir).unwrap();
+        assert!(!dir.join("libglfw.so").exists(), "老格式应清空旧 natives");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
