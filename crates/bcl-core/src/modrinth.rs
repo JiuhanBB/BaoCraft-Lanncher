@@ -278,51 +278,74 @@ pub async fn check_updates(
     loader: LoaderKind,
     cancel: &CancelToken,
 ) -> Result<Vec<ModUpdate>> {
+    check_updates_at(API, client, hashes, mc_version, loader, cancel).await
+}
+
+/// 单次请求里带的 hash 数量上限。
+///
+/// Modrinth 的 schema 没写上限，但一个装了几百个 Mod 的实例整包发过去
+/// 既慢又容易被网关拒掉；分批后单批失败也不会拖垮全部结果。
+pub const HASH_BATCH: usize = 100;
+
+/// 同 [`check_updates`]，但可以指定 API 基地址（测试用本地服务器）。
+pub async fn check_updates_at(
+    base: &str,
+    client: &crate::http::HttpClient,
+    hashes: &[String],
+    mc_version: &str,
+    loader: LoaderKind,
+    cancel: &CancelToken,
+) -> Result<Vec<ModUpdate>> {
     if hashes.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mut body = serde_json::json!({
-        "hashes": hashes,
-        "algorithm": "sha1",
-    });
-    if let Some(facet) = loader_facet(loader) {
-        body["loaders"] = serde_json::json!([facet]);
-    }
-    if !mc_version.is_empty() {
-        body["game_versions"] = serde_json::json!([mc_version]);
-    }
-
-    let url = format!("{API}/version_files/update");
-    let text = client.post_json(&url, &body, cancel).await?;
-
-    // 返回是 { "<旧 sha1>": { version... } }，Modrinth 不保证顺序
-    let map: std::collections::HashMap<String, Version> =
-        serde_json::from_str(&text).context("解析更新结果失败")?;
+    // 接口要求小写十六进制；我们自己的 sha1_file 就是小写，这里再兜一层
+    let hashes: Vec<String> = hashes.iter().map(|h| h.to_lowercase()).collect();
 
     let mut updates = Vec::new();
-    for (old_sha1, version) in map {
-        let Some(file) = version.primary_file() else {
-            continue;
-        };
-        // 接口会把"已经是最新"的也返回回来（就是同一个文件），这里过滤掉
-        if file
-            .hashes
-            .get("sha1")
-            .map(|s| s == &old_sha1)
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        updates.push(ModUpdate {
-            old_file: String::new(),
-            old_sha1,
-            new_version: version.version_number.clone(),
-            new_file: file.filename.clone(),
-            url: file.url.clone(),
-            new_sha1: version.sha1(),
-            size: file.size,
+    for batch in hashes.chunks(HASH_BATCH) {
+        let mut body = serde_json::json!({
+            "hashes": batch,
+            "algorithm": "sha1",
         });
+        if let Some(facet) = loader_facet(loader) {
+            body["loaders"] = serde_json::json!([facet]);
+        }
+        if !mc_version.is_empty() {
+            body["game_versions"] = serde_json::json!([mc_version]);
+        }
+
+        let url = format!("{base}/version_files/update");
+        let text = client.post_json(&url, &body, cancel).await?;
+
+        // 返回是 { "<旧 sha1>": { version... } }，Modrinth 不保证顺序
+        let map: std::collections::HashMap<String, Version> =
+            serde_json::from_str(&text).context("解析更新结果失败")?;
+
+        for (old_sha1, version) in map {
+            let Some(file) = version.primary_file() else {
+                continue;
+            };
+            // 接口会把"已经是最新"的也返回回来（就是同一个文件），这里过滤掉
+            if file
+                .hashes
+                .get("sha1")
+                .map(|s| s == &old_sha1)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            updates.push(ModUpdate {
+                old_file: String::new(),
+                old_sha1,
+                new_version: version.version_number.clone(),
+                new_file: file.filename.clone(),
+                url: file.url.clone(),
+                new_sha1: version.sha1(),
+                size: file.size,
+            });
+        }
     }
     Ok(updates)
 }
@@ -398,5 +421,113 @@ mod tests {
         assert_eq!(loader_facet(LoaderKind::Fabric), Some("fabric"));
         assert_eq!(loader_facet(LoaderKind::NeoForge), Some("neoforge"));
         assert_eq!(loader_facet(LoaderKind::Vanilla), None);
+    }
+
+    /// 起一个只处理 `POST /version_files/update` 的极简 HTTP 服务，
+    /// 记录收到的批次数，并按请求里的 hashes 回一个"每条都有更新"的响应。
+    fn spawn_server(
+        requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        batch_sizes: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+    ) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let body_len = loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break 0;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        while buf.len() < pos + 4 + len {
+                            let n = stream.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                        }
+                        break len;
+                    }
+                };
+                let _ = body_len;
+                let text = String::from_utf8_lossy(&buf).to_string();
+                let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+                let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                let hashes = parsed["hashes"].as_array().cloned().unwrap_or_default();
+                requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                batch_sizes.lock().unwrap().push(hashes.len());
+
+                let mut map = serde_json::Map::new();
+                for h in &hashes {
+                    let sha = h.as_str().unwrap_or("x");
+                    map.insert(
+                        sha.to_string(),
+                        serde_json::json!({
+                            "id": "v", "project_id": "p", "version_number": "2.0",
+                            "files": [{
+                                "hashes": {"sha1": "newhash"},
+                                "url": "https://example.invalid/f.jar",
+                                "filename": "f.jar", "size": 10, "primary": true
+                            }]
+                        }),
+                    );
+                }
+                let payload = serde_json::to_string(&map).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn mod_updates_are_batched() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        let requests = Arc::new(AtomicUsize::new(0));
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let base = spawn_server(requests.clone(), sizes.clone());
+
+        let client = crate::http::HttpClient::new(Default::default(), 10, 1, None).unwrap();
+        let cancel = CancelToken::new();
+        // 250 个 hash → 100 / 100 / 50 三批
+        let hashes: Vec<String> = (0..250).map(|i| format!("{i:040x}")).collect();
+        let updates = check_updates_at(
+            &base,
+            &client,
+            &hashes,
+            "1.20.1",
+            LoaderKind::Fabric,
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+        let mut got = sizes.lock().unwrap().clone();
+        got.sort_unstable();
+        assert_eq!(got, vec![50, 100, 100], "应分成三批：{got:?}");
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        assert_eq!(updates.len(), 250, "三批结果要合并");
+        // 原有的"已是最新"过滤仍然生效（这里 newhash != old，所以都算有更新）
+        assert!(updates.iter().all(|u| u.new_file == "f.jar"));
     }
 }
