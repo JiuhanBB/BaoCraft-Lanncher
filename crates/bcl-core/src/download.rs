@@ -337,6 +337,7 @@ impl Downloader {
         task: &Task,
         cancel: &CancelToken,
     ) -> Result<DownloadStats> {
+        crate::debug::debug_delay("下载开始").await;
         let started = std::time::Instant::now();
 
         // 去重（同一目标路径只下一次）

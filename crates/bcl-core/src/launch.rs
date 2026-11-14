@@ -958,6 +958,7 @@ fn libc_compat_nice(inc: i32) {
 }
 
 pub async fn launch(plan: &LaunchPlan) -> Result<GameProcess> {
+    crate::debug::debug_delay("启动进程").await;
     util::create_dir_all(&plan.natives_dir)?;
     util::create_dir_all(&plan.cwd)?;
 

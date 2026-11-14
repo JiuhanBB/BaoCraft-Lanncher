@@ -1273,6 +1273,16 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         if widgets::toggle(ui, p, &mut debug, "调试模式").changed() {
             app.settings.set("SystemDebugMode", debug);
         }
+        let mut slow = app.settings.get_bool("SystemDebugDelay");
+        if widgets::toggle(ui, p, &mut slow, "模拟加载延迟（复现慢环境时序问题）").changed()
+        {
+            app.settings.set("SystemDebugDelay", slow);
+        }
+        ui.label(
+            RichText::new("开启后，下载 / 安装 / 启动阶段各插入 0.1~2 秒随机延迟")
+                .size(11.0)
+                .color(p.text_faint),
+        );
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {

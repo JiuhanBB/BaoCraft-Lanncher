@@ -104,6 +104,7 @@ impl Installer {
         task: &Task,
         cancel: &CancelToken,
     ) -> Result<()> {
+        crate::debug::debug_delay("安装开始").await;
         task.set_message("获取版本清单");
         let manifest = self.fetch_manifest(cancel).await?;
 
