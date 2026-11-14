@@ -81,6 +81,21 @@ pub fn builtin_entries() -> Vec<HelpEntry> {
             &["微软", "登录", "client_id", "正版", "oauth", "账户"],
         ),
         HelpEntry::new(
+            "下载页搜不到 CurseForge 的模组",
+            "为什么只看到 Modrinth 结果 / 提示需要 API Key？",
+            "下载",
+            "CurseForge 的 API 要求每个应用自带 API Key，PCL 开源版也是让用户\
+             自行申请（它没有内置）。BCL 同样不内置他人的凭据。\n\
+             \n\
+             步骤：\n\
+             1. 打开 https://console.curseforge.com/ 注册并申请 API Key；\n\
+             2. 粘贴到「设置 → 启动 → CurseForge 搜索」的输入框；\n\
+             3. 也可以用环境变量 CURSEFORGE_API_KEY 指定，优先级更高。\n\
+             \n\
+             留空时只是跳过 CurseForge 结果，Modrinth 搜索与下载完全不受影响。",
+            &["CurseForge", "API", "key", "搜索", "下载", "模组"],
+        ),
+        HelpEntry::new(
             "如何开始",
             "从零安装并启动第一个 Minecraft 版本",
             "指南",

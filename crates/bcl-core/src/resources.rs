@@ -14,6 +14,25 @@ use std::path::{Path, PathBuf};
 const MODRINTH_API: &str = "https://api.modrinth.com/v2";
 const CURSEFORGE_API: &str = "https://api.curseforge.com/v1";
 
+/// 读取 CurseForge API Key。
+///
+/// 优先环境变量 `CURSEFORGE_API_KEY`（便于 CI/绿色版），否则读设置里的
+/// `CurseforgeApiKey`。PCL 开源版要求用户自行申请 key 填进 `ModSecret.vb`，
+/// 我们之前**只**支持环境变量，普通用户在界面里根本没法配 —— 等于
+/// CurseForge 搜索/安装不可用。
+pub fn curseforge_api_key() -> Option<String> {
+    if let Ok(k) = std::env::var("CURSEFORGE_API_KEY") {
+        let k = k.trim().to_string();
+        if !k.is_empty() {
+            return Some(k);
+        }
+    }
+    let settings = crate::config::Settings::load(&crate::paths::PATHS.appdata).ok()?;
+    let k = settings.get_string("CurseforgeApiKey");
+    let k = k.trim().to_string();
+    (!k.is_empty()).then_some(k)
+}
+
 /// 五大类资源（PCL 的 5 个资源子页）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ResourceKind {
@@ -197,12 +216,9 @@ pub async fn search_curseforge(
     limit: usize,
     cancel: &CancelToken,
 ) -> Result<Vec<ResourceHit>> {
-    let key = match std::env::var("CURSEFORGE_API_KEY") {
-        Ok(k) if !k.trim().is_empty() => k,
-        _ => {
-            log::debug!("未设置 CURSEFORGE_API_KEY，跳过 CurseForge 搜索");
-            return Ok(Vec::new());
-        }
+    let Some(key) = curseforge_api_key() else {
+        log::debug!("未配置 CurseForge API Key，跳过 CurseForge 搜索");
+        return Ok(Vec::new());
     };
     let class_id = kind.curse_class_id().unwrap_or(6);
     let mut url = format!(
@@ -466,9 +482,10 @@ async fn install_from_curseforge(
     task: &crate::loader::Task,
     cancel: &CancelToken,
 ) -> Result<Vec<String>> {
-    let key = match std::env::var("CURSEFORGE_API_KEY") {
-        Ok(k) if !k.trim().is_empty() => k,
-        _ => anyhow::bail!("安装 CurseForge 资源需要设置 CURSEFORGE_API_KEY 环境变量"),
+    let Some(key) = curseforge_api_key() else {
+        anyhow::bail!(
+            "安装 CurseForge 资源需要 API Key：到「设置 · 下载」填写，或设置 CURSEFORGE_API_KEY 环境变量"
+        );
     };
     task.set_message("查询 CurseForge 文件");
     let mut url = format!("{CURSEFORGE_API}/mods/{project_id}/files?pageSize=50");
@@ -752,5 +769,29 @@ mod tests {
         let got = display_file_name("sodium.jar", "钠", ResourceKind::Mod);
         assert!(got.contains("钠") || got == "sodium.jar", "实际：{got}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 环境变量与设置文件两条来源的优先级（串改环境变量，串行执行避免互扰）
+    #[test]
+    fn curseforge_key_env_takes_priority_over_settings() {
+        use std::sync::Mutex;
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _g = LOCK.lock().unwrap();
+
+        let prev = std::env::var("CURSEFORGE_API_KEY").ok();
+        // 1) 环境变量优先
+        std::env::set_var("CURSEFORGE_API_KEY", "from-env");
+        assert_eq!(curseforge_api_key().as_deref(), Some("from-env"));
+        // 2) 空环境变量不算配置
+        std::env::set_var("CURSEFORGE_API_KEY", "   ");
+        // 此时可能回退到用户真实设置，不能断言 None，只断言不会返回空白串
+        if let Some(k) = curseforge_api_key() {
+            assert!(!k.trim().is_empty());
+        }
+        // 恢复
+        match prev {
+            Some(v) => std::env::set_var("CURSEFORGE_API_KEY", v),
+            None => std::env::remove_var("CURSEFORGE_API_KEY"),
+        }
     }
 }

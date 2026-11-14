@@ -196,6 +196,45 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
+    widgets::card_titled(ui, p, "CurseForge 搜索", |ui| {
+        ui.label(
+            RichText::new(
+                "CurseForge 的模组/整合包搜索需要 API Key（PCL 开源版同样要求自行申请）。\
+                 留空时会跳过 CurseForge 结果，Modrinth 不受影响。",
+            )
+            .size(12.0)
+            .color(p.text_dim),
+        );
+        ui.add_space(6.0);
+        let mut key = app.settings.get_string("CurseforgeApiKey");
+        if widgets::text_input(ui, p, &mut key, "CurseForge API Key", 360.0).changed() {
+            app.settings.set("CurseforgeApiKey", key);
+            let _ = app.settings.save();
+        }
+        let env_set = std::env::var("CURSEFORGE_API_KEY").is_ok();
+        ui.label(
+            RichText::new(if env_set {
+                "环境变量 CURSEFORGE_API_KEY 已设置，它的优先级高于这里的值"
+            } else if app
+                .settings
+                .get_string("CurseforgeApiKey")
+                .trim()
+                .is_empty()
+            {
+                "还没填：CurseForge 结果不会出现在下载页"
+            } else {
+                "已配置，下载页会同时搜索 CurseForge 与 Modrinth"
+            })
+            .size(11.0)
+            .color(p.text_faint),
+        );
+        if widgets::ghost_button(ui, p, "打开 CurseForge API 申请页").clicked() {
+            let _ = bcl_core::util::open_url("https://console.curseforge.com/");
+        }
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "第三方登录", |ui| {
         ui.label(
             RichText::new("统一通行证（Nide8）/ Authlib-Injector（LittleSkin 等）")
