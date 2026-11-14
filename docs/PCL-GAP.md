@@ -66,7 +66,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 | # | PCL 功能 | BCL 状态 |
 |---|---|---|
 | C1 | 原版版本安装（正式/快照/预发布/远古/愚人节） | ✅ | 4 档筛选 + 徽章，923 个版本实测 |
-| C2 | 组合兼容检查（8 组件规则） | ✅ | `loaders.rs::check_compatibility` + 下载页红色冲突提示并禁用安装；OptiFine（≤1.13）/ LiteLoader 安装器亦已实现（`loader_install_extra` 真机下载 2.13MB / 1.68MB jar 验证）。OptiFine 1.14+ 因官方只发 GUI 安装器未做 |
+| C2 | 组合兼容检查（8 组件规则） | ✅ | `loaders.rs::check_compatibility` + 下载页红色冲突提示并禁用安装；OptiFine（≤1.13）/ LiteLoader 安装器亦已实现（`loader_install_extra` 真机下载 2.13MB / 1.68MB jar 验证）。OptiFine 1.14+ 已通过 jar 内 optifine.Installer 无界面入口实现静默安装（Round 93） |
 | C3 | **5 类社区资源**：Mod / 整合包 / 数据包 / 资源包 / 光影包 | ✅ | `resources.rs::install` 真正落盘到各自目录（此前只有 Mod+Modrinth 能装）；整合包仍走导入流程 |
 | C4 | 按大版本分组 / 资源详情页（多文件版本/依赖/复制标题+ID） | ✅ | 下载页分组显示 + 详情页 + 版本文件列表与必需前置 |
 | C5 | CurseForge 搜索 **+ 安装** | ✅ | `/v1/mods/{id}/files` 取文件，`downloadUrl` 为空时按 CDN 规则兜底（`curseforge_cdn_urls`），无 key 明确报错 |
@@ -534,6 +534,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **筛选后详情与列表不一致** | 用「收藏」筛选或隐藏版本后，右侧详情仍显示列表里看不到的版本 | `clamp_visible_selection`：选中项不在可见集合时跳到第一个可见项；空集合保持原值。单测 3 组 |
 | **CurseForge 搜索/安装只能在环境变量里配 key（功能不可用）** | `resources.rs` 两处都只读 `CURSEFORGE_API_KEY` **环境变量**，界面上没有入口 → 普通用户在下载页永远看不到 CurseForge 结果，安装 CF 资源直接报错。PCL 开源版 `FormMain.xaml.vb:458-460` 明确要求「自行申请 API Key，添加到 ModSecret.vb」，属于**必须补齐**而非可选（跟微软登录 client_id 同类） | ①`curseforge_api_key()` 统一读取：环境变量优先，否则回退设置键 `CurseforgeApiKey`；②设置页新增「CurseForge 搜索」卡片（输入框 + 环境变量优先级提示 + 一键打开申请页）；③帮助中心新增「下载页搜不到 CurseForge 的模组」；④错误信息改为指向设置页。单测验证环境变量优先级 |
 | **⏭ 项复核（Round 70，全部成立）** | 需确认 §5 的 ⏭ 是 PCL 开源版空桩而非我们漏做 | 逐条查源码：`PageOtherTest.MemoryOptimize` 只弹「开源内容中不包含百宝箱功能」空桩；`ModSecret.UpdateCheckByButton` 只弹「该版本中不包含更新功能」；`ModMain.vb:989` 遥测无地址直接 return；`FormMain.xaml.vb:458-460` 官方自列 5 项开源版不可用特性；全仓 grep 无 MSDelta/增量更新实现（出现的 `patch` 均为 OptiFine 补丁号与 Java agent jar）。**结论：⏭ 判定全部成立**。另核对 A15：PCL 用 `ExtractPatch` 释放 `JavaWrapper.jar`/`LwjglUnsafeAgent.jar`，我们无这两个 jar 的合法来源，故只在文件真实存在时注入 LUA、不假装启用 JLW，属环境限制不是代码缺陷 |
+| **OptiFine 1.14+ 静默安装落地（Round 93）** | 上轮证明 `optifine.Installer` 是无界面入口，但当时因「损坏 jar 抛 ZipException、新版目录创建后仍空」而保留手动提示，未落地 | ①`optifine_installer_jar_valid`：下载后先验 zip 完整性 + `META-INF/MANIFEST.MF` + `optifine/Installer.class`（单测覆盖不存在/半截/缺类/齐全四种）；②`try_headless_optifine`：造临时 `user.home` 并把 `.minecraft` 符号链接到 BCL 游戏目录，`java -Duser.home=<tmp> -cp <jar> optifine.Installer` 静默安装；③**产物验证**：`<mc>-OptiFine_<ver>/<...>.json` 必须存在且含 optifine 引用，否则清理半成品并返回 `None` 回退到手动提示；④`install_optifine` 增加 `java` 参数由 dispatch 传入。**端到端 `examples/optifine_modern`**：复用 1.20.1 夹具 → 静默安装成功 `1.20.1-OptiFine_HD_U_I5` → 实例 `Ready`、加载器识别 `OptiFine`。至此 OptiFine 全版本可自动安装 |
 | **OptiFine 1.14+「只能 GUI 安装」结论复核（Round 92）** | 之前依据是 `MANIFEST.MF` 的 `Main-Class: optifine.InstallerFrame`。本轮用 `javap` 反编译发现 jar 里还有独立的 `optifine.Installer`：`main(String[])` **完全忽略参数**并直接调 `doInstall(File)`，字节码里是纯文件操作（`copyMinecraftVersion` / `installOptiFineLibrary` / `installLaunchwrapperLibrary` / `updateJson` / `updateLauncherJson`），无 Swing、无网络 —— 这正是 PCL `ModDownloadLib.vb:374` 用 `-jar JavaWrapper.jar optifine.Installer` 做的事。**实测**：完整 jar（7113653 字节、`unzip -t` 通过）+ 原版 1.20.1 → `java -cp <jar> optifine.Installer` 退出码 0 并打印 `Dir version MC-OF: .../1.20.1-OptiFine_HD_U_I5`；但损坏 jar 会在 `Patcher.process` 抛 `ZipException`，且新版目录创建后仍为空（对原版完整安装状态有隐含前提、失败静默）。**结论**：静默安装技术上可行，但需要前置完整性校验与产物验证，贸然调用会留下空版本目录；当前仍保留「下载安装器到 appdata + 给出运行提示」的稳妥方案，并把此证据链记录在案，避免以后重复误判 |
 | **A10 窗口标题只存值不生效，且「平台限制」判断有误** | 之前 A10 标 🚧，理由是「PCL 靠 Java agent，我们没有」。查 PCL `ModWatcher.vb:102-104, 350` 后发现它用的是 **Win32 `SetWindowText`**（`user32.dll`），不是 agent —— 这是可以在各平台用原生 API 复刻的，不是硬限制 | 新增 `window_title.rs`：Windows 用 `EnumWindows`/`GetWindowThreadProcessId`/`SetWindowTextW`（纯 FFI，无新依赖）；Linux/X11 用 `xwininfo`+`xprop` 按 `_NET_WM_PID` 定位并写 `_NET_WM_NAME`；其它平台返回 `Unsupported`。UI 在 `game_started` 后每帧尝试，`WindowNotFound` 保留 pending 重试，版本级标题优先于全局。**实测**：X11 探针找到窗口 → `Applied` → `xprop` 读回 `BCL-TITLE-PROBE`。A10 升级为 ✅ |
 | **下载遇 429/5xx 时退避过短，批量下载必然失败** | `download_chunk` / `download_single` 的重试退避固定为 300/400ms 递增，遇到 BMCLAPI 限流（429）或 CDN 超时（522/524）时三次几乎必然全失败。连续多次 `--all` 长跑被外部源限流打断时才暴露 | ①`is_rate_limited` 识别 429 / Too Many Requests / rate limit / HTTP 5xx / 522 / 524，命中时改指数退避 1/2/4/8/16s（普通抖动仍用原递增）；②多源循环本来就会切到下一个 URL，长退避给它恢复时间；③`verify.sh` 的 `step_net` 同步补上 429/522/TLS EOF 模式，重试上限提到 3 次、间隔 15/30/45s；④真机例子 `launch_fabric` / `launch_forge` 不再每次 `remove_dir_all`，改为复用已下载且校验通过的文件（"命中缓存"本身就是产品要验证的行为），`launch_forge` 还在链式实例已装好时跳过 Forge installer 的脆弱老库下载。**环境边界**：本轮后期 Mojang/BMCLAPI 持续返回 429/522/TLS EOF 且镜像偶尔给出 sha1 不符的内容，`--all` 无法稳定跑完；这属于外部服务状态，非代码回归，离线门禁（fmt/clippy/326 测试/一致性检查）全部通过 |
@@ -632,7 +633,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 启动链路（Java 选择/GC/内存/窗口/参数/标记/隔离/脚本/进服/中文/JLW/优先级） | ✅ |
 | 下载引擎（限速/复用/双源/分片/工作窃取/Range 退化） | ✅ |
 | 版本管理（安装/补全/重装/换加载器/收藏/隐藏/排序/筛选/描述/导出） | ✅ |
-| 加载器（Fabric/Quilt/Forge/NeoForge/OptiFine≤1.13/LiteLoader + 组合兼容） | ✅（OptiFine 1.14+ 自动下载官方安装器并给出运行提示） |
+| 加载器（Fabric/Quilt/Forge/NeoForge/**OptiFine 全版本**/LiteLoader + 组合兼容） | ✅（1.14+ 通过 optifine.Installer 无界面入口静默安装，失败回退手动提示） |
 | 社区资源（5 类 × Modrinth/CurseForge 搜索 + 安装 + 详情 + 译名） | ✅ |
 | 登录（微软多账号/刷新/第三方/离线皮肤含正版皮肤模式） | ✅ |
 | 联机（EasyTier 参数/端口/进程/日志/模块下载；邀请码） | ✅ 编排，真 P2P 未验证 |

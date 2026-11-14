@@ -661,12 +661,111 @@ pub fn optifine_needs_installer(mc_version: &str) -> bool {
     major > 1 || (major == 1 && minor >= 14)
 }
 
+/// 校验 OptiFine 安装器 jar 完整性。
+///
+/// 损坏的 jar（curl 中途断开等）会让 `Patcher.process` 抛 ZipException
+/// 并留下空版本目录，所以静默安装前必须验。
+pub fn optifine_installer_jar_valid(jar: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(jar) else {
+        return false;
+    };
+    let Ok(mut z) = zip::ZipArchive::new(f) else {
+        return false;
+    };
+    // 至少有 MANIFEST 与 Installer 入口类（InstallerFrame 的 jar 也有）
+    z.by_name("META-INF/MANIFEST.MF").is_ok() && z.by_name("optifine/Installer.class").is_ok()
+}
+
+/// 尝试用安装器自带的 `optifine.Installer` 静默安装 1.14+ OptiFine。
+///
+/// 返回 `Ok(Some(id))` = 成功且产物已验证；`Ok(None)` = 未成功（调用方
+/// 回退到手动提示）。所有失败路径都会清理临时目录与半成品版本，
+/// 不留垃圾。
+fn try_headless_optifine(
+    java: Option<&Path>,
+    jar: &Path,
+    root_mc: &str,
+    version: &str,
+    task: &Task,
+    _cancel: &CancelToken,
+) -> Result<Option<String>> {
+    let Some(java) = java else {
+        log::info!("未指定 Java，跳过 OptiFine 静默安装");
+        return Ok(None);
+    };
+    let expected_id = format!("{root_mc}-OptiFine_{version}");
+
+    // Installer 用 `user.home + "/.minecraft"` 定位游戏目录。
+    // 造一个临时 home，把它的 .minecraft 指到 BCL 的游戏目录。
+    let home = crate::paths::PATHS
+        .temp
+        .join(format!("bcl-of-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    crate::util::create_dir_all(&home)?;
+    let link = home.join(".minecraft");
+    #[cfg(unix)]
+    {
+        if std::os::unix::fs::symlink(crate::paths::PATHS.game.as_path(), &link).is_err() {
+            let _ = std::fs::remove_dir_all(&home);
+            return Ok(None);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows 上用 junction 较复杂，保守跳过静默安装
+        let _ = link;
+        let _ = std::fs::remove_dir_all(&home);
+        return Ok(None);
+    }
+
+    task.set_message("运行 OptiFine 安装器");
+    let out = std::process::Command::new(java)
+        .arg(format!("-Duser.home={}", home.display()))
+        .args(["-cp", &jar.to_string_lossy(), "optifine.Installer"])
+        .current_dir(crate::paths::PATHS.game.as_path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output();
+    let _ = std::fs::remove_dir_all(&home);
+
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => {
+            log::warn!("运行 OptiFine 安装器失败：{e}");
+            return Ok(None);
+        }
+    };
+    if !out.status.success() {
+        log::warn!("OptiFine 安装器退出码 {:?}", out.status.code());
+        return Ok(None);
+    }
+
+    // 产物验证：版本 JSON 必须存在且引用了 optifine 库
+    let dir = PATHS.version_dir(&expected_id);
+    let json_path = dir.join(format!("{expected_id}.json"));
+    let ok = std::fs::read_to_string(&json_path)
+        .map(|t| t.contains("optifine") || t.contains("OptiFine"))
+        .unwrap_or(false);
+    if !ok {
+        log::warn!(
+            "OptiFine 安装器未生成有效版本，清理半成品：{}",
+            dir.display()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(None);
+    }
+    log::info!("OptiFine 静默安装成功：{expected_id}");
+    Ok(Some(expected_id))
+}
+
 /// 安装 OptiFine（方式 B：生成 launchwrapper + tweakClass 的版本 JSON）。
 ///
 /// 1.14 起 OptiFine 只提供图形安装器，无法在无界面环境里静默安装，
 /// 这里会返回明确错误而不是假装成功。
 async fn install_optifine(
     client: &HttpClient,
+    java: Option<&Path>,
     mc_version: &str,
     root_mc: &str,
     entry: &OptiFineEntry,
@@ -725,8 +824,24 @@ async fn install_optifine(
                 )
             })?;
         }
+        // 安装器 jar 里其实有独立的 optifine.Installer（main 忽略参数、
+        // 直接 doInstall，纯文件操作无 GUI）。先校验 jar 完整性，再尝试
+        // 静默安装并验证产物；任一环节失败都回退到「给用户路径手动运行」，
+        // 绝不留下半成品版本。
+        if optifine_installer_jar_valid(&target) {
+            if let Some(id) =
+                try_headless_optifine(java, &target, root_mc, &entry.version(), task, cancel)?
+            {
+                return Ok(id);
+            }
+        } else {
+            log::warn!(
+                "OptiFine 安装器 jar 不完整，跳过静默安装：{}",
+                target.display()
+            );
+        }
         anyhow::bail!(
-            "OptiFine {} 起只提供图形安装器，无法自动安装。\
+            "OptiFine {} 无法自动安装。\
              安装器已下载到 {}，请双击运行（选择游戏目录后点 Install）；\
              也可改用同类 Mod（如 Iris + Sodium）",
             root_mc,
@@ -1070,7 +1185,7 @@ pub async fn install(
                         "OptiFine {root} 没有版本 {loader_version}（父实例 {mc_version}）"
                     )
                 })?;
-            install_optifine(client, mc_version, &root, entry, task, cancel).await
+            install_optifine(client, java, mc_version, &root, entry, task, cancel).await
         }
         LoaderType::LiteLoader => {
             let root = root_version_of(mc_version);
@@ -1214,5 +1329,45 @@ mod tests {
             optifine_tweak_class("--tweakClass com.mumfrey.liteloader.launch.LiteLoaderTweaker"),
             "optifine.OptiFineForgeTweaker"
         );
+    }
+
+    #[test]
+    fn optifine_installer_jar_validation_rejects_broken_files() {
+        let dir = std::env::temp_dir().join(format!("bcl-ofjar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("installer.jar");
+
+        // 不存在 / 半截文件 → false
+        assert!(!optifine_installer_jar_valid(&jar));
+        std::fs::write(&jar, b"not a zip").unwrap();
+        assert!(!optifine_installer_jar_valid(&jar));
+
+        // 完整但缺少 Installer 类 → false
+        {
+            use std::io::Write;
+            let f = std::fs::File::create(&jar).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("META-INF/MANIFEST.MF", opts).unwrap();
+            w.write_all(b"Manifest-Version: 1.0\n").unwrap();
+            w.finish().unwrap();
+        }
+        assert!(!optifine_installer_jar_valid(&jar));
+
+        // 两个条目齐全 → true
+        {
+            use std::io::Write;
+            let f = std::fs::File::create(&jar).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("META-INF/MANIFEST.MF", opts).unwrap();
+            w.write_all(b"Manifest-Version: 1.0\n").unwrap();
+            w.start_file("optifine/Installer.class", opts).unwrap();
+            w.write_all(b"cafebabe").unwrap();
+            w.finish().unwrap();
+        }
+        assert!(optifine_installer_jar_valid(&jar));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
