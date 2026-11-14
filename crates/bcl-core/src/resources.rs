@@ -402,10 +402,15 @@ pub async fn install(
             .await
         }
         ResourceSource::CurseForge => {
-            install_from_curseforge(
-                client, kind, project_id, mc_version, &dest_dir, task, cancel,
-            )
-            .await
+            if kind == ResourceKind::Mod {
+                install_cf_mod_with_deps(client, project_id, mc_version, &dest_dir, task, cancel)
+                    .await
+            } else {
+                install_from_curseforge(
+                    client, kind, project_id, mc_version, &dest_dir, task, cancel,
+                )
+                .await
+            }
         }
     }
 }
@@ -473,6 +478,108 @@ async fn install_from_modrinth(
 }
 
 /// CurseForge：`/v1/mods/{id}/files` 取最新文件，downloadUrl 为空时按 CDN 规则拼。
+/// 从 CurseForge 文件条目的 `dependencies` 里取必需依赖的 modId。
+///
+/// 对齐 PCL `ResourceVersion.vb:139-145`：
+/// * `relationType == 3` 才是「必需依赖」；
+/// * 排除 306612（Fabric API）与 634179（Quilt API）—— 这两个由加载器
+///   自带，当普通 Mod 装进去反而会冲突。
+pub fn cf_required_deps(file: &serde_json::Value) -> Vec<String> {
+    file["dependencies"]
+        .as_array()
+        .map(|deps| {
+            deps.iter()
+                .filter(|d| d["relationType"].as_i64() == Some(3))
+                .filter_map(|d| d["modId"].as_i64())
+                .filter(|id| *id != 306612 && *id != 634179)
+                .map(|id| id.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// CurseForge Mod 安装（带必需依赖解析，与 `modrinth::install` 对齐）。
+///
+/// 之前 CF 只下主文件，`dependencies` 完全没读 —— 用户装一个需要前置的
+/// Mod 后启动必然报 MissingDependency。这里用 BFS 递归装依赖：
+/// 去重、深度 ≤ 2、依赖失败只告警不阻断主文件。
+async fn install_cf_mod_with_deps(
+    client: &HttpClient,
+    project_id: &str,
+    mc_version: &str,
+    dest_dir: &Path,
+    task: &crate::loader::Task,
+    cancel: &CancelToken,
+) -> Result<Vec<String>> {
+    let mut installed: Vec<String> = Vec::new();
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut queue: std::collections::VecDeque<(String, usize)> =
+        std::collections::VecDeque::from(vec![(project_id.to_string(), 0)]);
+
+    while let Some((pid, depth)) = queue.pop_front() {
+        cancel.check()?;
+        if !visited.insert(pid.clone()) || depth > 2 {
+            continue;
+        }
+        match install_from_curseforge(
+            client,
+            ResourceKind::Mod,
+            &pid,
+            mc_version,
+            dest_dir,
+            task,
+            cancel,
+        )
+        .await
+        {
+            Ok(files) => installed.extend(files),
+            Err(e) => {
+                if depth == 0 {
+                    return Err(e);
+                }
+                log::warn!("CurseForge 前置 {pid} 安装失败：{e}");
+            }
+        }
+        // 查这个文件自身的依赖（复用一次文件列表请求）
+        if let Some(key) = curseforge_api_key() {
+            if let Some(file) = cf_first_file(client, &pid, mc_version, &key, cancel).await {
+                for dep in cf_required_deps(&file) {
+                    queue.push_back((dep, depth + 1));
+                }
+            }
+        }
+    }
+    Ok(installed)
+}
+
+/// 取 CurseForge 项目在当前 MC 版本下的第一个文件条目（供依赖解析用）。
+async fn cf_first_file(
+    client: &HttpClient,
+    project_id: &str,
+    mc_version: &str,
+    key: &str,
+    cancel: &CancelToken,
+) -> Option<serde_json::Value> {
+    cancel.check().ok()?;
+    let mut url = format!("{CURSEFORGE_API}/mods/{project_id}/files?pageSize=50");
+    if !mc_version.is_empty() {
+        url.push_str(&format!("&gameVersion={}", urlencode(mc_version)));
+    }
+    let resp = client
+        .inner()
+        .get(&url)
+        .header("x-api-key", key)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    body["data"].as_array()?.first().cloned()
+}
+
 async fn install_from_curseforge(
     client: &HttpClient,
     kind: ResourceKind,
@@ -488,26 +595,9 @@ async fn install_from_curseforge(
         );
     };
     task.set_message("查询 CurseForge 文件");
-    let mut url = format!("{CURSEFORGE_API}/mods/{project_id}/files?pageSize=50");
-    if !mc_version.is_empty() {
-        url.push_str(&format!("&gameVersion={}", urlencode(mc_version)));
-    }
     cancel.check()?;
-    let resp = client
-        .inner()
-        .get(&url)
-        .header("x-api-key", key)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .context("CurseForge 文件列表请求失败")?;
-    if !resp.status().is_success() {
-        anyhow::bail!("CurseForge HTTP {}（检查 API key）", resp.status());
-    }
-    let body: serde_json::Value = resp.json().await.context("解析 CurseForge 文件失败")?;
-    let files = body["data"].as_array().cloned().unwrap_or_default();
-    let Some(f) = files.first() else {
-        anyhow::bail!("该资源在 {mc_version} 下没有可用文件");
+    let Some(f) = cf_first_file(client, project_id, mc_version, &key, cancel).await else {
+        anyhow::bail!("该资源在 {mc_version} 下没有可用文件（或 CurseForge 请求失败）");
     };
     let file_id = f["id"].as_u64().unwrap_or(0);
     let file_name = f["fileName"].as_str().unwrap_or("").to_string();
@@ -793,5 +883,30 @@ mod tests {
             Some(v) => std::env::set_var("CURSEFORGE_API_KEY", v),
             None => std::env::remove_var("CURSEFORGE_API_KEY"),
         }
+    }
+
+    #[test]
+    fn cf_required_deps_only_relation_3_and_excludes_loader_apis() {
+        let file = serde_json::json!({
+            "id": 1234,
+            "dependencies": [
+                {"modId": 111, "relationType": 3},  // 必需
+                {"modId": 222, "relationType": 2},  // 可选 → 不要
+                {"modId": 306612, "relationType": 3}, // Fabric API → 排除
+                {"modId": 634179, "relationType": 3}, // Quilt API → 排除
+                {"modId": 333, "relationType": 3}   // 必需
+            ]
+        });
+        assert_eq!(
+            cf_required_deps(&file),
+            vec!["111".to_string(), "333".to_string()]
+        );
+        // 没有 dependencies 字段 → 空
+        assert!(cf_required_deps(&serde_json::json!({"id": 1})).is_empty());
+        // 只有可选依赖 → 空
+        assert!(cf_required_deps(&serde_json::json!({
+            "dependencies": [{"modId": 9, "relationType": 2}]
+        }))
+        .is_empty());
     }
 }
