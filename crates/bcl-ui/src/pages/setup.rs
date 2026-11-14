@@ -159,6 +159,43 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(12.0);
 
+    widgets::card_titled(ui, p, "微软登录", |ui| {
+        ui.label(
+            RichText::new(
+                "微软登录需要一个 Azure 应用 ID（client_id）。在 Azure Portal 注册应用、\
+                 平台选「移动和桌面应用」后填入下面的框即可。",
+            )
+            .size(12.0)
+            .color(p.text_dim),
+        );
+        ui.add_space(6.0);
+        let mut client = app.settings.get_string("LoginMsClientId");
+        if widgets::text_input(ui, p, &mut client, "Azure 应用（客户端）ID", 360.0).changed()
+        {
+            app.settings.set("LoginMsClientId", client);
+            let _ = app.settings.save();
+        }
+        let env_set = std::env::var("BCL_MS_CLIENT_ID").is_ok();
+        ui.label(
+            RichText::new(if env_set {
+                "环境变量 BCL_MS_CLIENT_ID 已设置，它的优先级高于这里的值"
+            } else if app.settings.get_string("LoginMsClientId").trim().is_empty() {
+                "还没填：微软登录会提示需要 client_id"
+            } else {
+                "已配置，可以直接在启动页用微软账号登录"
+            })
+            .size(11.0)
+            .color(p.text_faint),
+        );
+        if widgets::ghost_button(ui, p, "打开 Azure 应用注册页").clicked() {
+            let _ = bcl_core::util::open_url(
+                "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+            );
+        }
+    });
+
+    ui.add_space(12.0);
+
     widgets::card_titled(ui, p, "第三方登录", |ui| {
         ui.label(
             RichText::new("统一通行证（Nide8）/ Authlib-Injector（LittleSkin 等）")

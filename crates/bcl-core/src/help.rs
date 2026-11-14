@@ -65,6 +65,22 @@ impl HelpEntry {
 pub fn builtin_entries() -> Vec<HelpEntry> {
     vec![
         HelpEntry::new(
+            "微软登录需要配置 client_id",
+            "为什么点了微软登录没反应 / 提示需要 client_id？",
+            "账号",
+            "正版登录走微软 OAuth，需要一个 Azure 应用的 client_id（PCL 内置了自己的，\
+             BCL 不内置，避免盗用他人的应用身份）。\n\
+             \n\
+             步骤：\n\
+             1. 打开 https://portal.azure.com →「应用注册」→ 新注册；\n\
+             2. 受支持的账户类型选「任何组织目录中的账户和个人 Microsoft 账户」；\n\
+             3. 平台选「移动和桌面应用」，重定向 URI 填 http://localhost；\n\
+             4. 复制「应用程序(客户端) ID」，粘贴到「设置 → 启动 → 微软登录」。\n\
+             \n\
+             也可以用环境变量 BCL_MS_CLIENT_ID 指定，它的优先级更高。",
+            &["微软", "登录", "client_id", "正版", "oauth", "账户"],
+        ),
+        HelpEntry::new(
             "如何开始",
             "从零安装并启动第一个 Minecraft 版本",
             "指南",
