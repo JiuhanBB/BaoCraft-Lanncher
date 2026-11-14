@@ -30,11 +30,23 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // 选 Java：按版本要求挑（1.12.2 → 8）
+    // 选 Java：用产品里的同一套逻辑（最低要求 + 已装版本里挑最低够用的）
     let need = bcl_core::java::required_major_for(&inst.mc_version);
     let all = bcl_core::java::detect(vec![]).await;
-    let Some(java) = all.iter().find(|j| j.major == need) else {
-        println!("跳过：没有 Java {need}（需求来自 {version}）");
+    let majors: Vec<i32> = all.iter().map(|j| j.major).collect();
+    let picked = match bcl_core::java::pick_major(&majors, need, None) {
+        Ok(Some(m)) => m,
+        Ok(None) => {
+            println!("跳过：没有满足 ≥{need} 的 Java（需求来自 {version}）");
+            return Ok(());
+        }
+        Err(e) => {
+            println!("跳过：{e}（需求来自 {version}，需要 ≥{need}）");
+            return Ok(());
+        }
+    };
+    let Some(java) = all.iter().find(|j| j.major == picked) else {
+        println!("跳过：选出的 Java {picked} 不在扫描结果里");
         return Ok(());
     };
     println!(
