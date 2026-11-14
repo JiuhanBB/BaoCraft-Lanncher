@@ -534,6 +534,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **筛选后详情与列表不一致** | 用「收藏」筛选或隐藏版本后，右侧详情仍显示列表里看不到的版本 | `clamp_visible_selection`：选中项不在可见集合时跳到第一个可见项；空集合保持原值。单测 3 组 |
 | **CurseForge 搜索/安装只能在环境变量里配 key（功能不可用）** | `resources.rs` 两处都只读 `CURSEFORGE_API_KEY` **环境变量**，界面上没有入口 → 普通用户在下载页永远看不到 CurseForge 结果，安装 CF 资源直接报错。PCL 开源版 `FormMain.xaml.vb:458-460` 明确要求「自行申请 API Key，添加到 ModSecret.vb」，属于**必须补齐**而非可选（跟微软登录 client_id 同类） | ①`curseforge_api_key()` 统一读取：环境变量优先，否则回退设置键 `CurseforgeApiKey`；②设置页新增「CurseForge 搜索」卡片（输入框 + 环境变量优先级提示 + 一键打开申请页）；③帮助中心新增「下载页搜不到 CurseForge 的模组」；④错误信息改为指向设置页。单测验证环境变量优先级 |
 | **⏭ 项复核（Round 70，全部成立）** | 需确认 §5 的 ⏭ 是 PCL 开源版空桩而非我们漏做 | 逐条查源码：`PageOtherTest.MemoryOptimize` 只弹「开源内容中不包含百宝箱功能」空桩；`ModSecret.UpdateCheckByButton` 只弹「该版本中不包含更新功能」；`ModMain.vb:989` 遥测无地址直接 return；`FormMain.xaml.vb:458-460` 官方自列 5 项开源版不可用特性；全仓 grep 无 MSDelta/增量更新实现（出现的 `patch` 均为 OptiFine 补丁号与 Java agent jar）。**结论：⏭ 判定全部成立**。另核对 A15：PCL 用 `ExtractPatch` 释放 `JavaWrapper.jar`/`LwjglUnsafeAgent.jar`，我们无这两个 jar 的合法来源，故只在文件真实存在时注入 LUA、不假装启用 JLW，属环境限制不是代码缺陷 |
+| **OptiFine 1.14+ 直接 bail，用户还得自己去官网找** | 之前 `optifine_needs_installer` 命中就直接报错「请手动下载并运行安装器」，连下载都不做。核实 BMCLAPI `/optifine/versionList` 有 **329 个 1.14+ 条目**，且 `/optifine/{mc}/{type}/{patch}` 可直接下载；实测 1.20.1 jar 的 `MANIFEST.MF` 是 `Main-Class: optifine.InstallerFrame`（确为图形安装器，静默安装确实不可行），但至少该把安装器下到本地 | `install_optifine` 在 1.14+ 时先把官方安装器下载到 `<appdata>/OptiFine/`，再返回含**绝对路径**与「双击运行 → 选择游戏目录 → Install」的提示。**端到端 `examples/optifine_installer`**：真实下载 7.1MB jar、断言 MANIFEST 含 `InstallerFrame`、断言提示含路径，并清理不污染真实 appdata |
 | **覆盖面审计（Round 88）** | 把 §1 的 82 行映射到具体验证手段，确认 69 个 ✅ 中大部分有单测/例子支撑；同时查出两处文档数字过期 | ①`folders.rs`(4 单测) / `homepage.rs`(3) / `help.rs`(5) / `link.rs`(22) / `crash.rs`(28) 等均有覆盖；②F3 仍写「EasyTier 编排为计划项」→ 改为「编排已完成，仅真 P2P 未验证」；③H3 写「崩溃分析 9 类规则」→ 实际 `CrashKind` 有 **45** 个变体，已更正并补上 `save_zip` 新增的 hs_err / mods.txt |
 | **三个任务进度条永久卡住 + 整合包装完不自动选中** | `Msg::Done` 靠 `should_clear_task(task_title, done_title)` **完全相等**才清任务，但三处标题对不上：装加载器（`安装 Fabric 0.20.1` vs `安装 Fabric`）、更新 Mod（`更新 N 个 Mod` vs `更新 Mod`）、导入整合包（`导入 名字` vs `导入整合包`）→ 进度条卡死、后续任务被 `begin_task` 判为"已有任务"取消。另外 `Msg::Done` 只 `refresh_instances()`，扫描回来保持原 selected，用户装完整合包还得自己去列表里找 | ①三处都把 `title` clone 进异步闭包，用**同一个字符串**发 `Msg::Done`；②静态核对全部 9 组 `begin_task` ↔ `Done` 标题一一对应；③新增 `Msg::ModpackInstalled(id)`，成功时设 `pending_version_select` + 持久化 `VersionSelect`，扫描后自动选中新实例（对齐 PCL）；④单测固定 `should_clear_task` 的严格相等语义 |
 | **资源版本列表不区分正式版/测试版** | `modrinth::Version` 反序列化时**丢掉了 API 的 `version_type` 字段**，列表只按发布时间倒序 `take(20)` → 一个项目连发 20 个 alpha 时用户看不到任何稳定版，也无从分辨哪些是测试版。PCL `ModDownloadLib.vb:426` 用 `OrderBy(IsPreview)` 把正式版排前，且每项标注「测试版/正式版」 | ①`Version` 补 `version_type` + `is_preview()`；②`sort_versions` 改为「正式版优先 → 时间倒序」；③下载页每项增加类型标签（测试版用警示色）；④单测：release 排前、预览版间按时间倒序、缺失字段保守当测试版 |
@@ -628,7 +629,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 启动链路（Java 选择/GC/内存/窗口/参数/标记/隔离/脚本/进服/中文/JLW/优先级） | ✅ |
 | 下载引擎（限速/复用/双源/分片/工作窃取/Range 退化） | ✅ |
 | 版本管理（安装/补全/重装/换加载器/收藏/隐藏/排序/筛选/描述/导出） | ✅ |
-| 加载器（Fabric/Quilt/Forge/NeoForge/OptiFine≤1.13/LiteLoader + 组合兼容） | ✅（OptiFine 1.14+ 受官方安装器限制） |
+| 加载器（Fabric/Quilt/Forge/NeoForge/OptiFine≤1.13/LiteLoader + 组合兼容） | ✅（OptiFine 1.14+ 自动下载官方安装器并给出运行提示） |
 | 社区资源（5 类 × Modrinth/CurseForge 搜索 + 安装 + 详情 + 译名） | ✅ |
 | 登录（微软多账号/刷新/第三方/离线皮肤含正版皮肤模式） | ✅ |
 | 联机（EasyTier 参数/端口/进程/日志/模块下载；邀请码） | ✅ 编排，真 P2P 未验证 |

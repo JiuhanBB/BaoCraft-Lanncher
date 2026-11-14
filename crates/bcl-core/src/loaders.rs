@@ -674,10 +674,42 @@ async fn install_optifine(
     cancel: &CancelToken,
 ) -> Result<String> {
     if optifine_needs_installer(root_mc) {
+        // 1.14 起 OptiFine 的 jar 是 `Main-Class: optifine.InstallerFrame` 的
+        // 图形安装器（已实测 1.20.1 jar 的 MANIFEST），无法静默安装。
+        // 但直接 bail 会让用户自己去官网找安装包 —— 这里把官方安装器
+        // 下载到本地，并给出可直接双击运行的绝对路径。
+        let dir = crate::paths::PATHS.appdata.join("OptiFine");
+        crate::util::create_dir_all(&dir)?;
+        let target = dir.join(&entry.filename);
+        if !target.is_file() {
+            task.set_message("下载 OptiFine 官方安装器");
+            let mc_q = match root_mc {
+                "1.8" => "1.8.0",
+                "1.9" => "1.9.0",
+                other => other,
+            };
+            let url = format!(
+                "https://bmclapi2.bangbang93.com/optifine/{}/{}/{}",
+                mc_q, entry.kind, entry.patch
+            );
+            let ft = crate::download::FileTask::new(target.clone(), vec![url]);
+            crate::download::Downloader::new(
+                client.clone(),
+                crate::download::DownloadOptions {
+                    concurrency: 1,
+                    ..Default::default()
+                },
+            )
+            .run(vec![ft], task, cancel)
+            .await
+            .context("下载 OptiFine 官方安装器失败")?;
+        }
         anyhow::bail!(
-            "OptiFine {} 起只提供图形安装器，无法自动安装；请手动下载并运行安装器，\
-             或改用同类 Mod（如 Iris + Sodium）",
-            root_mc
+            "OptiFine {} 起只提供图形安装器，无法自动安装。\
+             安装器已下载到 {}，请双击运行（选择游戏目录后点 Install）；\
+             也可改用同类 Mod（如 Iris + Sodium）",
+            root_mc,
+            target.display()
         );
     }
     let parent_dir = PATHS.version_dir(mc_version);
