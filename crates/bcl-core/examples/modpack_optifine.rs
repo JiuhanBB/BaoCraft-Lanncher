@@ -64,13 +64,18 @@ async fn main() -> anyhow::Result<()> {
     );
     let settings = std::fs::read_to_string(inst_dir.join("bcl-settings.json")).unwrap_or_default();
     println!("版本设置：{settings}");
-    println!(
-        "{}",
-        if res.is_ok() && of_jar.is_file() && json.contains("--tweakClass") {
-            "✓ MCBBS addons → OptiFine 链路打通"
-        } else {
-            "✗ 链路未打通"
-        }
+    // 只打印不算验证：这里必须让失败真的失败，否则 --all 会给出假绿灯
+    anyhow::ensure!(res.is_ok(), "整合包安装失败：{:?}", res.err());
+    anyhow::ensure!(of_jar.is_file(), "OptiFine 库缺失：{}", of_jar.display());
+    anyhow::ensure!(
+        std::fs::metadata(&of_jar).map(|m| m.len()).unwrap_or(0) > 1024,
+        "OptiFine 库文件过小，可能没下全"
     );
+    anyhow::ensure!(json.contains("--tweakClass"), "版本 JSON 缺少 tweakClass");
+    anyhow::ensure!(
+        json.contains("optifine.OptiFineTweaker"),
+        "tweakClass 不是 OptiFine"
+    );
+    println!("✓ MCBBS addons → OptiFine 链路打通");
     Ok(())
 }

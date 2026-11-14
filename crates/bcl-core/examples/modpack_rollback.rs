@@ -113,13 +113,7 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|v| v["VersionArgumentIndieV2"].as_bool())
         .unwrap_or(false);
     println!("版本隔离已开启：{indie}");
-    println!(
-        "{}",
-        if indie {
-            "✓ 整合包实例已强制隔离"
-        } else {
-            "✗ 未写入隔离设置"
-        }
-    );
+    anyhow::ensure!(indie, "整合包实例没有写入版本隔离设置：{settings}");
+    println!("✓ 整合包实例已强制隔离");
     Ok(())
 }

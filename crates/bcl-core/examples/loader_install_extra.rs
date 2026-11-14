@@ -35,11 +35,25 @@ async fn main() -> anyhow::Result<()> {
                 let json = game.join("versions").join(&id).join(format!("{id}.json"));
                 let text = std::fs::read_to_string(&json).unwrap_or_default();
                 println!("✓ {} → {id}", loader.name());
-                println!("  json 存在：{}", json.is_file());
-                println!("  含 tweakClass：{}", text.contains("--tweakClass"));
-                println!("  inheritsFrom：{}", text.contains("1.12.2"));
+                // 打印之外必须有断言：否则装出来的版本坏了也照样"通过"
+                anyhow::ensure!(
+                    json.is_file(),
+                    "{} 的 json 不存在：{}",
+                    loader.name(),
+                    json.display()
+                );
+                anyhow::ensure!(
+                    text.contains("--tweakClass"),
+                    "{} 的 json 缺少 tweakClass",
+                    loader.name()
+                );
+                anyhow::ensure!(
+                    text.contains("1.12.2"),
+                    "{} 的 json 没有指向 1.12.2",
+                    loader.name()
+                );
             }
-            Err(e) => println!("✗ {} 失败：{e:#}", loader.name()),
+            Err(e) => anyhow::bail!("{} 安装失败：{e:#}", loader.name()),
         }
     }
     // 库文件
@@ -50,6 +64,8 @@ async fn main() -> anyhow::Result<()> {
         let path = game.join(p);
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         println!("{p} → {} 字节", size);
+        anyhow::ensure!(size > 1024, "{p} 缺失或过小（{size} 字节）");
     }
+    println!("✓ 两个额外加载器都装好且产物正确");
     Ok(())
 }
