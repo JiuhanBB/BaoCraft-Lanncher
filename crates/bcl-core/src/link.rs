@@ -335,6 +335,17 @@ pub async fn download_module_to(
     crate::util::create_dir_all(dir)?;
     let zip_path = dir.join("EasyTier.zip");
 
+    // 重新下载/更新模块时，必须先删掉旧的可执行文件。
+    // 否则 zip 里带一层顶层目录时，locate_and_flatten 的拍平逻辑会因为
+    // 「目标已存在」而保留旧文件 —— 用户点了更新却还在跑旧版本。
+    // 只清候选二进制，不动用户可能放在同目录的其它文件。
+    for name in binary_names() {
+        let old = dir.join(name);
+        if old.is_file() {
+            let _ = std::fs::remove_file(&old);
+        }
+    }
+
     task.set_message("下载联机模块");
     let ft = crate::download::FileTask::new(zip_path.clone(), vec![url.trim().to_string()]);
     crate::download::Downloader::new(
@@ -349,8 +360,43 @@ pub async fn download_module_to(
     .context("下载联机模块失败")?;
 
     task.set_message("解压联机模块");
-    let file = std::fs::File::open(&zip_path).context("打开联机模块压缩包失败")?;
+    let extracted = extract_module_zip(&zip_path, dir);
+    let written = match extracted {
+        Ok(w) => w,
+        Err(e) => {
+            // 失败时必须清掉半个目录和 zip：旧二进制已经在开头被删了，
+            // 留着半解压的残片会让下次启动误判「模块装好了」或反复失败。
+            cleanup_failed_extract(&zip_path, dir, &[]);
+            return Err(e).context("解压联机模块失败");
+        }
+    };
+    let _ = std::fs::remove_file(&zip_path);
+
+    // 找可执行文件并加执行位（压缩包通常带一层顶层目录，需要拍平）
+    let bin = match locate_and_flatten(dir) {
+        Some(b) => b,
+        None => {
+            cleanup_failed_extract(&zip_path, dir, &written);
+            anyhow::bail!("压缩包里没有找到联机模块可执行文件（easytier-core）");
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&bin) {
+            let mut perm = meta.permissions();
+            perm.set_mode(perm.mode() | 0o111);
+            let _ = std::fs::set_permissions(&bin, perm);
+        }
+    }
+    Ok(bin)
+}
+
+/// 解压 zip 到目录，返回本次写出的所有路径（供失败清理用）。
+fn extract_module_zip(zip_path: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
+    let file = std::fs::File::open(zip_path).context("打开联机模块压缩包失败")?;
     let mut archive = zip::ZipArchive::new(file).context("联机模块不是有效的 zip")?;
+    let mut written = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let Some(name) = entry.enclosed_name() else {
@@ -366,22 +412,26 @@ pub async fn download_module_to(
         }
         let mut out = std::fs::File::create(&out_path)?;
         std::io::copy(&mut entry, &mut out)?;
+        written.push(out_path);
     }
-    let _ = std::fs::remove_file(&zip_path);
+    Ok(written)
+}
 
-    // 找可执行文件并加执行位（压缩包通常带一层顶层目录，需要拍平）
-    let bin = locate_and_flatten(dir)
-        .ok_or_else(|| anyhow::anyhow!("压缩包里没有找到联机模块可执行文件（easytier-core）"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&bin) {
-            let mut perm = meta.permissions();
-            perm.set_mode(perm.mode() | 0o111);
-            let _ = std::fs::set_permissions(&bin, perm);
+/// 解压失败后的清理：删 zip、本次写出的文件、以及所有候选二进制，
+/// 不动用户放在同目录的其它文件。
+fn cleanup_failed_extract(zip_path: &Path, dir: &Path, written: &[PathBuf]) {
+    let _ = std::fs::remove_file(zip_path);
+    for p in written {
+        if p.is_file() {
+            let _ = std::fs::remove_file(p);
         }
     }
-    Ok(bin)
+    for name in binary_names() {
+        let p = dir.join(name);
+        if p.is_file() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
 }
 
 /// 在已经解压的目录里找可执行文件；若它藏在一层子目录里（官方 zip 的布局），
@@ -406,8 +456,10 @@ fn locate_and_flatten(dir: &Path) -> Option<PathBuf> {
                 continue;
             };
             let dst = dir.join(name);
-            if dst.exists() {
-                continue;
+            // 目标已存在时要覆盖（可能是上一次安装残留的旧版本），
+            // 不能 skip，否则「更新模块」等于没更新。
+            if dst.exists() && dst.is_file() {
+                let _ = std::fs::remove_file(&dst);
             }
             if std::fs::rename(&src, &dst).is_err() && src.is_file() {
                 let _ = std::fs::copy(&src, &dst);
@@ -1087,6 +1139,157 @@ mod tests {
             "有执行位后应能找到"
         );
         assert!(non_executable_candidates(std::slice::from_ref(&dir)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 诊断：同一目录重复安装时，新版本的二进制会不会被旧文件挡住。
+    /// 用本地 HTTP 依次发两个不同的 zip，全程不依赖外网。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reinstall_replaces_old_binary() {
+        use std::io::{Read, Write};
+
+        fn make_zip(script: &str) -> Vec<u8> {
+            let mut buf: Vec<u8> = Vec::new();
+            {
+                let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+                let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+                w.start_file("EasyTier/easytier-core", opts).unwrap();
+                w.write_all(script.as_bytes()).unwrap();
+                w.finish().unwrap();
+            }
+            buf
+        }
+
+        let scripts = [
+            "#!/bin/sh\necho VERSION_ONE\n",
+            "#!/bin/sh\necho VERSION_TWO\n",
+        ];
+        let idx = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bodies: Vec<Vec<u8>> = scripts.iter().map(|s| make_zip(s)).collect();
+        let bodies_srv = bodies.clone();
+        let idx_srv = idx.clone();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let server = std::thread::spawn(move || {
+            while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut b = [0u8; 2048];
+                        let _ = sock.read(&mut b);
+                        let i = idx_srv.load(std::sync::atomic::Ordering::SeqCst).min(1);
+                        let body = &bodies_srv[i];
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(header.as_bytes());
+                        let _ = sock.write_all(body);
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("bcl-linkstale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let client = crate::http::HttpClient::new(Default::default(), 15, 1, None).unwrap();
+        let cancel = crate::loader::CancelToken::new();
+        let url = format!("http://{addr}/EasyTier.zip");
+
+        let mut outs = Vec::new();
+        for (round, expected) in ["VERSION_ONE", "VERSION_TWO"].iter().enumerate() {
+            idx.store(round, std::sync::atomic::Ordering::SeqCst);
+            let task = crate::loader::Task::new("下载联机模块");
+            let bin = download_module_to(&client, &url, &dir, &task, &cancel)
+                .await
+                .expect("下载解压应成功");
+            let out = std::process::Command::new(&bin).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            println!("第 {} 轮输出：{text:?}", round + 1);
+            assert!(
+                text.contains(expected),
+                "第 {} 轮应输出 {expected}，实际 {text:?}",
+                round + 1
+            );
+            outs.push(text);
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 端到端：压缩包里没有可执行文件时必须报错并清干净，不留半解压残片。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bad_module_zip_leaves_no_leftovers() {
+        use std::io::{Read, Write};
+        let mut zip_buf: Vec<u8> = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
+            let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            w.start_file("EasyTier/README.txt", opts).unwrap();
+            w.write_all(b"not a binary\n").unwrap();
+            w.finish().unwrap();
+        }
+        let body = zip_buf.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let server = std::thread::spawn(move || {
+            while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut b = [0u8; 2048];
+                        let _ = sock.read(&mut b);
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(header.as_bytes());
+                        let _ = sock.write_all(&body);
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("bcl-linkbad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let client = crate::http::HttpClient::new(Default::default(), 15, 1, None).unwrap();
+        let task = crate::loader::Task::new("下载联机模块");
+        let cancel = crate::loader::CancelToken::new();
+        let url = format!("http://{addr}/EasyTier.zip");
+        let err = download_module_to(&client, &url, &dir, &task, &cancel)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("easytier-core") || err.to_string().contains("联机模块"),
+            "{err:#}"
+        );
+        // zip 与解压出来的 README 都不能留
+        assert!(!dir.join("EasyTier.zip").exists(), "失败后不该留 zip");
+        assert!(
+            !dir.join("EasyTier/README.txt").exists(),
+            "失败后不该留半解压文件"
+        );
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = server.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
