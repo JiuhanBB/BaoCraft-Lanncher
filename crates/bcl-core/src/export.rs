@@ -132,7 +132,7 @@ impl ExportConfig {
         if let Some(parent) = path.parent() {
             crate::util::create_dir_all(parent)?;
         }
-        std::fs::write(path, serde_json::to_string_pretty(self)?)
+        crate::util::write_atomic(path, serde_json::to_string_pretty(self)?)
             .with_context(|| format!("写入导出配置失败：{}", path.display()))
     }
 

@@ -231,9 +231,13 @@ struct PartMeta {
 
 /// 把 `.part` 提交成目标文件。
 ///
-/// Windows 上 `rename` **不能覆盖已存在的文件**，所以修复/重下已损坏的文件时
-/// 会直接失败（"另一个程序正在使用此文件"或"文件已存在"）。这里先尽力删掉
-/// 目标，再重命名；跨盘或占用时退回复制。
+/// `std::fs::rename` 本身在各平台都会**替换**已存在的目标
+/// （Windows 上走 `MoveFileExW`），但有两种现实情况会失败：
+///
+/// * `from` 与 `to` 在不同文件系统（临时目录与游戏目录分属不同挂载点）；
+/// * 目标被别的进程占用（杀毒软件/上一个实例未退出）。
+///
+/// 所以先尽力删掉目标再 rename，失败则退回复制（复制后删掉临时文件）。
 fn commit_part(part: &Path, target: &Path) -> Result<()> {
     if target.exists() {
         let _ = std::fs::remove_file(target);

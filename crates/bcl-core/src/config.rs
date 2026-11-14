@@ -637,8 +637,10 @@ impl InstanceSettings {
     pub fn save(&self, version_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(version_dir)?;
         let text = serde_json::to_string_pretty(&self.values)?;
-        std::fs::write(version_dir.join("bcl-settings.json"), text)?;
-        Ok(())
+        // 原子写：写到一半崩溃/断电时，旧文件仍然完好。
+        // 直接 fs::write 会把文件截断成半截 JSON，下次加载解析失败 →
+        // 该版本的所有设置（内存、隔离、Java）静默回退默认值。
+        crate::util::write_atomic(&version_dir.join("bcl-settings.json"), text)
     }
 
     /// 该实例是否显式保存过某个键（用于区分"未设置"与"设为了默认值"）。
@@ -714,5 +716,45 @@ mod tests {
         for d in DEFS.iter() {
             assert!(seen.insert(d.key), "重复的设置键：{}", d.key);
         }
+    }
+
+    #[test]
+    fn instance_settings_save_is_atomic_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("bcl-instset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = InstanceSettings::default();
+        s.set("VersionRam", 4096i64);
+        s.set("VersionArgumentIndieV2", true);
+        s.save(&dir).unwrap();
+
+        // 文件内容必须是完整 JSON（原子写留下的临时文件不能存在）
+        let text = std::fs::read_to_string(dir.join("bcl-settings.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["VersionRam"], 4096);
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|n| n.contains("bcltmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "不应残留临时文件：{leftovers:?}");
+
+        let back = InstanceSettings::load(&dir);
+        assert_eq!(back.get_i64("VersionRam", 0), 4096);
+        assert!(back.get_bool("VersionArgumentIndieV2", false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupted_instance_settings_fall_back_to_default() {
+        let dir = std::env::temp_dir().join(format!("bcl-instbad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 模拟"写到一半"的半截 JSON
+        std::fs::write(dir.join("bcl-settings.json"), "{\"VersionRam\": 40").unwrap();
+        let s = InstanceSettings::load(&dir);
+        assert_eq!(s.get_i64("VersionRam", 1234), 1234, "坏文件应当回退默认值");
+        assert!(!s.has("VersionRam"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
