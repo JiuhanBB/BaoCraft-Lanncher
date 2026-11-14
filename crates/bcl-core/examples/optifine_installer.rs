@@ -59,11 +59,13 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     println!("提示：{err}");
-    anyhow::ensure!(err.contains("图形安装器"), "提示应说明原因：{err}");
+    // 不绑定具体措辞：1.14+ 现在会先尝试静默安装（见 optifine_modern），
+    // 本例没传 Java 所以走回退路径，只需确认「安装器已下载 + 给出路径」。
     anyhow::ensure!(
         err.contains("安装器已下载到"),
         "提示应给出安装器路径：{err}"
     );
+    anyhow::ensure!(err.contains(".jar"), "提示应含 jar 路径：{err}");
 
     // 断言 jar 真的落盘且是有效 zip（MANIFEST 有 InstallerFrame）
     let downloaded = bcl_core::paths::PATHS
