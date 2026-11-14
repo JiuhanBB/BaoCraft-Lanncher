@@ -313,6 +313,13 @@ impl CrashReport {
         zip.start_file("crash-report.txt", opts)?;
         zip.write_all(report.as_bytes())?;
 
+        // 已加载模组清单（分享报告时对方能直接看到装了什么）
+        if !self.mods.is_empty() {
+            zip.start_file("mods.txt", opts)?;
+            let list = format!("共 {} 个模组：\n{}", self.mods.len(), self.mods.join("\n"));
+            zip.write_all(list.as_bytes())?;
+        }
+
         if !launcher_logs.is_empty() {
             zip.start_file("launcher.log", opts)?;
             let logs = crate::privacy::sanitize(&launcher_logs.join("\n"), token, uuid);
@@ -859,9 +866,8 @@ pub fn analyze(text: &str) -> CrashReport {
 fn related_mods(evidence: &[String], mods: &[String]) -> Vec<String> {
     let mut hit = Vec::new();
     for line in evidence {
-        let lower = line.to_lowercase();
         for m in mods {
-            if lower.contains(&m.to_lowercase()) && !hit.contains(m) {
+            if !hit.contains(m) && contains_word(line, m) {
                 hit.push(m.clone());
             }
         }
@@ -870,6 +876,37 @@ fn related_mods(evidence: &[String], mods: &[String]) -> Vec<String> {
         }
     }
     hit
+}
+
+/// 在文本里按「单词边界」找 needle（大小写不敏感）。
+///
+/// 之前是直接 `contains`：模组 `jei` 会命中 `jeiwhatever`、也会命中路径里的
+/// 随机片段，导致「可疑模组」经常挂一堆不相关的东西。这里要求 needle 前后
+/// 都是非字母数字字符（`-`/`.`/`/`/空格/引号都算边界）。
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    if needle.chars().count() < 3 {
+        return false;
+    }
+    let hay = haystack.to_lowercase();
+    let n = needle.to_lowercase();
+    let bytes = hay.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = hay[start..].find(&n) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !is_word_byte(bytes.get(abs - 1).copied());
+        let after = abs + n.len();
+        let after_ok = after >= bytes.len() || !is_word_byte(bytes.get(after).copied());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+fn is_word_byte(b: Option<u8>) -> bool {
+    b.map(|c| (c as char).is_ascii_alphanumeric())
+        .unwrap_or(false)
 }
 
 /// 从实例目录收集日志并分析。
@@ -1340,5 +1377,57 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
         let noise =
             "[12:00:00] [main/INFO]: Loading 42 mods:\n[12:00:00] [main/INFO]: Done (3.2s)!";
         assert!(extract_mods(noise).is_empty(), "{:?}", extract_mods(noise));
+    }
+
+    #[test]
+    fn related_mods_use_word_boundaries() {
+        let mods = vec![
+            "jei".to_string(),
+            "sodium".to_string(),
+            "fabric-api".to_string(),
+            "ae".to_string(),
+        ];
+        // 正常命中
+        let ev = vec![
+            "Caused by: java.lang.ClassNotFoundException: mezz.jei.JustEnoughItems".to_string(),
+            "at net.caffeinemc.mods.sodium.SodiumClientMod (sodium-fabric-0.5.8.jar)".to_string(),
+        ];
+        let hit = related_mods(&ev, &mods);
+        assert!(hit.contains(&"jei".to_string()));
+        assert!(hit.contains(&"sodium".to_string()));
+        // 太短的 id（<3）不参与匹配，避免噪声
+        assert!(!hit.contains(&"ae".to_string()));
+
+        // `jeiwhatever` 不应命中 jei
+        let ev2 = vec!["some.other.jeiwhatever.Class".to_string()];
+        assert!(related_mods(&ev2, &mods).is_empty());
+    }
+
+    #[test]
+    fn crash_zip_lists_loaded_mods() {
+        let dir = std::env::temp_dir().join(format!("bcl-modlist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        std::fs::write(
+            dir.join("logs/latest.log"),
+            "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError\n[1] [main/INFO]: \t- fabric-api 1.0\n",
+        )
+        .unwrap();
+        let report = collect_and_analyze(&dir, &[]);
+        let zip = dir.join("r.zip");
+        report.save_zip(&zip, Some(&dir), &[]).unwrap();
+        let f = std::fs::File::open(&zip).unwrap();
+        let mut z = zip::ZipArchive::new(f).unwrap();
+        let mut text = String::new();
+        {
+            use std::io::Read;
+            let mut e = z.by_name("mods.txt").unwrap();
+            e.read_to_string(&mut text).unwrap();
+        }
+        assert!(
+            text.contains("fabric-api"),
+            "mods.txt 应列出已装模组：{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
