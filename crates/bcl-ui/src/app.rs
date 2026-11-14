@@ -378,6 +378,9 @@ pub struct App {
 
     // 任务
     pub task: Option<Task>,
+    /// 实例锁（对齐 PCL `McInstanceLock.IsLocked`）：
+    /// 有任务在改某个版本时，禁止启动/删除/重命名它，避免读到半成品。
+    pub instance_lock: bcl_core::instance::InstanceLock,
     pub task_title: String,
 
     // 日志
@@ -591,6 +594,7 @@ impl App {
             skin_body_pending: None,
             skin_uuid: String::new(),
             task: None,
+            instance_lock: bcl_core::instance::InstanceLock::default(),
             task_title: String::new(),
             log: Vec::new(),
             game: None,
@@ -1099,7 +1103,7 @@ impl App {
         };
         let opts = DownloadOptions::from_settings(&self.settings);
         let tx = self.sender();
-        let task = self.begin_task(&format!("安装 {id}"));
+        let task = self.begin_task_for(&format!("安装 {id}"), Some(&id));
 
         let _guard = self.rt.enter();
         let task_inner = task.clone();
@@ -1238,7 +1242,8 @@ impl App {
         }
 
         let title = format!("安装 {} {}", loader.name(), pick);
-        let task = self.begin_task(&title);
+        let lock_id = self.loader_mc.clone();
+        let task = self.begin_task_for(&title, Some(&lock_id));
         let tx = self.sender();
 
         let _guard = self.rt.enter();
@@ -1281,6 +1286,14 @@ impl App {
             return;
         }
         let new_id = bcl_core::paths::sanitize_file_name(&new_name);
+
+        let source_id = match &action {
+            InstanceAction::Rename(old) | InstanceAction::Duplicate(old) => old.clone(),
+        };
+        if self.instance_locked(&source_id) {
+            self.hint_error(format!("版本 {source_id} 正在被修改，请稍后再操作！"));
+            return;
+        }
 
         let result = match &action {
             InstanceAction::Rename(old) => {
@@ -2554,7 +2567,8 @@ impl App {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "整合包".into());
         let title = format!("导入 {name}");
-        let task = self.begin_task(&title);
+        let import_id = self.current_instance().map(|i| i.id.clone());
+        let task = self.begin_task_for(&title, import_id.as_deref());
         let tx = self.sender();
 
         let _guard = self.rt.enter();
@@ -2741,7 +2755,8 @@ impl App {
         };
         let opts = DownloadOptions::from_settings(&self.settings);
         let tx = self.sender();
-        let task = self.begin_task("补全文件");
+        let repair_id = self.current_instance().map(|i| i.id.clone());
+        let task = self.begin_task_for("补全文件", repair_id.as_deref());
 
         let _guard = self.rt.enter();
         let task_inner = task.clone();
@@ -3059,17 +3074,32 @@ impl App {
 
     /// 统一的「开始一个任务」入口：旧的还在跑就先取消，避免两个任务并行。
     fn begin_task(&mut self, title: &str) -> Task {
+        self.begin_task_for(title, None)
+    }
+
+    /// 同 `begin_task`，但登记「这个任务正在修改某个实例」。
+    fn begin_task_for(&mut self, title: &str, instance_id: Option<&str>) -> Task {
         if let Some(old) = self.task.take() {
             log::warn!(
                 "任务「{}」尚未结束，已取消以开始「{title}」",
                 self.task_title
             );
             old.cancel();
+            self.instance_lock.clear();
         }
         let task = Task::new(title.to_string());
         self.task = Some(task.clone());
         self.task_title = title.to_string();
+        match instance_id {
+            Some(id) => self.instance_lock.begin(id),
+            None => self.instance_lock.begin_unscoped(),
+        }
         task
+    }
+
+    /// 某实例当前是否正被任务修改。
+    fn instance_locked(&self, id: &str) -> bool {
+        self.task.is_some() && self.instance_lock.is_locked(id)
     }
 
     pub fn launch_game(&mut self) {
@@ -3081,6 +3111,10 @@ impl App {
             self.hint_error("请先选择一个版本");
             return;
         };
+        if self.instance_locked(&inst.id) {
+            self.hint_error(format!("版本 {} 正在被修改，请稍后再启动！", inst.id));
+            return;
+        }
         if inst.state != bcl_core::instance::InstanceState::Ready {
             self.hint_error(format!("{} 尚未就绪：{}", inst.id, inst.info));
             return;
@@ -3649,6 +3683,7 @@ impl App {
                 // 迟到的旧任务完成消息不能清掉新任务的进度
                 if should_clear_task(&self.task_title, &title) {
                     self.task = None;
+                    self.instance_lock.clear();
                 }
                 match result {
                     Ok(text) => {
@@ -4631,6 +4666,10 @@ impl App {
 
     /// 打开删除版本确认弹窗。
     pub fn confirm_delete_instance(&mut self, id: String) {
+        if self.instance_locked(&id) {
+            self.hint_error(format!("版本 {id} 正在被修改，请稍后再删除！"));
+            return;
+        }
         self.dialog = Some(GenericDialog {
             title: "删除版本".into(),
             body: format!(
@@ -4668,13 +4707,18 @@ impl App {
             match d.action.clone() {
                 DialogAction::None | DialogAction::Info => {}
                 DialogAction::DeleteInstance(id) if idx == 0 => {
-                    let path = bcl_core::paths::PATHS.version_dir(&id);
-                    match std::fs::remove_dir_all(&path) {
-                        Ok(()) => {
-                            self.hint(format!("已删除 {id}"));
-                            self.refresh_instances();
+                    // 弹窗停留期间可能又开始了任务，执行前再查一次
+                    if self.instance_locked(&id) {
+                        self.hint_error(format!("版本 {id} 正在被修改，请稍后再删除！"));
+                    } else {
+                        let path = bcl_core::paths::PATHS.version_dir(&id);
+                        match std::fs::remove_dir_all(&path) {
+                            Ok(()) => {
+                                self.hint(format!("已删除 {id}"));
+                                self.refresh_instances();
+                            }
+                            Err(e) => self.hint_error(format!("删除失败：{e}")),
                         }
-                        Err(e) => self.hint_error(format!("删除失败：{e}")),
                     }
                 }
                 DialogAction::DeleteInstance(_) => {}

@@ -532,6 +532,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **提交临时文件不够稳** | 直接 `rename(part, target)` 在两种情况下会失败：临时文件与目标**跨文件系统**（temp 与游戏目录不同挂载点）、目标被其它进程**占用** | 新增 `commit_part()`：先尽力删目标再 rename，失败则退回复制并清理 part。**端到端测试** `corrupt_target_is_redownloaded`：目标预置损坏内容 + sha1 不符 → 本地 HTTP 重新下载 → 断言内容被替换。（**更正**：我最初写的理由是「Windows 的 rename 不能覆盖」——查官方文档后确认这是错的，Windows 走 `MoveFileExW` 会替换目标；真实风险是跨盘与占用） |
 | **旧任务的完成消息关掉新任务面板** | `Msg::Done` 无条件 `self.task = None`。任务 A 还在跑时启动任务 B，A 迟到的完成消息会把 B 的进度面板清掉（B 其实还在下） | `should_clear_task(当前标题, 完成标题)` 做归属判定；新增统一入口 `begin_task()`：开始新任务前先 `cancel()` 旧任务并记日志（避免两个下载并行抢带宽）。10 处 `Task::new + self.task = Some(...)` 全部改为走该入口 |
 | **筛选后详情与列表不一致** | 用「收藏」筛选或隐藏版本后，右侧详情仍显示列表里看不到的版本 | `clamp_visible_selection`：选中项不在可见集合时跳到第一个可见项；空集合保持原值。单测 3 组 |
+| **任务改版本时仍可启动/删除它（真缺口）** | `launch_game()` 不检查 `self.task`；补全文件/装加载器/导入整合包正在删改 jar 时，用户点启动会一边删 jar 一边读 jar 拼 classpath。PCL 用 `McInstanceLock.IsLocked` 禁止启动/选择/删除/重命名**正在被修改的那个实例** | 新增 `instance::InstanceLock`（`begin`/`begin_unscoped`/`clear`/`is_locked`，只锁受影响版本）；UI `begin_task_for(title, id)` 在 4 个会改实例的任务上登记，`Msg::Done` 与任务取消时清除；`launch_game`、`confirm_delete_instance`、弹窗真正执行删除、`run_instance_action`（重命名/复制）全部加守卫。单测：锁只影响目标版本、无关任务不锁、clear 后解锁 |
 | **版本扫描被重复触发** | 装完一个组件会连着调多次 `refresh_instances()`，每次都是一次全盘扫描 | `instances_scanning` + `instances_rescan_pending`：扫描期间再请求只记一个待办，扫完补扫一次 |
 | **上次选中的版本被删后乱选** | `pending_version_select` 找不到就静默清空，`selected` 可能停在缺文件的坏版本上 | 新增 `instance::choose_default_index`：优先「上次运行过的版本」→ 第一个就绪版本；找不到才保持原值，并记日志 |
 | **列表未加载完就点启动** | 一律提示「请先选择一个版本」，用户以为是没装版本 | 新增 `instances_loaded` 标记：未加载完提示「版本列表还在加载，请稍候」；确实为空才提示去下载 |
@@ -626,7 +627,8 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | 设置键接线 | ✅ 非 UI 键 100%（14 个剩余全是 UI 或 PCL 空桩） |
 | 增量更新（MSDelta 替代） | ⏭ 无补丁源，PCL 自建服务端才有 |
 | 自动更新 / 公告 / 遥测 / 百宝箱 / 内存优化 | ⏭ PCL 开源版即空桩 |
-| 试玩模式 `--demo` / 版本锁定 | 📋 属登录流程 UI 分支，按新口径不做 |
+| 试玩模式 `--demo` | ✅ 已修（Round 34）：`LaunchParams.demo` + 版本级 `VersionLaunchDemo` 开关 + 版本设置页「以试玩模式启动」，单测验证与用户参数不重复 |
+| 版本锁定 `IsLocked` | ✅ 已修（Round 69）：`instance::InstanceLock` + UI `begin_task_for` 登记目标实例；启动/删除/重命名/复制前检查（含弹窗执行前二次检查），对齐 PCL `McInstanceLock.IsLocked` 的并发保护语义 |
 
 ### 仍是空壳 / 缺失（按优先级）
 

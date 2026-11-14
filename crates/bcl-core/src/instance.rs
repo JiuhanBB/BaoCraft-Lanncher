@@ -440,6 +440,41 @@ impl Instance {
     }
 }
 
+/// 实例锁（对齐 PCL `McInstanceLock.IsLocked`）。
+///
+/// 某个版本正在被安装/补全/装加载器时，禁止启动、删除、重命名它，
+/// 否则会一边删 jar 一边读 jar，启动到半成品。
+#[derive(Debug, Default)]
+pub struct InstanceLock {
+    locked: Option<String>,
+    active: bool,
+}
+
+impl InstanceLock {
+    /// 开始一个会修改 `id` 的任务。
+    pub fn begin(&mut self, id: &str) {
+        self.locked = Some(id.to_string());
+        self.active = true;
+    }
+
+    /// 开始一个与实例无关的任务（不锁任何版本）。
+    pub fn begin_unscoped(&mut self) {
+        self.locked = None;
+        self.active = true;
+    }
+
+    /// 任务结束（成功或失败都要调）。
+    pub fn clear(&mut self) {
+        self.locked = None;
+        self.active = false;
+    }
+
+    /// `id` 当前是否正被修改。
+    pub fn is_locked(&self, id: &str) -> bool {
+        self.active && self.locked.as_deref() == Some(id)
+    }
+}
+
 /// 把实例复制成一个新 id（对应 PCL 的「复制版本」）。
 ///
 /// 会一并重命名 `{id}.json` 与 `{id}.jar`，并改写 JSON 里的 `id` 字段，
@@ -757,5 +792,23 @@ mod tests {
         assert_eq!(inst.mc_version, "1.20.1", "游戏版本应取 inheritsFrom");
         assert_eq!(inst.loader, LoaderKind::Fabric, "加载器仍应识别");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instance_lock_only_blocks_the_affected_version() {
+        let mut lock = InstanceLock::default();
+        assert!(!lock.is_locked("1.20.1"));
+        lock.begin("1.20.1");
+        assert!(lock.is_locked("1.20.1"), "被修改的版本应被锁住");
+        assert!(!lock.is_locked("1.12.2"), "其它版本不应被误锁");
+        // 与实例无关的任务不锁任何版本
+        lock.begin_unscoped();
+        assert!(!lock.is_locked("1.20.1"));
+        // 重新锁并清除
+        lock.begin("1.12.2");
+        assert!(lock.is_locked("1.12.2"));
+        lock.clear();
+        assert!(!lock.is_locked("1.12.2"));
+        assert!(!lock.is_locked("1.20.1"));
     }
 }
