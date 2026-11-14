@@ -250,6 +250,20 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
             "启动后命令"
         ),
         def!(
+            "LaunchAdvanceRunWait",
+            json!(true),
+            Normal,
+            false,
+            "全局启动前命令是否等待执行完毕"
+        ),
+        def!(
+            "VersionAdvanceRunWait",
+            json!(true),
+            Instance,
+            false,
+            "版本启动前命令是否等待执行完毕"
+        ),
+        def!(
             "LaunchAdvanceJvm",
             json!(
                 "-XX:-OmitStackTraceInFastThrow -Djdk.lang.Process.allowAmbiguousCommands=True \

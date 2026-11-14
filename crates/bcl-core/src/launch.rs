@@ -680,6 +680,40 @@ pub fn build_plan(
 }
 
 /// 执行一条自定义 shell 命令（对应 PCL 的「启动前 / 启动后执行命令」）。
+/// 执行自定义命令但**不等待**它结束（PCL `LaunchAdvanceRunWait=False`）。
+///
+/// 用于用户希望启动前命令后台跑、不阻塞游戏启动的场景。
+/// 输出全部丢弃，避免子进程写满管道。
+pub fn run_shell_detached(command: &str, cwd: &Path) -> Result<()> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Ok(());
+    }
+    log::info!("后台执行自定义命令（不等待）：{command}");
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", command]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", command]);
+        c
+    };
+
+    cmd.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("后台执行命令失败：{command}"))?;
+    Ok(())
+}
+
+/// 执行自定义命令（等待结束，并把输出记进日志）。
 pub async fn run_shell(command: &str, cwd: &Path) -> Result<()> {
     let command = command.trim();
     if command.is_empty() {
@@ -1727,5 +1761,27 @@ mod tests {
         assert!(is_legacy(false, true), "老格式必须解压 natives");
         assert!(!is_legacy(true, false), "新格式（LWJGL3）不该解压");
         assert!(!is_legacy(true, true), "两者都有时按新格式处理");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_shell_returns_immediately() {
+        use std::time::Instant;
+        let dir = std::env::temp_dir();
+        let started = Instant::now();
+        // sleep 2 秒；detached 必须立刻返回
+        run_shell_detached("sleep 2", &dir).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(800),
+            "detached 不该等待命令结束，实际 {:?}",
+            started.elapsed()
+        );
+        // 而 run_shell 会等待，且非零退出码要报错
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(rt.block_on(run_shell("exit 3", &dir)).is_err());
+        assert!(rt.block_on(run_shell("echo ok", &dir)).is_ok());
     }
 }

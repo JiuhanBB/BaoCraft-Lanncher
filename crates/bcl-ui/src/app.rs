@@ -3271,6 +3271,8 @@ impl App {
         // 启动前命令也在此处一次性展开，避免在后面持有 self 的不可变借用
         let before_global = expand(&self.settings.get_string("LaunchArgumentRunCommand"), true);
         let before_instance = expand(&inst_before, true);
+        let wait_global = self.settings.get_bool("LaunchAdvanceRunWait");
+        let wait_instance = inst_settings.get_bool("VersionAdvanceRunWait", true);
         // GC 策略：版本设置 1~5 对应全局 0~4，0 = 跟随全局
         let gc = if (1..=5).contains(&inst_gc) {
             bcl_core::launch::GcStrategy::from_i64(inst_gc - 1)
@@ -3357,13 +3359,30 @@ impl App {
             }
         };
 
-        // 启动前自定义命令：先全局、后版本（PCL 版本命令不覆盖全局）
-        for before in [before_global, before_instance] {
+        // 启动前自定义命令：先全局、后版本（PCL 版本命令不覆盖全局）。
+        // 两条命令各有独立的「是否等待执行完毕」开关（PCL
+        // LaunchAdvanceRunWait / VersionAdvanceRunWait，默认均为 True）。
+        for (before, wait) in [
+            (before_global, wait_global),
+            (before_instance, wait_instance),
+        ] {
             if before.trim().is_empty() {
                 continue;
             }
-            match self.rt.block_on(launch::run_shell(&before, &inst.dir)) {
-                Ok(()) => self.log(format!("已执行启动前命令：{before}")),
+            let result = if wait {
+                self.rt.block_on(launch::run_shell(&before, &inst.dir))
+            } else {
+                launch::run_shell_detached(&before, &inst.dir)
+            };
+            match result {
+                Ok(()) => self.log(format!(
+                    "已{}启动前命令：{before}",
+                    if wait {
+                        "执行"
+                    } else {
+                        "后台启动（不等待）"
+                    }
+                )),
                 Err(e) => {
                     self.launch_error = Some(format!(
                         "启动前命令失败：{}",

@@ -548,6 +548,28 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         if widgets::text_input(ui, p, &mut title, "留空则不修改", 320.0).changed() {
             app.settings.set("LaunchArgumentTitle", title);
         }
+        // 启动前/后自定义命令（PCL LaunchAdvanceRun / RunAfter）
+        let mut before = app.settings.get_string("LaunchArgumentRunCommand");
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("启动前命令（在版本命令之前执行）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        if widgets::text_input(ui, p, &mut before, "留空则不执行", 460.0).changed() {
+            app.settings.set("LaunchArgumentRunCommand", before.clone());
+        }
+        let mut wait = app.settings.get_bool("LaunchAdvanceRunWait");
+        if widgets::toggle(ui, p, &mut wait, "等待启动前命令执行完毕").changed() {
+            app.settings.set("LaunchAdvanceRunWait", wait);
+        }
+        let mut after = app.settings.get_string("LaunchArgumentRunCommandAfter");
+        ui.add_space(6.0);
+        ui.label(RichText::new("启动后命令").size(12.5).color(p.text_dim));
+        if widgets::text_input(ui, p, &mut after, "留空则不执行", 460.0).changed() {
+            app.settings.set("LaunchArgumentRunCommandAfter", after);
+        }
+
         let mut info = app.settings.get_string("LaunchArgumentInfo");
         ui.label(RichText::new("自定义信息").size(12.5).color(p.text_dim));
         if widgets::text_input(ui, p, &mut info, "支持 {version} 等标记", 320.0).changed() {

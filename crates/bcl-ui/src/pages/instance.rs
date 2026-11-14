@@ -705,6 +705,7 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         let mut jvm = settings.get_string("VersionAdvanceJvm");
         let mut game = settings.get_string("VersionAdvanceGame");
         let mut before = settings.get_string("VersionAdvanceRun");
+        let mut before_wait = settings.get_bool("VersionAdvanceRunWait", true);
         let mut gc = settings.get_i64("VersionAdvanceGC", 0);
         let mut java_range = settings.get_string("VersionArgumentJavaRange");
         let mut server_enter = settings.get_string("VersionServerEnter");
@@ -788,6 +789,12 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                 .color(p.text_dim),
         );
         widgets::text_input(ui, p, &mut before, "留空则不执行", 460.0);
+        if widgets::toggle(ui, p, &mut before_wait, "等待本版本的启动前命令执行完毕").changed()
+        {
+            // 立即写回，避免用户忘了点「保存版本设置」
+            settings.set("VersionAdvanceRunWait", before_wait);
+            let _ = inst.save_settings(&settings);
+        }
         ui.add_space(6.0);
         ui.label(
             RichText::new("Java 版本范围（留空 = 按游戏版本自动判断）")
@@ -903,6 +910,7 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             settings.set("VersionAdvanceJvm", jvm.clone());
             settings.set("VersionAdvanceGame", game.clone());
             settings.set("VersionAdvanceRun", before.clone());
+            settings.set("VersionAdvanceRunWait", before_wait);
             settings.set("VersionAdvanceGC", gc);
             settings.set("VersionArgumentJavaRange", java_range.clone());
             settings.set("VersionServerEnter", server_enter.clone());
