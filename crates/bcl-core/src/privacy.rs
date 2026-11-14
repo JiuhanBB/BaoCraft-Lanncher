@@ -17,19 +17,27 @@ pub const MASK: char = '*';
 ///
 /// 规则与 PCL 一致：保留前 5 位与后 5 位，中间全部替换成掩码。
 pub fn filter_access_token(raw: &str, mask: char) -> String {
+    // 令牌出现的位置不止 `--accessToken`：1.6 及更早用的是
+    // `--session <token>`（`${auth_session}` 展开后就是原始令牌），
+    // 漏掉它等于令牌照样进了日志。
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
-    // 逐段找 "accessToken "
-    while let Some(idx) = rest.find("accessToken ") {
-        let (head, tail) = rest.split_at(idx + "accessToken ".len());
+    loop {
+        let next = ["accessToken ", "--session "]
+            .iter()
+            .filter_map(|needle| rest.find(needle).map(|i| (i, *needle)))
+            .min_by_key(|(i, _)| *i);
+        let Some((idx, needle)) = next else {
+            out.push_str(rest);
+            break;
+        };
+        let (head, tail) = rest.split_at(idx + needle.len());
         out.push_str(head);
-        // 取到空白为止
         let end = tail.find(|c: char| c.is_whitespace()).unwrap_or(tail.len());
         let (token, after) = tail.split_at(end);
         out.push_str(&mask_token(token, mask));
         rest = after;
     }
-    out.push_str(rest);
     out
 }
 
@@ -171,5 +179,19 @@ mod tests {
     fn short_tokens_are_fully_masked() {
         assert_eq!(mask_token("abc", MASK), "***");
         assert_eq!(mask_token("0123456789ab", MASK), "01234**789ab");
+    }
+
+    #[test]
+    fn masks_token_after_session_flag_too() {
+        // 1.6 及更早用 `--session <token>`，与 `--accessToken` 同样要打码
+        let raw = format!("--session {TOKEN} --uuid abc");
+        let out = filter_access_token(&raw, MASK);
+        assert!(!out.contains(TOKEN), "session 后的令牌也必须打码：{out}");
+        assert!(out.starts_with("--session 0f3a9"), "{out}");
+        // 两个都出现时都要打
+        let both = format!("--session {TOKEN} --accessToken {TOKEN} done");
+        let out2 = filter_access_token(&both, MASK);
+        assert!(!out2.contains(TOKEN), "{out2}");
+        assert!(out2.ends_with("done"));
     }
 }

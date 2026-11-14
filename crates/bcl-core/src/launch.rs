@@ -450,7 +450,9 @@ pub fn build_plan(
         auth_player_name: auth.name.clone(),
         auth_uuid: auth.uuid.clone(),
         auth_access_token: auth.access_token.clone(),
-        auth_session: format!("token:{}", auth.access_token),
+        // PCL `McLaunchArgumentsReplace`：`${auth_session}` 就是**原始令牌**。
+        // 加上 `token:` 前缀会让 1.6 及更早的 `--session` 认证失败。
+        auth_session: auth.access_token.clone(),
         user_type: auth.user_type.clone(),
         version_name: instance.id.clone(),
         version_type: json
@@ -890,7 +892,12 @@ pub async fn launch(plan: &LaunchPlan) -> Result<GameProcess> {
     util::create_dir_all(&plan.natives_dir)?;
     util::create_dir_all(&plan.cwd)?;
 
-    log::info!("启动：{}", plan.to_command_line());
+    // 命令行里有 `--accessToken <正版令牌>`：日志会被用户复制/上传，
+    // 落盘前先按 PCL 的 FilterAccessToken 规则打码。
+    log::info!(
+        "启动：{}",
+        crate::privacy::sanitize(&plan.to_command_line(), None, None)
+    );
 
     let mut cmd = tokio::process::Command::new(&plan.java);
     cmd.args(&plan.args)
@@ -1580,6 +1587,37 @@ mod tests {
             "{:?}",
             on.args
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn logged_command_line_masks_access_token() {
+        let dir = std::env::temp_dir().join(format!("bcl-mask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.6.4.jar"), b"fake").unwrap();
+        let inst = crate::instance::Instance::new("1.6.4", &dir);
+        let json: crate::meta::VersionJson = serde_json::from_str(
+            r#"{"id":"1.6.4","mainClass":"net.minecraft.client.main.Main",
+                "minecraftArguments":"--session ${auth_session} --accessToken ${auth_access_token}"}"#,
+        )
+        .unwrap();
+        let token = "0f3a9b8c7d6e5f4a3b2c1d0e9f8a7b6c";
+        let mut auth = crate::auth::offline("Steve");
+        auth.access_token = token.to_string();
+        let plan = build_plan(
+            &inst,
+            &json,
+            &PathBuf::from("/opt/jdk/bin/java"),
+            &auth,
+            &LaunchParams::default(),
+        )
+        .unwrap();
+        // ${auth_session} 必须是原始令牌（不能带 token: 前缀）
+        assert!(plan.args.iter().any(|a| a == token), "{:?}", plan.args);
+        // 打进日志的命令行必须打码
+        let masked = crate::privacy::sanitize(&plan.to_command_line(), None, None);
+        assert!(!masked.contains(token), "日志里不应出现完整令牌：{masked}");
+        assert!(masked.contains("0f3a9"), "应保留首 5 位便于排查：{masked}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
