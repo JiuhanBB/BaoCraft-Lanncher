@@ -333,6 +333,20 @@ impl CrashReport {
                     zip.write_all(text.as_bytes())?;
                 }
             }
+            // hs_err（JVM 原生崩溃）—— 分享给别人时这份最有用
+            for (i, p) in find_hs_err_logs(dir).into_iter().take(2).enumerate() {
+                if let Ok(data) = std::fs::read(&p) {
+                    let name = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("hs_err.log");
+                    zip.start_file(format!("hs_err/{i}-{name}"), opts)?;
+                    let text =
+                        crate::privacy::sanitize(&String::from_utf8_lossy(&data), token, uuid);
+                    zip.write_all(text.as_bytes())?;
+                }
+            }
+
             // 最新的 3 个崩溃报告
             let crash_dir = dir.join("crash-reports");
             if let Ok(rd) = std::fs::read_dir(&crash_dir) {
@@ -821,6 +835,41 @@ fn related_mods(evidence: &[String], mods: &[String]) -> Vec<String> {
 
 /// 从实例目录收集日志并分析。
 ///
+/// 找出实例目录下的 `hs_err_pid*.log`，最新的排在前面。
+///
+/// 这些文件由 JVM 在原生崩溃时直接写到游戏目录（或 `crash-reports/`），
+/// 内容包含 `EXCEPTION_ACCESS_VIOLATION` 与出问题的原生库，是判断
+/// 驱动崩溃的唯一依据。
+pub fn find_hs_err_logs(instance_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    for dir in [
+        instance_dir.to_path_buf(),
+        instance_dir.join("crash-reports"),
+    ] {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_lowercase();
+            if !name.starts_with("hs_err") || !name.ends_with(".log") {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            found.push((modified, path));
+        }
+    }
+    found.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
 /// 优先看 `crash-reports/` 里最新的报告，其次 `logs/latest.log`，
 /// 最后才用 PCL 捕获的实时输出（通常信息最少）。
 pub fn collect_and_analyze(
@@ -845,7 +894,12 @@ pub fn collect_and_analyze(
         candidates.extend(reports.into_iter().map(|(_, p)| p));
     }
 
-    // 2. latest.log
+    // 2. hs_err_pid*.log —— JVM 原生崩溃（显卡驱动、内存越界）只写这里，
+    //    crash-reports/ 与 latest.log 都不会有这些内容。之前完全没读，
+    //    导致「驱动导致 EXCEPTION_ACCESS_VIOLATION」这类判断永远不可能命中。
+    candidates.extend(find_hs_err_logs(instance_dir));
+
+    // 3. latest.log
     let latest = instance_dir.join("logs").join("latest.log");
     if latest.is_file() {
         candidates.push(latest);
@@ -1135,5 +1189,43 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
         let text = "---- Minecraft Crash Report ----\nEXCEPTION_ACCESS_VIOLATION\n# C  [nvoglv64.dll+0x1234]\n";
         let r = analyze(text);
         assert!(r.findings.iter().any(|f| f.kind == CrashKind::NvidiaDriver));
+    }
+
+    #[test]
+    fn reads_hs_err_and_classifies_driver_crash() {
+        let dir = std::env::temp_dir().join(format!("bcl-hserr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        // 只有 hs_err，没有 crash-reports 也没有 latest.log
+        std::fs::write(
+            dir.join("hs_err_pid1234.log"),
+            "# A fatal error has been detected by the Java Runtime Environment:\n\
+             #  EXCEPTION_ACCESS_VIOLATION (0xc0000005)\n\
+             # C  [nvoglv64.dll+0x9f1234]\n",
+        )
+        .unwrap();
+        let report = collect_and_analyze(&dir, &[]);
+        assert!(report.is_crash, "hs_err 应当被识别为崩溃");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == CrashKind::NvidiaDriver),
+            "应当定位到 Nvidia 驱动：{:?}",
+            report.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
+        );
+        assert_eq!(find_hs_err_logs(&dir).len(), 1);
+
+        // 导出的 zip 里也要包含它（分享给别人时最有用）
+        let zip_path = dir.join("r.zip");
+        report.save_zip(&zip_path, Some(&dir), &[]).unwrap();
+        let f = std::fs::File::open(&zip_path).unwrap();
+        let z = zip::ZipArchive::new(f).unwrap();
+        let names: Vec<String> = z.file_names().map(str::to_string).collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("hs_err/")),
+            "zip 应包含 hs_err：{names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
