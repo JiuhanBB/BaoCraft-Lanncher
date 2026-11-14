@@ -1646,4 +1646,23 @@ mod tests {
         assert_eq!(mode, 0o700, "脚本含令牌，权限必须是 0700，实际 {mode:o}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn detects_game_startup_markers() {
+        let started = |s: &str| looks_like_started(&[s.to_string()]);
+        assert!(started(
+            "[12:00:00] [Render thread/INFO]: Setting user: Steve"
+        ));
+        assert!(started(
+            "[12:00:00] [Render thread/INFO]: Backend library: LWJGL 3.3.1"
+        ));
+        assert!(started(
+            "[12:00:00] [Render thread/INFO]: OpenAL initialized on device"
+        ));
+        // 这些行在主界面出来之前就会出现，不能当作「已启动」
+        assert!(!started("[12:00:00] [main/INFO]: Environment: authHost=…"));
+        assert!(!started("[12:00:00] [main/INFO]: Loading 42 mods:"));
+        assert!(!started("[12:00:00] [main/INFO]: Done (3.2s)!"));
+        assert!(!looks_like_started(&[]));
+    }
 }

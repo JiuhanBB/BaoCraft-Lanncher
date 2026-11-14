@@ -8,11 +8,40 @@ use bcl_core::loader::Task;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let path = args
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "/tmp/fo.mrpack".to_string());
     let do_install = args.iter().any(|a| a == "--install");
+    // 没给路径时自建一个最小 .mrpack 夹具，保证这个例子永远不会因为
+    // 「某个 /tmp 文件早就没了」而失败（以前默认值就是 /tmp/fo.mrpack）。
+    let path = match args.first() {
+        Some(p) => p.clone(),
+        None => {
+            let p = std::env::temp_dir().join("bcl-modpack-fixture.mrpack");
+            let _ = std::fs::remove_file(&p);
+            {
+                use std::io::Write;
+                let f = std::fs::File::create(&p)?;
+                let mut w = zip::ZipWriter::new(f);
+                let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+                w.start_file("modrinth.index.json", opts)?;
+                w.write_all(
+                    serde_json::json!({
+                        "formatVersion": 1,
+                        "game": "minecraft",
+                        "versionId": "1.0.0",
+                        "name": "夹具整合包",
+                        "files": [],
+                        "dependencies": {"minecraft": "1.20.1", "fabric-loader": "0.15.7"}
+                    })
+                    .to_string()
+                    .as_bytes(),
+                )?;
+                w.start_file("overrides/config/test.txt", opts)?;
+                w.write_all(b"hello")?;
+                w.finish()?;
+            }
+            println!("未指定整合包，使用自建夹具：{}", p.display());
+            p.to_string_lossy().to_string()
+        }
+    };
 
     let dir = std::env::temp_dir().join("bcl-install-test");
     std::env::set_var("BCL_GAME_DIR", &dir);

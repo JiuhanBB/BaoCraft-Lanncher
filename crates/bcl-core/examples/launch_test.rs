@@ -15,7 +15,12 @@ async fn main() -> anyhow::Result<()> {
         inst.load()?;
     }
     let Some(inst) = list.iter().find(|i| i.id == version) else {
-        anyhow::bail!("找不到实例 {version}");
+        // 真机启动需要真实装好的实例；没有就明确跳过，而不是让整个例子失败。
+        println!("跳过：没有实例 {version}");
+        println!(
+            "用法：先装好该版本，再 `cargo run -p bcl-core --example launch_test -- {version}`"
+        );
+        return Ok(());
     };
     println!(
         "实例 {}，状态 {:?}，loader {}",

@@ -36,7 +36,7 @@ step "cargo build --release --examples" cargo build --release --examples
 # ---- 不需要外网的端到端例子 ----
 for ex in jar_field natives_exclude script_probe launch_matrix java8_chain \
           modpack_rollback java_bounds_check export_roundtrip \
-          modpack_settings_keep; do
+          modpack_settings_keep instance_ops; do
     step "example: $ex" "./target/release/examples/$ex"
 done
 
