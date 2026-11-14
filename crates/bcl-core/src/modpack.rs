@@ -1404,6 +1404,24 @@ pub async fn install(
             &plan.base,
             cancel,
         )?;
+
+        // 包里可能带着原来的 bcl-settings.json，解压会覆盖掉上面刚写的
+        // 「版本隔离」标记 —— 覆盖后必须再确认一次，否则整合包的 mods
+        // 落在版本目录里、游戏却读全局目录，等于白装。
+        let inst = crate::instance::Instance::new(&instance_id, &instance_dir);
+        let mut settings = inst.load_settings();
+        // 注意：get_bool 的第二个参数是"缺省值"，键不存在时也会返回它。
+        // 这里必须区分"没有这个键"和"键为 false"——两者都算没开隔离。
+        let indie_on = settings.has("VersionArgumentIndieV2")
+            && settings.get_bool("VersionArgumentIndieV2", false);
+        if !indie_on {
+            settings.set("VersionArgumentIndieV2", true);
+            match inst.save_settings(&settings) {
+                Ok(()) => log::info!("整合包自带设置覆盖了隔离标记，已重新开启"),
+                Err(e) => log::warn!("恢复版本隔离设置失败：{e}"),
+            }
+        }
+
         Ok::<_, anyhow::Error>((mod_count, override_count, failed_count))
     };
 
