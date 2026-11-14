@@ -210,6 +210,8 @@ pub enum Msg {
         title: String,
         result: Result<String, String>,
     },
+    /// 整合包导入成功：带新建的实例 id，扫描完成后自动选中它
+    ModpackInstalled(String),
     /// 普通提示
     Hint(String),
     /// 后台追加一行日志
@@ -1249,6 +1251,7 @@ impl App {
         let lock_id = self.loader_mc.clone();
         let task = self.begin_task_for(&title, Some(&lock_id));
         let tx = self.sender();
+        let done_title = title.clone();
 
         let _guard = self.rt.enter();
         let task_inner = task.clone();
@@ -1266,11 +1269,11 @@ impl App {
             .await;
             let msg = match result {
                 Ok(id) => Msg::Done {
-                    title: format!("安装 {}", loader.name()),
+                    title: done_title.clone(),
                     result: Ok(format!("已创建版本 {id}")),
                 },
                 Err(e) => Msg::Done {
-                    title: format!("安装 {}", loader.name()),
+                    title: done_title,
                     result: Err(bcl_core::error::display_error(&e)),
                 },
             };
@@ -1480,6 +1483,7 @@ impl App {
         let title = format!("更新 {} 个 Mod", updates.len());
         let task = self.begin_task(&title);
         let tx = self.sender();
+        let done_title = title.clone();
 
         let _guard = self.rt.enter();
         let task_inner = task.clone();
@@ -1523,7 +1527,7 @@ impl App {
 
             task_inner.set_progress(1.0);
             let _ = tx.send(Msg::Done {
-                title: "更新 Mod".into(),
+                title: done_title,
                 result: Ok(format!("成功 {ok} 个，失败 {fail} 个")),
             });
             Ok(())
@@ -2587,6 +2591,7 @@ impl App {
         let import_id = self.current_instance().map(|i| i.id.clone());
         let task = self.begin_task_for(&title, import_id.as_deref());
         let tx = self.sender();
+        let done_title = title.clone();
 
         let _guard = self.rt.enter();
         let task_inner = task.clone();
@@ -2603,22 +2608,29 @@ impl App {
             .await;
 
             let msg = match result {
-                Ok(r) => Msg::Done {
-                    title: "导入整合包".into(),
-                    result: Ok(if r.failed_count > 0 {
-                        format!(
-                            "{} · 版本 {}（{} 个文件，{} 个覆盖，{} 个下载失败）",
-                            r.name, r.instance_id, r.mod_count, r.override_count, r.failed_count
-                        )
-                    } else {
-                        format!(
-                            "{} · 版本 {}（{} 个文件，{} 个覆盖文件）",
-                            r.name, r.instance_id, r.mod_count, r.override_count
-                        )
-                    }),
-                },
+                Ok(r) => {
+                    let _ = tx.send(Msg::ModpackInstalled(r.instance_id.clone()));
+                    Msg::Done {
+                        title: done_title.clone(),
+                        result: Ok(if r.failed_count > 0 {
+                            format!(
+                                "{} · 版本 {}（{} 个文件，{} 个覆盖，{} 个下载失败）",
+                                r.name,
+                                r.instance_id,
+                                r.mod_count,
+                                r.override_count,
+                                r.failed_count
+                            )
+                        } else {
+                            format!(
+                                "{} · 版本 {}（{} 个文件，{} 个覆盖文件）",
+                                r.name, r.instance_id, r.mod_count, r.override_count
+                            )
+                        }),
+                    }
+                }
                 Err(e) => Msg::Done {
-                    title: "导入整合包".into(),
+                    title: done_title,
                     result: Err(bcl_core::error::display_error(&e)),
                 },
             };
@@ -3729,6 +3741,14 @@ impl App {
             }
             Msg::Mods(list) => {
                 self.mods = list;
+            }
+            Msg::ModpackInstalled(id) => {
+                // 装完整合包后自动选中新版本（PCL 也是这个行为），
+                // 不等用户自己去列表里找
+                self.pending_version_select = id.clone();
+                self.settings.set("VersionSelect", id.clone());
+                let _ = self.settings.save();
+                self.log(format!("整合包实例已就绪：{id}"));
             }
             Msg::Done { title, result } => {
                 // 迟到的旧任务完成消息不能清掉新任务的进度
@@ -5574,6 +5594,17 @@ mod tests {
         // 真崩溃要分析
         assert!(should_analyze_crash(false, false, true));
         assert!(should_analyze_crash(false, true, false));
+    }
+
+    #[test]
+    fn done_title_must_match_task_title_exactly() {
+        use super::should_clear_task;
+        // 之前三处 Done 标题与 begin_task 标题不一致，
+        // 进度条会永久卡住。这里固定"必须完全相等"的语义。
+        assert!(should_clear_task("导入 我的包", "导入 我的包"));
+        assert!(should_clear_task("", "任意"));
+        assert!(!should_clear_task("导入 我的包", "导入整合包"));
+        assert!(!should_clear_task("安装 Fabric 0.20.1", "安装 Fabric"));
     }
 }
 
