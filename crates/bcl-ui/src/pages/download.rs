@@ -142,6 +142,28 @@ fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                                 .size(12.5)
                                 .color(p.text),
                             );
+                            let kind_label = if v.is_preview() {
+                                "测试版"
+                            } else {
+                                "正式版"
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {}",
+                                    kind_label,
+                                    if v.version_type.is_empty() {
+                                        "未知"
+                                    } else {
+                                        &v.version_type
+                                    }
+                                ))
+                                .size(10.5)
+                                .color(if v.is_preview() {
+                                    p.warning
+                                } else {
+                                    p.success
+                                }),
+                            );
                             let files: Vec<&str> =
                                 v.files.iter().map(|f| f.filename.as_str()).collect();
                             ui.label(

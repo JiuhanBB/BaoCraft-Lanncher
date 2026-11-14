@@ -53,6 +53,17 @@ pub struct Version {
     /// ISO8601 发布时间，用于排序（Modrinth 的 id 是随机串，不能拿来比大小）。
     #[serde(default)]
     pub date_published: String,
+    /// 发布类型：release / beta / alpha（Modrinth API 字段）。
+    /// 之前没接，导致列表里混着一堆测试版却无法区分，也可能把稳定版挤出前 20 条。
+    #[serde(default)]
+    pub version_type: String,
+}
+
+impl Version {
+    /// 是否测试版（PCL `IsPreview`）。
+    pub fn is_preview(&self) -> bool {
+        !self.version_type.eq_ignore_ascii_case("release")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -166,9 +177,20 @@ pub async fn versions(
 
     let text = client.get_text(&[url], cancel).await?;
     let mut list: Vec<Version> = serde_json::from_str(&text).context("解析版本列表失败")?;
-    // 按发布时间倒序；API 本身也是新到旧，这里只是保险
-    list.sort_by(|a, b| b.date_published.cmp(&a.date_published));
+    sort_versions(&mut list);
     Ok(list)
+}
+
+/// 资源版本排序：正式版优先，其次按发布时间倒序。
+///
+/// PCL `ModDownloadLib.vb:426` 用 `Versions.OrderBy(Function(v) v.IsPreview)`。
+/// 之前只按时间倒序，一个项目连发 20 个 alpha 时用户看不到任何稳定版。
+pub fn sort_versions(list: &mut [Version]) {
+    list.sort_by(|a, b| {
+        a.is_preview()
+            .cmp(&b.is_preview())
+            .then_with(|| b.date_published.cmp(&a.date_published))
+    });
 }
 
 /// 安装一个 Mod（含必需前置）。
@@ -529,5 +551,41 @@ mod tests {
         assert_eq!(updates.len(), 250, "三批结果要合并");
         // 原有的"已是最新"过滤仍然生效（这里 newhash != old，所以都算有更新）
         assert!(updates.iter().all(|u| u.new_file == "f.jar"));
+    }
+
+    fn ver(number: &str, kind: &str, date: &str) -> Version {
+        Version {
+            id: number.into(),
+            version_number: number.into(),
+            name: String::new(),
+            files: Vec::new(),
+            dependencies: Vec::new(),
+            date_published: date.into(),
+            version_type: kind.into(),
+        }
+    }
+
+    #[test]
+    fn release_versions_sort_before_previews() {
+        let mut list = vec![
+            ver("1.0-alpha", "alpha", "2025-03-01"),
+            ver("0.9", "release", "2025-01-01"),
+            ver("1.0-beta", "beta", "2025-02-01"),
+            ver("1.0", "release", "2025-04-01"),
+        ];
+        sort_versions(&mut list);
+        let ids: Vec<&str> = list.iter().map(|v| v.id.as_str()).collect();
+        // 两个 release 在前（新的先），然后预览版之间按时间倒序
+        // （alpha 03-01 比 beta 02-01 新，所以 alpha 在前）
+        assert_eq!(ids, vec!["1.0", "0.9", "1.0-alpha", "1.0-beta"], "{ids:?}");
+        assert!(!list[0].is_preview());
+        assert!(list[2].is_preview());
+    }
+
+    #[test]
+    fn missing_version_type_counts_as_preview() {
+        // 老数据/异常响应里没有 version_type 时保守当作测试版
+        let v = ver("x", "", "2025-01-01");
+        assert!(v.is_preview());
     }
 }
