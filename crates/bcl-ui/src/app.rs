@@ -1718,8 +1718,8 @@ impl App {
     /// 按设置里的下载地址拉取联机模块（EasyTier），完成后提示可用。
     pub fn download_link_module(&mut self) {
         let url = self.settings.get_string("LinkModuleUrl");
-        if url.trim().is_empty() {
-            self.hint_error("请先填写联机模块下载地址（zip）");
+        if let Err(e) = bcl_core::link::validate_module_url(&url) {
+            self.hint_error(e);
             return;
         }
         let client = match self.http() {

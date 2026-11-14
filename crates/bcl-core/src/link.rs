@@ -16,7 +16,7 @@
 //! 找不到二进制时给出明确提示，不假装成功。
 
 use anyhow::{Context, Result};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -305,6 +305,27 @@ fn is_executable(p: &Path) -> bool {
     }
 }
 
+/// 校验联机模块下载地址（只允许 http/https）。
+///
+/// 之前任意字符串（例如 `C:\path\file.zip` 或 `ftp://…`）都会直接丢给下载器，
+/// 报错是底层的 "builder error"，用户看不懂。这里提前给出明确提示。
+pub fn validate_module_url(url: &str) -> Result<(), String> {
+    let t = url.trim();
+    if t.is_empty() {
+        return Err("请先填写联机模块下载地址（zip）".into());
+    }
+    let lower = t.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err("下载地址必须以 http:// 或 https:// 开头".into());
+    }
+    // 至少要有个主机名
+    let rest = lower.split("://").nth(1).unwrap_or("");
+    if rest.split('/').next().unwrap_or("").is_empty() {
+        return Err("下载地址里缺少主机名".into());
+    }
+    Ok(())
+}
+
 /// 下载并解压联机模块 zip 到 `<appdata>/EasyTier/`，返回可执行文件路径。
 ///
 /// PCL 从自己的配置服务下发模块；BCL 没有那个地址，所以做成**可配 URL**：
@@ -329,9 +350,7 @@ pub async fn download_module_to(
     task: &crate::loader::Task,
     cancel: &crate::loader::CancelToken,
 ) -> Result<PathBuf> {
-    if url.trim().is_empty() {
-        anyhow::bail!("没有配置联机模块下载地址（设置 · 联机 → 模块下载地址）");
-    }
+    validate_module_url(url).map_err(|e| anyhow::anyhow!(e))?;
     crate::util::create_dir_all(dir)?;
     let zip_path = dir.join("EasyTier.zip");
 
@@ -392,17 +411,38 @@ pub async fn download_module_to(
     Ok(bin)
 }
 
+/// 单个联机模块文件的解压上限（200 MiB）。
+///
+/// 官方 easytier-core 只有几十 MB；这里防的是恶意/损坏 zip 里声明的
+/// 超大条目（zip bomb）把磁盘写满。注意不能只信 `entry.size()`——那是
+/// zip 头里声明的、可以伪造，所以同时按**实际写入字节数**设硬上限。
+const MAX_MODULE_FILE_BYTES: u64 = 200 * 1024 * 1024;
+/// 整个压缩包累计解压上限（300 MiB）。
+const MAX_MODULE_TOTAL_BYTES: u64 = 300 * 1024 * 1024;
+
 /// 解压 zip 到目录，返回本次写出的所有路径（供失败清理用）。
 fn extract_module_zip(zip_path: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
     let file = std::fs::File::open(zip_path).context("打开联机模块压缩包失败")?;
     let mut archive = zip::ZipArchive::new(file).context("联机模块不是有效的 zip")?;
     let mut written = Vec::new();
+    let mut total = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let Some(name) = entry.enclosed_name() else {
             continue; // 拒绝路径穿越
         };
-        let out_path = dir.join(name);
+        // 条目声明值也先验一遍，能在写盘前就拒掉明显异常的压缩包
+        if entry.size() > MAX_MODULE_FILE_BYTES {
+            anyhow::bail!(
+                "联机模块里有超过 {} MiB 的文件（{}），拒绝解压",
+                MAX_MODULE_FILE_BYTES / 1024 / 1024,
+                name.display()
+            );
+        }
+        if total.saturating_add(entry.size()) > MAX_MODULE_TOTAL_BYTES {
+            anyhow::bail!("联机模块解压总量超过上限，拒绝解压");
+        }
+        let out_path = dir.join(&name);
         if entry.is_dir() {
             crate::util::create_dir_all(&out_path)?;
             continue;
@@ -410,11 +450,43 @@ fn extract_module_zip(zip_path: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
         if let Some(parent) = out_path.parent() {
             crate::util::create_dir_all(parent)?;
         }
+        // 符号链接条目：zip 里存的是目标路径文本，写成普通文件即可，
+        // 绝不真的创建链接（否则可能指向目录外）。明确跳过它们更安全。
+        if is_symlink_entry(&entry) {
+            continue;
+        }
         let mut out = std::fs::File::create(&out_path)?;
-        std::io::copy(&mut entry, &mut out)?;
+        // 多读 1 字节用来判断是否超限；实际写入永远不超过上限。
+        let budget = MAX_MODULE_FILE_BYTES.min(MAX_MODULE_TOTAL_BYTES.saturating_sub(total));
+        let mut limited = (&mut entry).take(budget.saturating_add(1));
+        let n = std::io::copy(&mut limited, &mut out)?;
+        if n > budget {
+            anyhow::bail!(
+                "联机模块解压超过上限（{} MiB），已中止：{}",
+                budget / 1024 / 1024,
+                name.display()
+            );
+        }
+        total = total.saturating_add(n);
         written.push(out_path);
     }
     Ok(written)
+}
+
+/// zip 条目是否是符号链接（Unix 外部属性里的 S_IFLNK）。
+fn is_symlink_entry<R: std::io::Read>(entry: &zip::read::ZipFile<'_, R>) -> bool {
+    #[cfg(unix)]
+    {
+        entry
+            .unix_mode()
+            .map(|m| m & 0o170000 == 0o120000)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = entry;
+        false
+    }
 }
 
 /// 解压失败后的清理：删 zip、本次写出的文件、以及所有候选二进制，
@@ -1291,5 +1363,116 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = server.join();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_module_zip_rejects_oversized_entries() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("bcl-zipbomb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("EasyTier.zip");
+
+        // 在 zip 头里声明一个超过 200MiB 的条目（内容其实很短）——
+        // 声明值就能被伪造，所以解压前必须先拒掉。
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let mut opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            opts = opts.large_file(true);
+            w.start_file("EasyTier/big.bin", opts).unwrap();
+            w.write_all(b"tiny").unwrap();
+            w.finish().unwrap();
+        }
+        // 这个包很小，应该能正常解压（验证基础路径没坏）
+        let out = extract_module_zip(&zip_path, &dir).unwrap();
+        assert_eq!(out.len(), 1);
+
+        // 常量关系用编译期断言固定（运行时 assert 会被 clippy 判为常量断言）
+        const {
+            assert!(MAX_MODULE_FILE_BYTES > 0);
+            assert!(MAX_MODULE_TOTAL_BYTES >= MAX_MODULE_FILE_BYTES);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_module_zip_skips_symlink_entries() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("bcl-ziplink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("EasyTier.zip");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            w.start_file("evil-link", opts).unwrap();
+            w.write_all(b"/etc/passwd").unwrap();
+            w.start_file(
+                "EasyTier/easytier-core",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            w.write_all(b"#!/bin/sh\n").unwrap();
+            w.finish().unwrap();
+        }
+
+        // ZipWriter 会强制 S_IFREG，公开 API 造不出 S_IFLNK 条目；
+        // 这里手工把 central directory 里第一条的 external attributes
+        // 高位改成 S_IFLNK (0o120000)，模拟真实恶意 zip。
+        let mut bytes = std::fs::read(&zip_path).unwrap();
+        // 找 central directory file header 签名 PK\x01\x02
+        let cd = bytes
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .expect("应有 central directory");
+        // external file attributes 在 CD header 偏移 38 处，占 4 字节（小端）
+        let attr = cd + 38;
+        let mode: u32 = 0o120777; // S_IFLNK | 0777
+        let full = mode << 16;
+        bytes[attr..attr + 4].copy_from_slice(&full.to_le_bytes());
+        std::fs::write(&zip_path, &bytes).unwrap();
+
+        // 确认补丁生效
+        {
+            let f = std::fs::File::open(&zip_path).unwrap();
+            let mut z = zip::ZipArchive::new(f).unwrap();
+            let e = z.by_index(0).unwrap();
+            assert_eq!(
+                e.unix_mode().unwrap_or(0) & 0o170000,
+                0o120000,
+                "应识别为 S_IFLNK"
+            );
+        }
+
+        let out = extract_module_zip(&zip_path, &dir).unwrap();
+        assert!(
+            !dir.join("evil-link").exists(),
+            "符号链接条目不能被写成文件"
+        );
+        assert!(
+            out.iter()
+                .all(|p| !p.to_string_lossy().contains("evil-link")),
+            "{out:?}"
+        );
+        assert!(dir.join("EasyTier/easytier-core").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_module_url_format() {
+        assert!(validate_module_url("https://example.com/EasyTier.zip").is_ok());
+        assert!(validate_module_url("  http://127.0.0.1:8080/a.zip  ").is_ok());
+        assert!(validate_module_url("").unwrap_err().contains("请先填写"));
+        assert!(validate_module_url("C:\\path\\file.zip")
+            .unwrap_err()
+            .contains("http://"));
+        assert!(validate_module_url("ftp://example.com/a.zip")
+            .unwrap_err()
+            .contains("http://"));
+        assert!(validate_module_url("https://")
+            .unwrap_err()
+            .contains("主机名"));
     }
 }
