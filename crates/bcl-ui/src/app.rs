@@ -1794,7 +1794,7 @@ impl App {
     fn link_tick(&mut self) {
         let Some(p) = self.link.as_mut() else { return };
         let alive = p.running();
-        let connected = p.connected.load(std::sync::atomic::Ordering::Relaxed);
+        let stage = p.stage();
         let role = p.role;
         if !alive {
             self.link = None;
@@ -1802,13 +1802,18 @@ impl App {
             self.hint_error("联机模块已退出，请查看日志");
             return;
         }
-        if connected {
-            let addr = self.link_game_address.clone();
-            self.link_status = match role {
-                bcl_core::link::Role::Host => "房间已就绪，等待朋友加入".into(),
-                bcl_core::link::Role::Client => format!("已连接房主，游戏可连 {addr}"),
-            };
-        }
+        self.link_status = match (role, stage) {
+            (_, bcl_core::link::LinkStage::Starting) => "正在连接联机节点……".into(),
+            (bcl_core::link::Role::Host, bcl_core::link::LinkStage::NodeReady) => {
+                "已连上联机节点，把邀请码发给朋友；对方进房间前请先别关".into()
+            }
+            (bcl_core::link::Role::Client, bcl_core::link::LinkStage::NodeReady) => {
+                let addr = self.link_game_address.clone();
+                // 日志不能证明 P2P 已打通（PCL 要额外查 Ping），所以只说
+                // 「可以尝试」，不说「已连接房主」，避免用户进游戏后一脸茫然
+                format!("节点已就绪，可尝试在游戏里连 {addr}（若连不上请检查邀请码）")
+            }
+        };
     }
 
     /// 启动游戏并直接进入某个服务器。

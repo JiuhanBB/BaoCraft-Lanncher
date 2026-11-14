@@ -421,6 +421,30 @@ fn extract_virtual_ip(line: &str) -> Option<String> {
     None
 }
 
+/// 联机进度（对应 PCL `PageLinkMain` 的「连到节点 / 连到房主 / 完成」三级）。
+///
+/// 只用 EasyTier 日志里的事件做保守判定：日志本身**不能证明**与房主的
+/// P2P 已经打通（PCL 是额外调 `easytier-cli` 查 Ping 才敢说成功），所以
+/// 这里最高只到 `NodeReady`，绝不谎报「已连接房主」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LinkStage {
+    /// 进程刚启动，还没拿到虚拟 IP / 连上任何节点
+    Starting = 0,
+    /// 已拿到虚拟 IP 或连上公共节点，但还不能确定朋友能连进来
+    NodeReady = 1,
+}
+
+impl LinkStage {
+    pub fn from_u8(v: u8) -> LinkStage {
+        if v >= 1 {
+            LinkStage::NodeReady
+        } else {
+            LinkStage::Starting
+        }
+    }
+}
+
 /// 运行中的联机进程。
 pub struct LinkProcess {
     pub child: Child,
@@ -428,8 +452,15 @@ pub struct LinkProcess {
     pub role: Role,
     /// 最近日志（供 UI 展示）
     pub log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    /// 是否已经看到虚拟 IP / 至少一个 peer
-    pub connected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 当前进度（见 [`LinkStage`]）。
+    pub stage: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl LinkProcess {
+    /// 当前进度。
+    pub fn stage(&self) -> LinkStage {
+        LinkStage::from_u8(self.stage.load(std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 impl LinkProcess {
@@ -446,13 +477,14 @@ impl LinkProcess {
             .with_context(|| format!("启动联机模块失败：{}", binary.display()))?;
 
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let connected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stage =
+            std::sync::Arc::new(std::sync::atomic::AtomicU8::new(LinkStage::Starting as u8));
 
         if let Some(stdout) = child.stdout.take() {
-            spawn_log_reader(stdout, log.clone(), connected.clone());
+            spawn_log_reader(stdout, log.clone(), stage.clone());
         }
         if let Some(stderr) = child.stderr.take() {
-            spawn_log_reader(stderr, log.clone(), connected.clone());
+            spawn_log_reader(stderr, log.clone(), stage.clone());
         }
 
         Ok(LinkProcess {
@@ -460,7 +492,7 @@ impl LinkProcess {
             ports,
             role: cfg.role,
             log,
-            connected,
+            stage,
         })
     }
 
@@ -489,7 +521,7 @@ impl Drop for LinkProcess {
 fn spawn_log_reader<R: std::io::Read + Send + 'static>(
     reader: R,
     log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    connected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stage: std::sync::Arc<std::sync::atomic::AtomicU8>,
 ) {
     std::thread::spawn(move || {
         let reader = BufReader::new(reader);
@@ -500,7 +532,11 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
             log::debug!("EasyTier: {line}");
             match parse_event(&line) {
                 LinkEvent::PeerAdded(_) | LinkEvent::VirtualIp(_) => {
-                    connected.store(true, std::sync::atomic::Ordering::Relaxed);
+                    // 只推进到「节点就绪」：日志不能证明与房主的 P2P 已打通
+                    stage.store(
+                        LinkStage::NodeReady as u8,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                 }
                 _ => {}
             }
@@ -652,9 +688,10 @@ mod tests {
             }
         }
         assert!(lines >= 2, "没读到桩日志，实际 {lines} 行");
-        assert!(
-            proc.connected.load(std::sync::atomic::Ordering::Relaxed),
-            "看到 peer/ip 事件后应标记已连接"
+        assert_eq!(
+            proc.stage(),
+            LinkStage::NodeReady,
+            "看到 peer/ip 事件后应推进到节点就绪"
         );
         assert!(proc.running());
         proc.kill();
@@ -840,5 +877,16 @@ mod tests {
             client.game_address(&client_ports),
             format!("127.0.0.1:{}", client_ports.client_port)
         );
+    }
+
+    #[test]
+    fn stage_starts_at_starting_and_never_claims_p2p_success() {
+        // 只有两个级别：日志最多推进到 NodeReady，绝不能表示「已连上房主」
+        assert_eq!(LinkStage::from_u8(0), LinkStage::Starting);
+        assert_eq!(LinkStage::from_u8(1), LinkStage::NodeReady);
+        assert_eq!(LinkStage::from_u8(255), LinkStage::NodeReady);
+        assert_ne!(LinkStage::Starting, LinkStage::NodeReady);
+        // 枚举里没有第三个「已连接房主」级别
+        assert_eq!(LinkStage::NodeReady as u8, 1);
     }
 }
