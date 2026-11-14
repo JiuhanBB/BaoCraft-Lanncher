@@ -216,6 +216,16 @@ impl Instance {
             Err(e) => {
                 self.state = InstanceState::Error;
                 self.info = crate::error::display_error(&e);
+                // 解析失败（最常见：父版本被删了）时仍然尽量把信息显示对，
+                // 否则界面上会看到「Vanilla / 游戏版本 = 实例 id」这种误导。
+                if let Some(parent) = self.inherits_from.clone() {
+                    self.mc_version = parent;
+                }
+                if let Ok(text) = std::fs::read_to_string(&self.json_path) {
+                    if let Ok(child) = serde_json::from_str::<VersionJson>(&text) {
+                        self.detect_loader(&child);
+                    }
+                }
             }
         }
         Ok(())
@@ -725,5 +735,27 @@ mod tests {
         .unwrap();
         van.detect_loader(&json);
         assert_eq!(van.loader, LoaderKind::Vanilla);
+    }
+
+    #[test]
+    fn broken_instance_still_shows_version_and_loader() {
+        let dir = std::env::temp_dir().join(format!("bcl-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let vdir = dir.join("versions/我的整合包");
+        std::fs::create_dir_all(&vdir).unwrap();
+        // 只有子版本 JSON，父版本 1.20.1 不在（被删了）
+        std::fs::write(
+            vdir.join("我的整合包.json"),
+            r#"{"id":"我的整合包","inheritsFrom":"1.20.1",
+                "mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient",
+                "libraries":[{"name":"net.fabricmc:fabric-loader:0.15.7"}]}"#,
+        )
+        .unwrap();
+        let mut inst = Instance::new("我的整合包", &vdir);
+        inst.load().unwrap();
+        assert_eq!(inst.state, InstanceState::Error, "父版本缺失应报错");
+        assert_eq!(inst.mc_version, "1.20.1", "游戏版本应取 inheritsFrom");
+        assert_eq!(inst.loader, LoaderKind::Fabric, "加载器仍应识别");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
