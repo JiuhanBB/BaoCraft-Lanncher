@@ -95,6 +95,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         .color(p.text_dim),
                 );
             }
+            // 最近日志（PCL 的 LogHistory 也会在失败提示里给用户看）
+            if let Some(proc) = &app.link {
+                let recent = proc.recent_log(8);
+                if !recent.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("联机模块输出").size(11.5).color(p.text_dim));
+                    for line in recent {
+                        ui.label(RichText::new(line).size(10.5).color(p.text_faint));
+                    }
+                }
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if !app.link_code.is_empty() && widgets::ghost_button(ui, p, "复制邀请码").clicked()

@@ -446,6 +446,8 @@ pub struct App {
     /// 联机会话（EasyTier 进程）
     pub link: Option<bcl_core::link::LinkProcess>,
     pub link_status: String,
+    /// 上次已展示的联机阶段（避免每帧重写状态文本、覆盖一次性提示）。
+    pub link_stage_shown: Option<bcl_core::link::LinkStage>,
     pub link_code: String,
     pub link_game_address: String,
 
@@ -627,6 +629,7 @@ impl App {
             invite_result: None,
             link: None,
             link_status: String::new(),
+            link_stage_shown: None,
             link_code: String::new(),
             link_game_address: String::new(),
             loader_kind: LoaderKind::Fabric,
@@ -1653,6 +1656,7 @@ impl App {
                     self.link_code
                 ));
                 self.link_game_address = cfg.game_address(&ports);
+                self.link_stage_shown = None;
                 self.link_status = format!("房间已创建，监听端口 {port}，邀请码已复制");
                 self.log(format!("创建联机房间：{}", self.link_code));
                 self.link = Some(p);
@@ -1702,6 +1706,7 @@ impl App {
             Ok(p) => {
                 self.link_game_address = cfg.game_address(&ports);
                 self.link_code = parsed.raw.clone();
+                self.link_stage_shown = None;
                 self.link_status = format!("正在加入房间（转发端口 {}）…", ports.client_port);
                 self.log(format!("加入联机房间：{}", parsed.raw));
                 self.link = Some(p);
@@ -1754,6 +1759,7 @@ impl App {
             self.log("联机会话已关闭");
         }
         self.link_status.clear();
+        self.link_stage_shown = None;
         self.link_code.clear();
         self.link_game_address.clear();
     }
@@ -1797,11 +1803,31 @@ impl App {
         let stage = p.stage();
         let role = p.role;
         if !alive {
+            // 进程退出时把 EasyTier 的最近日志转存到启动器日志面板：
+            // 否则 `Arc<Mutex<Vec>>` 随 LinkProcess 一起被 drop，
+            // 提示「请查看日志」但用户根本看不到任何内容（PCL 会把
+            // LogHistory 直接塞进失败提示里）。
+            let recent = p.recent_log(20);
             self.link = None;
+            self.link_stage_shown = None;
             self.link_status = "联机模块已退出".into();
-            self.hint_error("联机模块已退出，请查看日志");
+            if recent.is_empty() {
+                self.log("联机模块已退出（没有留下任何输出）");
+            } else {
+                self.log("联机模块已退出，最近输出：");
+                for line in recent {
+                    self.log(format!("  {line}"));
+                }
+            }
+            self.hint_error("联机模块已退出，请查看运行日志");
             return;
         }
+        // 只在阶段变化时改文案：每帧无条件赋值会把「房间已创建，监听端口
+        // N」这类一次性提示瞬间冲掉，而端口号恰恰是房主最需要看到的。
+        if self.link_stage_shown == Some(stage) {
+            return;
+        }
+        self.link_stage_shown = Some(stage);
         self.link_status = match (role, stage) {
             (_, bcl_core::link::LinkStage::Starting) => "正在连接联机节点……".into(),
             (bcl_core::link::Role::Host, bcl_core::link::LinkStage::NodeReady) => {

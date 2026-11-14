@@ -461,6 +461,26 @@ impl LinkProcess {
     pub fn stage(&self) -> LinkStage {
         LinkStage::from_u8(self.stage.load(std::sync::atomic::Ordering::Relaxed))
     }
+
+    /// 取最近若干行日志，按**时间正序**返回（日志缓冲是追加序）。
+    ///
+    /// 进程退出时用它把 EasyTier 输出转存到启动器日志面板，否则
+    /// 「请查看日志」会指向一个已经随进程一起释放的缓冲区。
+    pub fn recent_log(&self, limit: usize) -> Vec<String> {
+        self.log
+            .lock()
+            .map(|l| {
+                l.iter()
+                    .rev()
+                    .take(limit)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 impl LinkProcess {
@@ -888,5 +908,31 @@ mod tests {
         assert_ne!(LinkStage::Starting, LinkStage::NodeReady);
         // 枚举里没有第三个「已连接房主」级别
         assert_eq!(LinkStage::NodeReady as u8, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recent_log_returns_tail_in_chronological_order() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(vec![
+            "line1".to_string(),
+            "line2".to_string(),
+            "line3".to_string(),
+            "line4".to_string(),
+        ]));
+        // 直接构造一个不带子进程的 LinkProcess 来测纯逻辑
+        let proc = LinkProcess {
+            child: std::process::Command::new("true").spawn().unwrap(),
+            ports: ports(),
+            role: Role::Host,
+            log,
+            stage: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
+        };
+        assert_eq!(
+            proc.recent_log(2),
+            vec!["line3".to_string(), "line4".to_string()]
+        );
+        assert_eq!(proc.recent_log(0), Vec::<String>::new());
+        // 超过总量时返回全部，顺序不变
+        assert_eq!(proc.recent_log(10).len(), 4);
     }
 }
