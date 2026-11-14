@@ -688,24 +688,63 @@ pub fn extract_mods(text: &str) -> Vec<String> {
     let mut mods = BTreeSet::new();
 
     for line in text.lines() {
-        let t = line.trim();
-        // Forge 风格：`mod_id: Mod Name (modid:version)`
-        if let Some(idx) = t.find("(modid:") {
-            let name = t[..idx].trim();
-            if !name.is_empty() && name.len() < 80 {
-                mods.insert(name.to_string());
+        // 真实日志行都带时间戳前缀，所以不能直接 strip_prefix。
+        // 模组列表行用制表符缩进，取最后一个 	 之后的片段。
+        let entry = line.rsplit('\t').next().unwrap_or(line);
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+
+        // 1) Forge 1.12：`jei{4.16.1.302}: Just Enough Items (jei-….jar)`
+        if let Some(brace) = entry.find('{') {
+            let id = entry[..brace].trim();
+            if valid_mod_id(id) {
+                mods.insert(id.to_string());
+                continue;
             }
         }
-        // Fabric 风格：`- fabric-api 0.92.2+1.20.1`
-        if let Some(rest) = t.strip_prefix("- ") {
-            let name = rest.split_whitespace().next().unwrap_or("");
-            if name.contains('-') && name.len() < 60 && !name.contains('/') {
+
+        // 2) Forge 1.13+ / NeoForge：`jei: Just Enough Items (jei-….jar)`
+        if entry.ends_with(".jar)") {
+            if let Some(colon) = entry.find(':') {
+                let id = entry[..colon].trim();
+                if valid_mod_id(id) {
+                    mods.insert(id.to_string());
+                    continue;
+                }
+            }
+        }
+
+        // 3) Fabric / Quilt：`- fabric-api 0.92.2+1.20.1`
+        if let Some(rest) = entry.strip_prefix("- ") {
+            let id = rest.split_whitespace().next().unwrap_or("");
+            if valid_mod_id(id) {
+                mods.insert(id.to_string());
+                continue;
+            }
+        }
+
+        // 4) 兜底：老式 `mod_id (modid:version)` 或 `name (modid:x)`
+        if let Some(idx) = entry.find("(modid:") {
+            let name = entry[..idx].trim();
+            if !name.is_empty() && name.len() < 80 {
                 mods.insert(name.to_string());
             }
         }
     }
 
     mods.into_iter().collect()
+}
+
+/// 模组 id 的合法形状：字母数字 + `-`/`_`/`.`，不含空格与路径。
+fn valid_mod_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() < 80
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        && id.chars().any(|c| c.is_ascii_alphabetic())
 }
 
 /// 分析日志。
@@ -899,22 +938,46 @@ pub fn collect_and_analyze(
     //    导致「驱动导致 EXCEPTION_ACCESS_VIOLATION」这类判断永远不可能命中。
     candidates.extend(find_hs_err_logs(instance_dir));
 
-    // 3. latest.log
-    let latest = instance_dir.join("logs").join("latest.log");
-    if latest.is_file() {
-        candidates.push(latest);
-    }
-
-    for path in candidates {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if looks_like_crash(&text) {
-                log::info!("分析崩溃日志：{}", path.display());
-                return analyze(&text);
-            }
+    // 3. latest.log，然后是 debug.log（后者信息更全，常在 latest 被刷掉时救命）
+    for name in ["latest.log", "debug.log"] {
+        let p = instance_dir.join("logs").join(name);
+        if p.is_file() {
+            candidates.push(p);
         }
     }
 
-    // 3. 退回到实时输出
+    // 多个文件都像崩溃时，选「结论最具体」的那份：
+    // latest.log 常常只有一句 OutOfMemory，而 crash-report 里才有完整调用栈。
+    let mut best: Option<(usize, CrashReport)> = None;
+    for path in candidates {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if !looks_like_crash(&text) {
+            continue;
+        }
+        log::info!("分析崩溃日志：{}", path.display());
+        let report = analyze(&text);
+        // 有具体结论（非 Unknown）的优先，其次结论条数多的
+        let score = report
+            .findings
+            .iter()
+            .filter(|f| f.kind != CrashKind::Unknown)
+            .count();
+        match &best {
+            Some((best_score, _)) if *best_score >= score => {}
+            _ => best = Some((score, report)),
+        }
+        if score > 0 {
+            // 已经拿到具体原因，不用再看后面的文件
+            break;
+        }
+    }
+    if let Some((_, report)) = best {
+        return report;
+    }
+
+    // 4. 退回到实时输出
     analyze(&recent_output.join("\n"))
 }
 
@@ -1227,5 +1290,55 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
             "zip 应包含 hs_err：{names:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn picks_most_specific_report_among_candidates() {
+        let dir = std::env::temp_dir().join(format!("bcl-best-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        // latest.log：只有一句模糊的崩溃，分析不出具体原因
+        std::fs::write(
+            dir.join("logs/latest.log"),
+            "---- Minecraft Crash Report ----\nSomething went wrong\n",
+        )
+        .unwrap();
+        // debug.log：有明确的内存不足特征
+        std::fs::write(
+            dir.join("logs/debug.log"),
+            "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError: Java heap space\n",
+        )
+        .unwrap();
+
+        let report = collect_and_analyze(&dir, &[]);
+        assert!(report.is_crash);
+        assert_eq!(
+            report.primary().map(|f| f.kind),
+            Some(CrashKind::OutOfMemory),
+            "应当采用结论更具体的 debug.log：{:?}",
+            report.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_mods_from_real_world_log_lines() {
+        // 真实日志都带时间戳前缀与制表符缩进；旧实现用 strip_prefix("- ")
+        // 永远匹配不上，等于一个模组都提不出来。
+        let text = [
+            "[12:00:00] [Client thread/INFO] [FML]: \tjei{4.16.1.302}: Just Enough Items (jei-1.12.2.jar)",
+            "[12:00:00] [main/INFO] [minecraft/ModLoader]: \tsodium: Sodium (sodium-neoforge-0.6.0.jar)",
+            "[12:00:00] [main/INFO]: \t- fabric-api 0.92.2+1.20.1",
+        ]
+        .join("\n");
+        let mods = extract_mods(&text);
+        assert!(mods.contains(&"jei".to_string()), "{mods:?}");
+        assert!(mods.contains(&"sodium".to_string()), "{mods:?}");
+        assert!(mods.contains(&"fabric-api".to_string()), "{mods:?}");
+
+        // 不是模组列表的行不该被误判
+        let noise =
+            "[12:00:00] [main/INFO]: Loading 42 mods:\n[12:00:00] [main/INFO]: Done (3.2s)!";
+        assert!(extract_mods(noise).is_empty(), "{:?}", extract_mods(noise));
     }
 }
