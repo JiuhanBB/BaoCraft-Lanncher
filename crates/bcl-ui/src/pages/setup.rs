@@ -14,7 +14,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             .size(12.0)
             .color(p.text_dim),
     );
-    ui.add_space(14.0);
+    widgets::v_gap(ui);
 
     // 标签
     ui.horizontal(|ui| {
@@ -24,26 +24,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             (SetupTab::Interface, "界面"),
             (SetupTab::System, "系统"),
         ] {
-            let selected = app.setup_tab == tab;
-            let color = if selected { p.primary } else { p.text_dim };
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(label).size(13.5).color(color))
-                        .fill(if selected {
-                            p.primary_bg
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .corner_radius(crate::theme::RADIUS_BUTTON)
-                        .min_size(Vec2::new(64.0, 28.0)),
-                )
-                .clicked()
-            {
+            if widgets::seg_button(ui, p, label, app.setup_tab == tab).clicked() {
                 app.setup_tab = tab;
             }
         }
     });
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -116,20 +102,17 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         } else {
             selected_java.clone()
         };
-        egui::ComboBox::from_id_salt("global-java")
+        widgets::combo(p, "global-java")
             .selected_text(RichText::new(current).size(12.5))
             .width(ui.available_width().min(460.0))
             .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(selected_java.is_empty(), "（自动选择）")
-                    .clicked()
+                if widgets::combo_item(ui, p, selected_java.is_empty(), "（自动选择）").clicked()
                 {
                     selected_java.clear();
                 }
                 for j in &app.java_list {
                     let label = format!("{} — {}", j.display(), j.path.display());
-                    if ui
-                        .selectable_label(selected_java == j.path.to_string_lossy(), label)
+                    if widgets::combo_item(ui, p, selected_java == j.path.to_string_lossy(), label)
                         .clicked()
                     {
                         selected_java = j.path.to_string_lossy().to_string();
@@ -139,7 +122,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         app.settings.set("LaunchArgumentJava", selected_java);
 
         if app.java_list.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new("没有找到 Java。请安装 JDK，或在下方手动指定路径。")
                     .size(11.5)
@@ -148,7 +131,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         }
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "第三方登录", |ui| {
         ui.label(
@@ -157,10 +140,16 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 .color(p.text_dim),
         );
         let mut kind = app.settings.get_string("LoginThirdKind");
+        if kind != "Nide" && kind != "Auth" {
+            // 未设置时 login_third 按 Authlib-Injector 走，UI 默认选中项跟着它，
+            // 否则两个单选框都是未选中状态，看不出当前用哪种登录
+            kind = "Auth".to_string();
+        }
         ui.horizontal(|ui| {
             for (v, label) in [("Nide", "统一通行证"), ("Auth", "Authlib-Injector")] {
                 if ui
                     .radio_value(&mut kind, v.to_string(), RichText::new(label).size(12.0))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .changed()
                 {
                     app.settings.set("LoginThirdKind", kind.clone());
@@ -201,13 +190,13 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             app.settings.set("LoginThirdPass", pass);
         }
         ui.add_space(8.0);
-        ui.add_space(10.0);
         ui.label(RichText::new("离线皮肤模型").size(12.5).color(p.text_dim));
         let mut skin_type = app.settings.get_i64("LaunchSkinType").clamp(0, 2);
         ui.horizontal(|ui| {
             for (v, label) in [(0i64, "默认"), (1, "Steve"), (2, "Alex")] {
                 if ui
                     .radio_value(&mut skin_type, v, RichText::new(label).size(12.0))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .changed()
                 {
                     app.settings.set("LaunchSkinType", skin_type);
@@ -235,7 +224,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         );
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "高级启动兼容选项", |ui| {
         for (key, label, hint) in [
@@ -263,7 +252,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         }
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "游戏目录", |ui| {
         ui.label(
@@ -271,7 +260,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 .size(12.0)
                 .color(p.text_dim),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut list = bcl_core::folders::FolderList::load(&bcl_core::paths::PATHS.appdata);
         let current = bcl_core::paths::PATHS.game.clone();
         let all = list.all(&current);
@@ -281,8 +270,16 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             let s = folder.to_string_lossy().to_string();
             let is_current = *folder == current;
             ui.horizontal(|ui| {
-                let marker = if list.selected == s { "●" } else { "○" };
-                ui.label(RichText::new(marker).size(12.0).color(p.primary));
+                // 自绘单选圆点：不用 "●/○"，避免 Windows 缺字形显示成方块
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
+                let center = rect.center();
+                if list.selected == s {
+                    ui.painter().circle_filled(center, 5.0, p.primary);
+                    ui.painter().circle_filled(center, 2.0, p.surface);
+                } else {
+                    ui.painter()
+                        .circle_stroke(center, 5.0, egui::Stroke::new(1.3, p.text_faint));
+                }
                 ui.label(
                     RichText::new(util::truncate(&s, 46))
                         .size(11.5)
@@ -298,6 +295,8 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 }
             });
         }
+        // 只在真正改动时落盘：之前每帧都写一次，失败时会刷屏提示
+        let dirty = remove.is_some() || select.is_some();
         if let Some(path) = remove {
             list.remove(&path);
         }
@@ -305,7 +304,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             list.select(&path);
             app.hint("已切换游戏目录，重启启动器后生效");
         }
-        if list.save(&bcl_core::paths::PATHS.appdata).is_err() {
+        if dirty && list.save(&bcl_core::paths::PATHS.appdata).is_err() {
             app.hint_error("保存目录列表失败");
         }
         ui.add_space(8.0);
@@ -328,7 +327,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         );
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "版本隔离", |ui| {
         ui.label(
@@ -337,7 +336,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 .color(p.text_dim),
         );
         let mut mode = app.settings.get_i64("LaunchArgumentIndieV2").clamp(0, 4);
-        egui::ComboBox::from_id_salt("indie-mode")
+        widgets::combo(p, "indie-mode")
             .selected_text(
                 RichText::new(match mode {
                     0 => "关闭（全部共享）",
@@ -357,10 +356,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     (3, "隔离非正式版与可装 Mod 的版本"),
                     (4, "隔离所有版本（推荐）"),
                 ] {
-                    if ui
-                        .selectable_label(mode == v, RichText::new(label).size(12.5))
-                        .clicked()
-                    {
+                    if widgets::combo_item(ui, p, mode == v, label).clicked() {
                         mode = v;
                         app.settings.set("LaunchArgumentIndieV2", mode);
                     }
@@ -373,12 +369,12 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         );
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "窗口与进程", |ui| {
         let mut wtype = app.settings.get_i64("LaunchArgumentWindowType").clamp(0, 4);
         ui.label(RichText::new("窗口模式").size(12.5).color(p.text_dim));
-        egui::ComboBox::from_id_salt("window-type")
+        widgets::combo(p, "window-type")
             .selected_text(
                 RichText::new(match wtype {
                     0 => "全屏",
@@ -398,20 +394,17 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     (3, "自定义尺寸"),
                     (4, "最大化"),
                 ] {
-                    if ui
-                        .selectable_label(wtype == v, RichText::new(label).size(12.5))
-                        .clicked()
-                    {
+                    if widgets::combo_item(ui, p, wtype == v, label).clicked() {
                         wtype = v;
                         app.settings.set("LaunchArgumentWindowType", wtype);
                     }
                 }
             });
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut visible = app.settings.get_i64("LaunchArgumentVisible").clamp(0, 5);
         ui.label(RichText::new("启动游戏后").size(12.5).color(p.text_dim));
-        egui::ComboBox::from_id_salt("launcher-visible")
+        widgets::combo(p, "launcher-visible")
             .selected_text(
                 RichText::new(match visible {
                     0 => "立即关闭启动器",
@@ -431,23 +424,21 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     (4, "最小化"),
                     (5, "保持不变"),
                 ] {
-                    if ui
-                        .selectable_label(visible == v, RichText::new(label).size(12.5))
-                        .clicked()
-                    {
+                    if widgets::combo_item(ui, p, visible == v, label).clicked() {
                         visible = v;
                         app.settings.set("LaunchArgumentVisible", visible);
                     }
                 }
             });
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut priority = app.settings.get_i64("LaunchArgumentPriority").clamp(0, 2);
         ui.horizontal(|ui| {
             ui.label(RichText::new("进程优先级").size(12.5).color(p.text_dim));
             for (v, label) in [(0i64, "高"), (1, "中"), (2, "低")] {
                 if ui
                     .radio_value(&mut priority, v, RichText::new(label).size(12.0))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .changed()
                 {
                     app.settings.set("LaunchArgumentPriority", priority);
@@ -455,7 +446,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         });
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut title = app.settings.get_string("LaunchArgumentTitle");
         ui.label(RichText::new("游戏窗口标题").size(12.5).color(p.text_dim));
         if widgets::text_input(ui, p, &mut title, "留空则不修改", 320.0).changed() {
@@ -473,7 +464,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         );
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "启动参数", |ui| {
         let mut gc_enabled = app.settings.get_bool("LaunchArgumentEnableGC");
@@ -481,10 +472,10 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             app.settings.set("LaunchArgumentEnableGC", gc_enabled);
         }
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.label(RichText::new("GC 策略").size(12.5).color(p.text_dim));
         let mut strategy = app.settings.get_i64("LaunchAdvanceGC").clamp(0, 4);
-        egui::ComboBox::from_id_salt("gc-strategy")
+        widgets::combo(p, "gc-strategy")
             .selected_text(
                 RichText::new(bcl_core::launch::GcStrategy::from_i64(strategy).label()).size(12.5),
             )
@@ -492,10 +483,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             .show_ui(ui, |ui| {
                 for value in 0..=4i64 {
                     let label = bcl_core::launch::GcStrategy::from_i64(value).label();
-                    if ui
-                        .selectable_label(strategy == value, RichText::new(label).size(12.5))
-                        .clicked()
-                    {
+                    if widgets::combo_item(ui, p, strategy == value, label).clicked() {
                         strategy = value;
                         app.settings.set("LaunchAdvanceGC", strategy);
                     }
@@ -530,7 +518,7 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         }
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "登录", |ui| {
         let mut name = app.settings.get_string("LoginLegacyName");
@@ -579,6 +567,7 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         value.to_string(),
                         RichText::new(label).size(13.0),
                     )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .changed()
                 {
                     app.settings.set("DownloadSource", source.clone());
@@ -586,7 +575,7 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         });
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.label(RichText::new("版本列表源").size(12.5).color(p.text_dim));
         let mut manifest_source = app.settings.get_i64("ToolDownloadVersion").clamp(0, 2);
         ui.horizontal(|ui| {
@@ -594,6 +583,7 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             {
                 if ui
                     .radio_value(&mut manifest_source, value, RichText::new(label).size(12.5))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .changed()
                 {
                     app.settings.set("ToolDownloadVersion", manifest_source);
@@ -614,7 +604,7 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         }
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     // 多游戏目录（PCL 的 LaunchFolders）：其它 .minecraft 只作为复用来源，
     // 命中相同相对路径 + SHA1 的文件时直接复制，不再重复下载。
@@ -660,7 +650,7 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         // C6：文件名译名格式 / Mod 显示样式
         let mut name_style = app.settings.get_i64("ToolDownloadTranslateV2").clamp(0, 4);
         ui.label(RichText::new("资源文件名格式").size(12.5).color(p.text_dim));
-        egui::ComboBox::from_id_salt("resource-name-style")
+        widgets::combo(p, "resource-name-style")
             .selected_text(
                 RichText::new(bcl_core::resources::format_resource_name(
                     "原名", "译名", name_style,
@@ -671,29 +661,27 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             .show_ui(ui, |ui| {
                 for v in 0..=4i64 {
                     let label = bcl_core::resources::format_resource_name("原名", "译名", v);
-                    if ui
-                        .selectable_label(name_style == v, RichText::new(label).size(12.5))
-                        .clicked()
-                    {
+                    if widgets::combo_item(ui, p, name_style == v, label).clicked() {
                         name_style = v;
                         app.settings.set("ToolDownloadTranslateV2", name_style);
                     }
                 }
             });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut mod_style = app.settings.get_i64("ToolModLocalNameStyle").clamp(0, 1);
         ui.label(RichText::new("Mod 显示样式").size(12.5).color(p.text_dim));
         ui.horizontal(|ui| {
             for (v, label) in [(0i64, "译名优先"), (1, "文件名优先")] {
                 if ui
                     .radio_value(&mut mod_style, v, RichText::new(label).size(12.0))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .changed()
                 {
                     app.settings.set("ToolModLocalNameStyle", mod_style);
                 }
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut cert = app.settings.get_bool("ToolDownloadCert");
         if widgets::toggle(ui, p, &mut cert, "验证 SSL 证书（正版登录）").changed() {
             app.settings.set("ToolDownloadCert", cert);
@@ -703,7 +691,7 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 .size(11.0)
                 .color(p.text_faint),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut reuse = app.settings.get_bool("DownloadReuseFiles");
         if widgets::toggle(ui, p, &mut reuse, "启用跨目录复用").changed() {
             app.settings.set("DownloadReuseFiles", reuse);
@@ -715,7 +703,7 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         );
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "并发与重试", |ui| {
         let mut threads = app.settings.get_i64("DownloadThread");
@@ -784,7 +772,7 @@ fn download_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 .size(11.0)
                 .color(p.text_faint),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
         let mut verify = app.settings.get_bool("DownloadCheckFile");
         if widgets::toggle(ui, p, &mut verify, "下载后校验 SHA1").changed() {
@@ -811,6 +799,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             {
                 if ui
                     .radio_value(&mut htype, v, RichText::new(label).size(12.0))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .changed()
                 {
                     app.settings.set("UiCustomType", htype);
@@ -827,15 +816,12 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         if htype == 3 {
             ui.add_space(4.0);
             let mut preset = app.home_preset.clone();
-            egui::ComboBox::from_id_salt("home-preset")
+            widgets::combo(p, "home-preset")
                 .selected_text(RichText::new(&preset).size(12.5))
                 .width(200.0)
                 .show_ui(ui, |ui| {
                     for (id, name) in bcl_core::homepage::HomePage::PRESETS {
-                        if ui
-                            .selectable_label(preset == *id, RichText::new(*name).size(12.5))
-                            .clicked()
-                        {
+                        if widgets::combo_item(ui, p, preset == *id, *name).clicked() {
                             preset = id.to_string();
                         }
                     }
@@ -872,7 +858,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         }
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "背景音乐", |ui| {
         let mut enabled = app.settings.get_bool("UiMusic");
@@ -908,7 +894,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         }
         app.music.start_with_game = app.settings.get_bool("UiMusicStart");
         app.music.stop_with_game = app.settings.get_bool("UiMusicStop");
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut vol = app.settings.get_i64("UiMusicVolume").clamp(0, 1000);
         if ui
             .add(egui::Slider::new(&mut vol, 0..=1000).clamping(egui::SliderClamping::Always))
@@ -917,7 +903,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             app.settings.set("UiMusicVolume", vol);
             app.music.volume = (vol / 10) as u8;
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if widgets::ghost_button(ui, p, "刷新列表").clicked() {
                 app.music.reload(&bcl_core::paths::PATHS.appdata);
@@ -944,7 +930,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         );
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "标题栏与窗口", |ui| {
         let mut logo_type = app.settings.get_i64("UiLogoType").clamp(0, 3);
@@ -953,6 +939,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             for (v, label) in [(0i64, "无"), (1, "默认"), (2, "文本"), (3, "图片")] {
                 if ui
                     .radio_value(&mut logo_type, v, RichText::new(label).size(12.0))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .changed()
                 {
                     app.settings.set("UiLogoType", logo_type);
@@ -981,7 +968,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         if widgets::toggle(ui, p, &mut left, "标题栏居左").changed() {
             app.settings.set("UiLogoLeft", left);
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut opacity = app
             .settings
             .get_i64("UiLauncherTransparent")
@@ -1002,7 +989,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         if widgets::toggle(ui, p, &mut colorful, "彩色渐变背景").changed() {
             app.settings.set("UiBackgroundColorful", colorful);
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut bg_opacity = app.settings.get_i64("UiBackgroundOpacity").clamp(0, 1000);
         if ui
             .add(
@@ -1030,7 +1017,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         );
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "功能隐藏", |ui| {
         ui.label(
@@ -1052,17 +1039,17 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         }
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "外观", |ui| {
         let mut dark = app.dark;
         if widgets::toggle(ui, p, &mut dark, "深色模式").changed() {
             app.dark = dark;
             app.settings.set("UiDarkMode", dark);
-            crate::theme::install(ui.ctx(), dark);
+            crate::theme::apply_theme(ui.ctx(), dark);
         }
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.label(RichText::new("主题色").size(13.0).color(p.text_dim));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -1084,13 +1071,13 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 if resp.clicked() && !selected {
                     crate::theme::set_seed(hex);
                     app.settings.set("UiSeed", hex.to_string());
-                    crate::theme::install(ui.ctx(), app.dark);
+                    crate::theme::apply_theme(ui.ctx(), app.dark);
                 }
                 resp.on_hover_text(*name);
                 ui.add_space(2.0);
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.label(
             RichText::new("由种子色生成整套 Material You 色板（深浅色各一套）")
                 .size(11.5)
@@ -1098,7 +1085,7 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         );
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(
         ui,
@@ -1143,21 +1130,14 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         .size(12.0)
                         .color(p.text),
                 );
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("打开").size(11.5).color(p.primary))
-                            .fill(p.primary_bg)
-                            .corner_radius(crate::theme::RADIUS_SMALL),
-                    )
-                    .clicked()
-                {
+                if widgets::small_button(ui, p, "打开", p.primary, 24.0).clicked() {
                     let _ = util::open_folder(&path);
                 }
             });
         }
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "调试", |ui| {
         let mut debug = app.settings.get_bool("SystemDebugMode");
@@ -1181,7 +1161,7 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         });
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     widgets::card_titled(ui, p, "环境", |ui| {
         widgets::kv_row(

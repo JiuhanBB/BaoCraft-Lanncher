@@ -86,8 +86,9 @@ impl Log for FileLogger {
         let target = record.target();
         let line = format!("[{timestamp}] [{level}] {target}: {}\n", record.args());
 
-        // stderr
-        eprint!("{line}");
+        // stderr：GUI 子系统下没有控制台时句柄无效，`eprint!` 会 panic 并让进程直接退出，
+        // 所以这里忽略写入错误。
+        let _ = std::io::stderr().write_all(line.as_bytes());
 
         // 文件
         let day = today();

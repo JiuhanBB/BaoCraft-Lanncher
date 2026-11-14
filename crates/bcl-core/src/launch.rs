@@ -667,13 +667,16 @@ impl GameProcess {
 fn set_priority(cmd: &mut tokio::process::Command, priority: i32) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW：从 GUI 进程（本身没有控制台）启动 java.exe 时，
+        // 不加这个标志 Windows 会给子进程新建一个黑色控制台窗口。
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const HIGH: u32 = 0x0000_0080;
         const BELOW_NORMAL: u32 = 0x0000_4000;
-        let flag = match priority {
+        let mut flag = CREATE_NO_WINDOW;
+        flag |= match priority {
             0 => HIGH,
             2 => BELOW_NORMAL,
-            _ => return,
+            _ => 0,
         };
         cmd.creation_flags(flag);
     }
@@ -691,8 +694,6 @@ fn set_priority(cmd: &mut tokio::process::Command, priority: i32) {
     }
     #[cfg(not(any(unix, windows)))]
     let _ = (cmd, priority);
-    #[cfg(windows)]
-    let _ = cmd;
 }
 
 #[cfg(unix)]

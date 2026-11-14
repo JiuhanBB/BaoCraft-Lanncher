@@ -54,19 +54,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             (DownloadTab::Resources, "社区资源"),
         ] {
             let selected = app.download_tab == tab;
-            let color = if selected { p.primary } else { p.text_dim };
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(label).size(13.5).color(color))
-                        .fill(if selected {
-                            p.primary_bg
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .corner_radius(crate::theme::RADIUS_BUTTON)
-                        .min_size(Vec2::new(84.0, 28.0)),
-                )
-                .clicked()
+            if widgets::tab_button(
+                ui,
+                p,
+                label,
+                selected,
+                Vec2::new(84.0, 28.0),
+                13.5,
+                egui::Color32::TRANSPARENT,
+            )
+            .clicked()
             {
                 app.download_tab = tab;
             }
@@ -182,20 +179,17 @@ fn resources_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.horizontal_wrapped(|ui| {
             for kind in ResourceKind::ALL {
                 let selected = app.resource_kind == kind;
-                let btn =
-                    egui::Button::new(RichText::new(kind.label()).size(12.5).color(if selected {
-                        p.primary
-                    } else {
-                        p.text_dim
-                    }))
-                    .fill(if selected {
-                        p.primary_bg
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    })
-                    .corner_radius(crate::theme::RADIUS_BUTTON)
-                    .min_size(Vec2::new(0.0, 26.0));
-                if ui.add(btn).clicked() {
+                if widgets::tab_button(
+                    ui,
+                    p,
+                    kind.label(),
+                    selected,
+                    Vec2::new(0.0, 26.0),
+                    12.5,
+                    egui::Color32::TRANSPARENT,
+                )
+                .clicked()
+                {
                     app.resource_kind = kind;
                     app.resource_results.clear();
                 }
@@ -310,20 +304,17 @@ fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             VersionFilter::All,
         ] {
             let selected = app.version_filter == filter;
-            let btn =
-                egui::Button::new(RichText::new(filter.label()).size(12.0).color(if selected {
-                    p.primary
-                } else {
-                    p.text_dim
-                }))
-                .fill(if selected {
-                    p.primary_bg
-                } else {
-                    egui::Color32::TRANSPARENT
-                })
-                .corner_radius(crate::theme::RADIUS_BUTTON)
-                .min_size(Vec2::new(0.0, 26.0));
-            if ui.add(btn).clicked() {
+            if widgets::tab_button(
+                ui,
+                p,
+                filter.label(),
+                selected,
+                Vec2::new(0.0, 26.0),
+                12.0,
+                egui::Color32::TRANSPARENT,
+            )
+            .clicked()
+            {
                 app.version_filter = filter;
             }
         }
@@ -414,12 +405,13 @@ fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 ui.label(RichText::new(group).size(12.5).strong().color(p.primary));
                 ui.add_space(4.0);
                 for (id, vtype, date) in items {
-                    egui::Frame::NONE
-                        .fill(p.card)
-                        .corner_radius(crate::theme::RADIUS_ITEM)
-                        .stroke(egui::Stroke::new(1.0, p.border))
-                        .inner_margin(egui::Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
+                    widgets::row(
+                        ui,
+                        theme::SQUIRCLE_ITEM,
+                        p.card,
+                        theme::hairline(&p),
+                        egui::Margin::symmetric(12, 8),
+                        |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(id).size(13.5).color(p.text));
                                 widgets::chip(
@@ -442,24 +434,21 @@ fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                                         ui.label(
                                             RichText::new("已安装").size(11.5).color(p.success),
                                         );
-                                    } else if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("安装")
-                                                    .size(12.0)
-                                                    .color(egui::Color32::WHITE),
-                                            )
-                                            .fill(p.primary)
-                                            .corner_radius(crate::theme::RADIUS_SMALL)
-                                            .min_size(Vec2::new(52.0, 24.0)),
-                                        )
-                                        .clicked()
+                                    } else if widgets::solid_button(
+                                        ui,
+                                        p,
+                                        "安装",
+                                        Vec2::new(52.0, 24.0),
+                                        12.0,
+                                    )
+                                    .clicked()
                                     {
                                         to_install = Some(id.clone());
                                     }
                                 });
                             });
-                        });
+                        },
+                    );
                     ui.add_space(5.0);
                 }
                 ui.add_space(8.0);
@@ -497,7 +486,7 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             app.loader_mc.clone()
         };
         let mut picked_mc: Option<String> = None;
-        egui::ComboBox::from_id_salt("loader-mc")
+        widgets::combo(p, "loader-mc")
             .selected_text(RichText::new(current).size(13.0))
             .width(ui.available_width().min(420.0))
             .show_ui(ui, |ui| {
@@ -505,12 +494,13 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     if inst.loader != LoaderKind::Vanilla {
                         continue;
                     }
-                    if ui
-                        .selectable_label(
-                            app.loader_mc == inst.id,
-                            RichText::new(&inst.id).size(13.0),
-                        )
-                        .clicked()
+                    if widgets::combo_item(
+                        ui,
+                        p,
+                        app.loader_mc == inst.id,
+                        RichText::new(&inst.id).size(13.0),
+                    )
+                    .clicked()
                     {
                         picked_mc = Some(inst.id.clone());
                     }
@@ -531,23 +521,16 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.horizontal(|ui| {
             for kind in LoaderKind::INSTALLABLE {
                 let selected = app.loader_kind == kind;
-                let color = if selected { p.primary } else { p.text_dim };
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(kind.name()).size(13.0).color(color))
-                            .fill(if selected {
-                                p.primary_bg
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            })
-                            .stroke(egui::Stroke::new(
-                                1.0,
-                                if selected { p.primary_soft } else { p.border },
-                            ))
-                            .corner_radius(crate::theme::RADIUS_BUTTON)
-                            .min_size(Vec2::new(78.0, 28.0)),
-                    )
-                    .clicked()
+                if widgets::tab_button(
+                    ui,
+                    p,
+                    kind.name(),
+                    selected,
+                    Vec2::new(78.0, 28.0),
+                    13.0,
+                    if selected { p.primary_soft } else { p.border },
+                )
+                .clicked()
                     && !selected
                 {
                     app.loader_kind = kind;
@@ -629,17 +612,18 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 .clone()
                 .unwrap_or_else(|| "（未选择）".to_string());
             let mut picked = None;
-            egui::ComboBox::from_id_salt("loader-version")
+            widgets::combo(p, "loader-version")
                 .selected_text(RichText::new(current).size(13.0))
                 .width(ui.available_width().min(420.0))
                 .show_ui(ui, |ui| {
                     for v in &app.loader_versions {
-                        if ui
-                            .selectable_label(
-                                app.loader_pick.as_deref() == Some(v.version.as_str()),
-                                RichText::new(v.display()).size(12.5),
-                            )
-                            .clicked()
+                        if widgets::combo_item(
+                            ui,
+                            p,
+                            app.loader_pick.as_deref() == Some(v.version.as_str()),
+                            RichText::new(v.display()).size(12.5),
+                        )
+                        .clicked()
                         {
                             picked = Some(v.version.clone());
                         }
@@ -652,10 +636,7 @@ fn loader_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
         ui.add_space(16.0);
 
-        let ready = !app.loader_mc.is_empty()
-            && app.loader_pick.is_some()
-            && app.task.is_none()
-            && conflicts.is_empty();
+        let ready = !app.loader_mc.is_empty() && app.loader_pick.is_some() && conflicts.is_empty();
         if widgets::primary_button_enabled(
             ui,
             p,
@@ -788,11 +769,17 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             let mut pick: Option<&str> = None;
             ui.horizontal_wrapped(|ui| {
                 for name in ["sodium", "lithium", "iris", "fabric-api", "jei", "modmenu"] {
-                    let btn = egui::Button::new(RichText::new(name).size(11.5).color(p.primary))
-                        .fill(p.primary_bg)
-                        .corner_radius(theme::RADIUS_BUTTON)
-                        .min_size(Vec2::new(0.0, 26.0));
-                    if ui.add(btn).clicked() {
+                    if widgets::tab_button(
+                        ui,
+                        p,
+                        name,
+                        true,
+                        Vec2::new(0.0, 26.0),
+                        11.5,
+                        egui::Color32::TRANSPARENT,
+                    )
+                    .clicked()
+                    {
                         pick = Some(name);
                     }
                 }

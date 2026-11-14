@@ -86,23 +86,31 @@ impl Sources {
     }
 
     /// 按偏好把官方源与镜像源排成一个尝试序列。
-    fn order(&self, official: Vec<String>, mirror: Vec<String>) -> Vec<String> {
+    ///
+    /// `mirror_first` 决定「自动」时的优先方向：文件下载走镜像（实测比官方快一倍，
+    /// 失败再回退官方），版本 JSON 仍官方优先（镜像可能缺刚发布的版本）。
+    fn order(&self, official: Vec<String>, mirror: Vec<String>, mirror_first: bool) -> Vec<String> {
         match self.preference {
             SourcePreference::Official => official,
             SourcePreference::Mirror => mirror,
             SourcePreference::Auto => {
-                // 交错排列：官方 → 镜像 → 官方备用 → …
+                let (first, second) = if mirror_first {
+                    (mirror, official)
+                } else {
+                    (official, mirror)
+                };
+                // 交错排列：首选 → 备用 → 首选备用 → …
                 let mut out = Vec::new();
-                let mut oi = official.into_iter();
-                let mut mi = mirror.into_iter();
+                let mut a = first.into_iter();
+                let mut b = second.into_iter();
                 loop {
                     let mut pushed = false;
-                    if let Some(o) = oi.next() {
-                        out.push(o);
+                    if let Some(x) = a.next() {
+                        out.push(x);
                         pushed = true;
                     }
-                    if let Some(m) = mi.next() {
-                        out.push(m);
+                    if let Some(x) = b.next() {
+                        out.push(x);
                         pushed = true;
                     }
                     if !pushed {
@@ -135,9 +143,11 @@ impl Sources {
         let official = official_url.map(|u| u.to_string()).unwrap_or_else(|| {
             format!("https://launchermeta.mojang.com/v1/packages/{id}/{id}.json")
         });
+        // 版本 JSON 官方优先：镜像可能还没同步刚发布的版本
         self.order(
             vec![official],
             vec![format!("{}/version/{id}/json", self.mirror)],
+            false,
         )
     }
 
@@ -146,6 +156,7 @@ impl Sources {
         self.order(
             vec![official_url.to_string()],
             vec![format!("{}/version/{id}/client", self.mirror)],
+            true,
         )
     }
 
@@ -154,6 +165,7 @@ impl Sources {
         self.order(
             vec![official_url.to_string()],
             vec![format!("{}/maven/{maven_path}", self.mirror)],
+            true,
         )
     }
 
@@ -166,16 +178,27 @@ impl Sources {
         self.order(
             vec![official],
             vec![format!("{}/assets/{prefix}/{hash}", self.mirror)],
+            true,
         )
     }
 
     /// 资源索引文件。
     pub fn asset_index(&self, id: &str, official_url: &str) -> Vec<String> {
-        self.order(
-            vec![official_url.to_string()],
-            vec![format!("{}/assets/indexes/{id}.json", self.mirror)],
-        )
+        // 镜像按官方路径原样代理（`/v1/packages/<sha1>/<id>.json`）。
+        // 旧写法 `/assets/indexes/{id}.json` 在 BMCLAPI 上会 404，别再用。
+        let mirror = match url_path(official_url) {
+            Some(path) => format!("{}{}", self.mirror, path),
+            None => format!("{}/v1/packages/{id}", self.mirror),
+        };
+        self.order(vec![official_url.to_string()], vec![mirror], true)
     }
+}
+
+/// 取 URL 里以 `/` 开头的路径部分（不含协议与主机）。
+fn url_path(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let idx = rest.find('/')?;
+    Some(&rest[idx..])
 }
 
 /// 给下载地址补充可用镜像变体。
@@ -224,7 +247,9 @@ impl HttpClient {
     ) -> Result<HttpClient> {
         let mut builder = reqwest::Client::builder()
             .user_agent(crate::user_agent())
-            .timeout(Duration::from_secs(timeout_secs.max(5)))
+            // 只限制"多久没收到数据"，不能用总超时：慢网下一个几 MB 的分片很容易
+            // 超过 15 秒，总超时会把还在正常传输的下载误杀（`operation timed out`）。
+            .read_timeout(Duration::from_secs(timeout_secs.max(5)))
             .connect_timeout(Duration::from_secs(10))
             .pool_max_idle_per_host(64)
             .tcp_nodelay(true)
@@ -405,6 +430,26 @@ mod tests {
         let urls = s.version_json("1.20.1", Some("https://official/x.json"));
         assert_eq!(urls[0], "https://official/x.json");
         assert!(urls[1].contains("bmclapi"));
+    }
+
+    #[test]
+    fn auto_prefers_mirror_for_files() {
+        let s = Sources::default();
+        let urls = s.client_jar("1.20.1", "https://official/client.jar");
+        assert!(urls[0].starts_with("https://bmclapi"));
+        assert_eq!(urls[1], "https://official/client.jar");
+    }
+
+    #[test]
+    fn asset_index_mirror_keeps_official_path() {
+        let s = Sources::default();
+        let official = "https://piston-meta.mojang.com/v1/packages/2b3aa9/5.json";
+        let urls = s.asset_index("5", official);
+        assert_eq!(
+            urls[0],
+            "https://bmclapi2.bangbang93.com/v1/packages/2b3aa9/5.json"
+        );
+        assert_eq!(urls[1], official);
     }
 
     #[test]

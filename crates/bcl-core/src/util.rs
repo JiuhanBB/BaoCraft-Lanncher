@@ -318,8 +318,16 @@ pub fn file_url_to_path(text: &str) -> Option<std::path::PathBuf> {
         bytes.push(raw[i]);
         i += 1;
     }
-    let path = String::from_utf8_lossy(&bytes);
-    let p = std::path::PathBuf::from(path.as_ref());
+    let mut path = String::from_utf8_lossy(&bytes).to_string();
+    // Windows 的 `file:///C:/x` 补完斜杠会变成 `/C:/x`，路径非法，要把盘符前的斜杠去掉
+    #[cfg(windows)]
+    {
+        let b = path.as_bytes();
+        if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            path.remove(0);
+        }
+    }
+    let p = std::path::PathBuf::from(&path);
     p.is_file().then_some(p)
 }
 

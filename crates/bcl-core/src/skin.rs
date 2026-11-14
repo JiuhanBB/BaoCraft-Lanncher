@@ -46,11 +46,6 @@ pub fn skin_url(uuid: &str) -> String {
     skin_candidates(uuid).remove(0)
 }
 
-/// 官方换肤入口。
-pub fn change_skin_page() -> &'static str {
-    "https://www.minecraft.net/zh-hans/msa"
-}
-
 /// 拉取 64×64 的头像 PNG 字节。
 pub async fn fetch_avatar(
     client: &HttpClient,
@@ -75,6 +70,39 @@ pub async fn fetch_avatar(
         }
     }
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("所有头像源都失败了")))
+}
+
+/// 拉取正版账号在 Mojang 上的皮肤原图。
+///
+/// 头像/皮肤缓存站（minotar 等）经常滞后，正版账号改用官方纹理地址，
+/// 才能保证启动器里看到的就是游戏里用到的那张。
+pub async fn fetch_official_skin(
+    client: &HttpClient,
+    uuid: &str,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>> {
+    let url = official_skin_url(client, uuid, cancel).await?;
+    fetch_bytes(client, &url, cancel).await
+}
+
+/// 拉取第三方认证服务器上的皮肤原图。
+///
+/// 第三方皮肤站的皮肤只存在于它自己的 Yggdrasil 里，公共缓存站按 UUID
+/// 根本查不到，所以必须直接问认证服务器的会话接口。
+pub async fn fetch_server_skin(
+    client: &HttpClient,
+    base_url: &str,
+    uuid: &str,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>> {
+    let clean = uuid.replace('-', "");
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        anyhow::bail!("认证服务器地址为空");
+    }
+    let profile = format!("{base}/sessionserver/session/minecraft/profile/{clean}?unsigned=false");
+    let url = skin_url_from_profile(client, &profile, cancel).await?;
+    fetch_bytes(client, &url, cancel).await
 }
 
 /// 拉取皮肤原图（64×64 或 64×32 的 PNG）。
@@ -107,7 +135,16 @@ pub async fn official_skin_url(
 ) -> Result<String> {
     let clean = uuid.replace('-', "");
     let url = format!("{SESSION_SERVER}/{clean}?unsigned=false");
-    let text = client.get_text(&[url], cancel).await?;
+    skin_url_from_profile(client, &url, cancel).await
+}
+
+/// 从任意 `profile` 响应里解析出 SKIN 的原图地址。
+async fn skin_url_from_profile(
+    client: &HttpClient,
+    url: &str,
+    cancel: &CancelToken,
+) -> Result<String> {
+    let text = client.get_text(&[url.to_string()], cancel).await?;
     let value: serde_json::Value = serde_json::from_str(&text).context("解析会话响应失败")?;
 
     let textures = value

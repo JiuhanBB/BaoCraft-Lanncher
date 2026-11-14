@@ -486,7 +486,8 @@ pub async fn install_installer_based(
         game_dir.display()
     );
 
-    let output = tokio::process::Command::new(java)
+    let mut command = tokio::process::Command::new(java);
+    command
         .arg("-jar")
         .arg(&installer_path)
         .arg("--installClient")
@@ -494,7 +495,11 @@ pub async fn install_installer_based(
         .current_dir(game_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // 从 GUI 启动控制台程序时不弹黑窗
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let output = command
         .output()
         .await
         .with_context(|| format!("运行 {} installer 失败", loader.name()))?;

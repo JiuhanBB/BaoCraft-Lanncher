@@ -15,7 +15,7 @@ use bcl_core::instance::Instance;
 use bcl_core::instance::LoaderKind;
 use bcl_core::java::JavaInstall;
 use bcl_core::launch::{self, GameProcess, LaunchParams};
-use bcl_core::loader::Task;
+use bcl_core::loader::{LoadState, Task};
 use bcl_core::loaders::{self, LoaderVersion};
 use bcl_core::meta::VersionManifest;
 use bcl_core::modrinth;
@@ -27,6 +27,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
+/// 窗口圆角半径（自绘，不依赖系统窗口装饰）。
+/// 与顶栏 / 侧栏 / 底部面板共用同一曲率。
+const WINDOW_CORNER: f32 = theme::SQUIRCLE_WINDOW;
+
 /// 顶层页面。对应 PCL 的 `FormMain.PageType`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -34,6 +38,8 @@ pub enum Page {
     Launch,
     Instance,
     Download,
+    /// 下载任务进度（PCL 的下载安装页）
+    Task,
     Link,
     Setup,
     Other,
@@ -46,6 +52,7 @@ impl Page {
             Page::Launch => "启动",
             Page::Instance => "版本",
             Page::Download => "下载",
+            Page::Task => "任务",
             Page::Link => "服务器",
             Page::Setup => "设置",
             Page::Other => "其他",
@@ -58,17 +65,19 @@ impl Page {
             Page::Launch => theme::Icon::Play,
             Page::Instance => theme::Icon::Layers,
             Page::Download => theme::Icon::Download,
+            Page::Task => theme::Icon::Tasks,
             Page::Link => theme::Icon::Link,
             Page::Setup => theme::Icon::Sliders,
             Page::Other => theme::Icon::Info,
         }
     }
 
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::Dashboard,
         Page::Launch,
         Page::Instance,
         Page::Download,
+        Page::Task,
         Page::Link,
         Page::Setup,
         Page::Other,
@@ -88,7 +97,7 @@ pub enum InstanceTab {
     Export,
 }
 
-/// 下载页的子标签。
+/// 下载页的页签。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadTab {
     /// 原版游戏版本
@@ -269,6 +278,33 @@ pub enum DialogAction {
     Info,
 }
 
+/// 队列里的一项下载 / 安装任务。
+///
+/// 同一时刻只跑队首那一项，其余保持 [`bcl_core::loader::LoadState::Waiting`]，
+/// 和 PCL 下载页的行为一致。
+pub struct QueuedTask {
+    pub title: String,
+    pub task: Task,
+    /// 启动入口。保留下来供「重试」再调一次，所以是 `Fn` 而不是 `FnOnce`。
+    start: Arc<dyn Fn(Task) + Send + Sync>,
+    /// 是否已经启动过（在跑或已结束）；重试时会重新置回 `false`。
+    started: bool,
+    /// 结束结果，供「任务」页展示；`None` 表示还没结束
+    pub result: Option<Result<String, String>>,
+}
+
+impl QueuedTask {
+    /// 是否还在排队 / 进行中。
+    pub fn is_active(&self) -> bool {
+        self.result.is_none()
+    }
+
+    /// 是否在排队（还没开始）。
+    pub fn is_queued(&self) -> bool {
+        !self.started
+    }
+}
+
 pub struct App {
     pub rt: tokio::runtime::Runtime,
     tx: Sender<Msg>,
@@ -308,6 +344,8 @@ pub struct App {
     last_ctx: Option<egui::Context>,
     /// 自定义标题栏图片
     logo_texture: Option<egui::TextureHandle>,
+    /// 待解码的 Logo.png 字节（存在才加载，缺失时回退到主色 B 方块）
+    logo_pending: Option<Vec<u8>>,
     /// 背景图片（G3）
     pub background_texture: Option<egui::TextureHandle>,
     background_pending: Option<Vec<u8>>,
@@ -348,9 +386,8 @@ pub struct App {
     /// 已经为哪个 UUID 取过头像
     skin_uuid: String,
 
-    // 任务
-    pub task: Option<Task>,
-    pub task_title: String,
+    // 任务队列（依次执行，对应 PCL 的下载安装任务队列）
+    pub tasks: Vec<QueuedTask>,
 
     // 日志
     pub log: Vec<String>,
@@ -381,10 +418,6 @@ pub struct App {
     pub search: String,
 
     // 外壳
-    /// 底部面板目标高度（吸附值）
-    pub sheet_target: f32,
-    /// 底部面板当前高度
-    pub sheet_height: f32,
     /// 顶栏搜索框
     pub palette_query: String,
     /// 搜索下拉是否展开
@@ -457,10 +490,42 @@ pub struct App {
     screenshot_path: Option<String>,
     screenshot_delay: u32,
     frame_count: u32,
+
+    // 页面切换动画（淡入 + 轻微上浮）
+    page_anim_start: f64,
+    last_page: Page,
+
+    /// 原生窗口句柄（仅 Windows 有效），用于裁掉 winit 留下的顶部 1px 边框
+    #[cfg_attr(not(windows), allow(dead_code))]
+    hwnd: isize,
+    /// 焦点状态补偿：已补投的次数 / 上次补投时间
+    ///
+    /// 窗口创建即前台时 winit 可能错过 `WM_SETFOCUS`，导致 egui 永远认为
+    /// 窗口未聚焦、文本插入光标不绘制。这里限次补投，避免消息风暴。
+    focus_sync_attempts: u8,
+    focus_sync_at: f64,
+
+    /// macOS 边缘缩放状态（winit 在 macOS 上不支持 `drag_resize_window`）
+    #[cfg(target_os = "macos")]
+    edge_resize: Option<EdgeResize>,
+}
+
+/// macOS 手动缩放：记录起手时的窗口外框与实际指针位置。
+#[cfg(target_os = "macos")]
+struct EdgeResize {
+    direction: egui::viewport::ResizeDirection,
+    /// 起手时的窗口外框（屏幕逻辑坐标）
+    start_outer: Rect,
+    /// 起手时的指针（屏幕逻辑坐标）
+    start_pointer: Pos2,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // 圆角与阴影都自绘，先关掉 Windows 给矩形窗口投的系统阴影
+        crate::window_effects::disable_system_shadow(cc);
+        let hwnd = crate::window_effects::native_handle(cc);
+
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
@@ -520,6 +585,9 @@ impl App {
             launcher_hidden_by_game: false,
             last_ctx: None,
             logo_texture: None,
+            logo_pending: std::fs::read(PATHS.base.join("Logo.png"))
+                .ok()
+                .or_else(|| std::fs::read(PATHS.appdata.join("Logo.png")).ok()),
             background_texture: None,
             background_pending: None,
             temp_show_hidden: false,
@@ -545,8 +613,7 @@ impl App {
             skin_body_texture: None,
             skin_body_pending: None,
             skin_uuid: String::new(),
-            task: None,
-            task_title: String::new(),
+            tasks: Vec::new(),
             log: Vec::new(),
             game: None,
             running_instance: None,
@@ -563,8 +630,6 @@ impl App {
             show_snapshots: false,
             version_filter: VersionFilter::Release,
             search: String::new(),
-            sheet_target: 0.0,
-            sheet_height: 0.0,
             palette_query: String::new(),
             palette_open: false,
             speed: bcl_core::stats::SpeedSampler::default(),
@@ -612,6 +677,13 @@ impl App {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(90),
             frame_count: 0,
+            page_anim_start: -100.0,
+            last_page: Page::Dashboard,
+            hwnd,
+            focus_sync_attempts: 0,
+            focus_sync_at: -100.0,
+            #[cfg(target_os = "macos")]
+            edge_resize: None,
         };
 
         app.accounts = app
@@ -666,28 +738,27 @@ impl App {
                 "setup" | "settings" => Page::Setup,
                 "other" | "about" => Page::Other,
                 "launch" => Page::Launch,
+                "task" => Page::Task,
                 _ => Page::Dashboard,
             };
-        }
-
-        // 截图 / 调试：强制拉起底部面板
-        if let Ok(v) = std::env::var("BCL_SHEET") {
-            app.sheet_target = v.parse().unwrap_or(320.0);
-            app.sheet_height = app.sheet_target;
         }
 
         // 子标签（截图 / 自动化时用）
         if let Ok(tab) = std::env::var("BCL_TAB") {
             match tab.as_str() {
-                "loader" => app.download_tab = DownloadTab::Loader,
-                "resources" => app.download_tab = DownloadTab::Resources,
+                "loader" => app.set_download_tab(DownloadTab::Loader),
+                "resources" | "mod" => app.set_download_tab(DownloadTab::Mods),
+                "modpack" => {
+                    app.set_download_tab(DownloadTab::Resources);
+                    app.resource_kind = bcl_core::resources::ResourceKind::Modpack;
+                }
                 "help" => {
                     app.page = Page::Other;
                     app.other_tab = OtherTab::Help;
                 }
                 "mods" => {
                     app.instance_tab = InstanceTab::Mods;
-                    app.download_tab = DownloadTab::Mods;
+                    app.set_download_tab(DownloadTab::Mods);
                 }
                 "ui" => app.setup_tab = SetupTab::Interface,
                 "system" => app.setup_tab = SetupTab::System,
@@ -746,6 +817,16 @@ impl App {
                     app.background_pending = Some(bytes);
                 }
             }
+        }
+
+        // 本地皮肤（拖入的 PNG）优先于账号皮肤
+        let local_skin = app.settings.get_string("LaunchLocalSkin");
+        if !local_skin.is_empty() {
+            if let Ok(bytes) = std::fs::read(&local_skin) {
+                app.skin_body_pending = Some(bytes);
+            }
+            // 离线皮肤需要 authlib-injector.jar，缺失时后台补下载
+            app.prepare_skin_injector();
         }
 
         // 初始扫描
@@ -874,6 +955,33 @@ impl App {
         });
     }
 
+    /// 切换下载页页签，并清掉上一个分类的搜索结果。
+    pub fn set_download_tab(&mut self, tab: DownloadTab) {
+        if self.download_tab == tab {
+            return;
+        }
+        self.download_tab = tab;
+        self.resource_detail = None;
+        self.resource_versions.clear();
+        if tab == DownloadTab::Resources {
+            self.resource_results.clear();
+            self.resource_query.clear();
+        }
+        if tab == DownloadTab::Game && self.manifest.is_none() {
+            self.load_manifest();
+        }
+    }
+
+    /// 统一下载入口：任何页面需要下载时都跳到这里。
+    pub fn goto_download(&mut self, tab: DownloadTab) {
+        self.page = Page::Download;
+        if self.download_tab != tab {
+            self.set_download_tab(tab);
+        } else if tab == DownloadTab::Game && self.manifest.is_none() {
+            self.load_manifest();
+        }
+    }
+
     pub fn load_manifest(&mut self) {
         if self.manifest_loading {
             return;
@@ -970,6 +1078,95 @@ impl App {
         self.instances.get(self.selected)
     }
 
+    /// 入队一个后台任务，并切到「任务」页。
+    ///
+    /// `start` 只会在轮到这个任务时调用一次（用 `tokio::runtime::Handle`
+    /// 在闭包里 `enter()`，所以调用点不用再自己持有 guard）。
+    fn begin_task(&mut self, title: String, start: impl Fn(Task) + Send + Sync + 'static) {
+        // 同名任务已在队列里就别重复排（连点「安装」的常见误操作）
+        if self.tasks.iter().any(|j| j.is_active() && j.title == title) {
+            self.hint(format!("{title} 已在队列中"));
+            return;
+        }
+        self.tasks.push(QueuedTask {
+            task: Task::new(title.clone()),
+            title,
+            start: Arc::new(start),
+            started: false,
+            result: None,
+        });
+        self.page = Page::Task;
+        self.pump_tasks();
+    }
+
+    /// 队列里同一时刻只跑一项：前面没有未结束的任务时，启动下一项。
+    ///
+    /// 判断依据是前一项的 [`LoadState`] 真正结束，而不只是收到 `Msg::Done`：
+    /// `Done` 是在任务体内部发的，那一刻它可能还在收尾写文件。
+    fn pump_tasks(&mut self) {
+        let Some(i) = self.tasks.iter().position(|j| !j.started) else {
+            return;
+        };
+        if self.tasks[..i].iter().any(|j| !j.task.state().is_done()) {
+            return;
+        }
+        let job = &mut self.tasks[i];
+        job.started = true;
+        let task = job.task.clone();
+        let start = job.start.clone();
+        (start)(task);
+    }
+
+    /// 重试一个失败 / 被取消的任务：进度归零，重新排进队列。
+    pub fn retry_task(&mut self, index: usize) {
+        let Some(job) = self.tasks.get(index) else {
+            return;
+        };
+        if job.result.is_none() {
+            return;
+        }
+        if self
+            .tasks
+            .iter()
+            .any(|j| j.is_active() && j.title == job.title)
+        {
+            self.hint(format!("{} 已在队列中", job.title));
+            return;
+        }
+        let job = &mut self.tasks[index];
+        job.task = Task::new(job.title.clone());
+        job.result = None;
+        job.started = false;
+        self.pump_tasks();
+    }
+
+    /// 取消 / 移除某一项：排队的直接踢出队列，已结束的直接移除，
+    /// 在跑的打断它并让队列继续。
+    pub fn cancel_task(&mut self, index: usize) {
+        let Some(job) = self.tasks.get_mut(index) else {
+            return;
+        };
+        if job.is_queued() || job.result.is_some() {
+            self.tasks.remove(index);
+            return;
+        }
+        job.task.cancel();
+        if job.result.is_none() {
+            job.result = Some(Err("已取消".into()));
+        }
+        self.pump_tasks();
+    }
+
+    /// 清掉所有已结束的任务。
+    pub fn clear_finished_tasks(&mut self) {
+        self.tasks.retain(|j| j.result.is_none());
+    }
+
+    /// 是否还有任务在排队或进行中。
+    pub fn tasks_busy(&self) -> bool {
+        self.tasks.iter().any(|j| j.result.is_none())
+    }
+
     /// 安装一个原版版本。
     pub fn install_version(&mut self, id: String) {
         let client = match self.http() {
@@ -981,28 +1178,33 @@ impl App {
         };
         let opts = DownloadOptions::from_settings(&self.settings);
         let tx = self.sender();
-        let task = Task::new(format!("安装 {id}"));
-        self.task = Some(task.clone());
-        self.task_title = format!("安装 {id}");
-
-        let _guard = self.rt.enter();
-        let task_inner = task.clone();
-        task.spawn(async move {
-            let cancel = task_inner.cancel_token();
-            let installer = Installer::new(client, opts);
-            let result = installer.install_version(&id, &task_inner, &cancel).await;
-            let msg = match result {
-                Ok(()) => Msg::Done {
-                    title: format!("安装 {id}"),
-                    result: Ok("安装完成".into()),
-                },
-                Err(e) => Msg::Done {
-                    title: format!("安装 {id}"),
-                    result: Err(bcl_core::error::display_error(&e)),
-                },
-            };
-            let _ = tx.send(msg);
-            Ok(())
+        let handle = self.rt.handle().clone();
+        let title = format!("安装 {id}");
+        self.begin_task(title.clone(), move |task: Task| {
+            let _guard = handle.enter();
+            let task_inner = task.clone();
+            let title = title.clone();
+            let id = id.clone();
+            let tx = tx.clone();
+            let client = client.clone();
+            let opts = opts.clone();
+            task.spawn(async move {
+                let cancel = task_inner.cancel_token();
+                let installer = Installer::new(client, opts);
+                let result = installer.install_version(&id, &task_inner, &cancel).await;
+                let msg = match result {
+                    Ok(()) => Msg::Done {
+                        title,
+                        result: Ok("安装完成".into()),
+                    },
+                    Err(e) => Msg::Done {
+                        title,
+                        result: Err(bcl_core::error::display_error(&e)),
+                    },
+                };
+                let _ = tx.send(msg);
+                Ok(())
+            });
         });
     }
 
@@ -1112,37 +1314,42 @@ impl App {
         }
 
         let title = format!("安装 {} {}", loader.name(), pick);
-        let task = Task::new(title.clone());
-        self.task = Some(task.clone());
-        self.task_title = title.clone();
         let tx = self.sender();
-
-        let _guard = self.rt.enter();
-        let task_inner = task.clone();
-        task.spawn(async move {
-            let cancel = task_inner.cancel_token();
-            let result = loaders::install(
-                &client,
-                java_path.as_deref(),
-                loader,
-                &mc,
-                &pick,
-                &task_inner,
-                &cancel,
-            )
-            .await;
-            let msg = match result {
-                Ok(id) => Msg::Done {
-                    title: format!("安装 {}", loader.name()),
-                    result: Ok(format!("已创建版本 {id}")),
-                },
-                Err(e) => Msg::Done {
-                    title: format!("安装 {}", loader.name()),
-                    result: Err(bcl_core::error::display_error(&e)),
-                },
-            };
-            let _ = tx.send(msg);
-            Ok(())
+        let handle = self.rt.handle().clone();
+        self.begin_task(title.clone(), move |task: Task| {
+            let _guard = handle.enter();
+            let task_inner = task.clone();
+            let title = title.clone();
+            let client = client.clone();
+            let java_path = java_path.clone();
+            let mc = mc.clone();
+            let tx = tx.clone();
+            let pick = pick.clone();
+            task.spawn(async move {
+                let cancel = task_inner.cancel_token();
+                let result = loaders::install(
+                    &client,
+                    java_path.as_deref(),
+                    loader,
+                    &mc,
+                    &pick,
+                    &task_inner,
+                    &cancel,
+                )
+                .await;
+                let msg = match result {
+                    Ok(id) => Msg::Done {
+                        title,
+                        result: Ok(format!("已创建版本 {id}")),
+                    },
+                    Err(e) => Msg::Done {
+                        title,
+                        result: Err(bcl_core::error::display_error(&e)),
+                    },
+                };
+                let _ = tx.send(msg);
+                Ok(())
+            });
         });
     }
 
@@ -1331,55 +1538,60 @@ impl App {
 
         let updates = std::mem::take(&mut self.mod_updates);
         let title = format!("更新 {} 个 Mod", updates.len());
-        let task = Task::new(title.clone());
-        self.task = Some(task.clone());
-        self.task_title = title;
         let tx = self.sender();
+        let handle = self.rt.handle().clone();
+        self.begin_task(title.clone(), move |task: Task| {
+            let _guard = handle.enter();
+            let task_inner = task.clone();
+            let title = title.clone();
+            let updates = updates.clone();
+            let tx = tx.clone();
+            let inst = inst.clone();
+            let client = client.clone();
+            task.spawn(async move {
+                let cancel = task_inner.cancel_token();
+                let mods_dir = inst.mods_dir();
+                let mut ok = 0usize;
+                let mut fail = 0usize;
 
-        let _guard = self.rt.enter();
-        let task_inner = task.clone();
-        task.spawn(async move {
-            let cancel = task_inner.cancel_token();
-            let mods_dir = inst.mods_dir();
-            let mut ok = 0usize;
-            let mut fail = 0usize;
+                for (idx, update) in updates.iter().enumerate() {
+                    task_inner.set_message(format!(
+                        "更新 {}/{}：{}",
+                        idx + 1,
+                        updates.len(),
+                        update.new_file
+                    ));
+                    task_inner.set_progress(idx as f64 / updates.len() as f64);
 
-            for (idx, update) in updates.iter().enumerate() {
-                task_inner.set_message(format!(
-                    "更新 {}/{}：{}",
-                    idx + 1,
-                    updates.len(),
-                    update.new_file
-                ));
-                task_inner.set_progress(idx as f64 / updates.len() as f64);
-
-                let target = mods_dir.join(&update.new_file);
-                let files = vec![modules_download_file(&target, update)];
-                let downloader = bcl_core::download::Downloader::new(
-                    client.clone(),
-                    bcl_core::download::DownloadOptions {
-                        tolerate_failures: true,
-                        ..Default::default()
-                    },
-                );
-                match downloader.run(files, &task_inner, &cancel).await {
-                    Ok(stats) if stats.failed == 0 => {
-                        // 删掉旧文件
-                        if !update.old_file.is_empty() {
-                            let _ = std::fs::remove_file(mods_dir.join(&update.old_file));
+                    let target = mods_dir.join(&update.new_file);
+                    let files = vec![modules_download_file(&target, update)];
+                    let downloader = bcl_core::download::Downloader::new(
+                        client.clone(),
+                        bcl_core::download::DownloadOptions {
+                            tolerate_failures: true,
+                            ..Default::default()
+                        },
+                    );
+                    match downloader.run(files, &task_inner, &cancel).await {
+                        Ok(stats) if stats.failed == 0 => {
+                            // 删掉旧文件
+                            if !update.old_file.is_empty() {
+                                let _ = std::fs::remove_file(mods_dir.join(&update.old_file));
+                            }
+                            ok += 1;
                         }
-                        ok += 1;
+                        _ => fail += 1,
                     }
-                    _ => fail += 1,
                 }
-            }
 
-            task_inner.set_progress(1.0);
-            let _ = tx.send(Msg::Done {
-                title: "更新 Mod".into(),
-                result: Ok(format!("成功 {ok} 个，失败 {fail} 个")),
+                task_inner.set_progress(1.0);
+                // 标题必须和队列项一致，否则「任务」页拿不到这条结果
+                let _ = tx.send(Msg::Done {
+                    title,
+                    result: Ok(format!("成功 {ok} 个，失败 {fail} 个")),
+                });
+                Ok(())
             });
-            Ok(())
         });
     }
 
@@ -1528,6 +1740,18 @@ impl App {
             Err(_) => return,
         };
         let tx = self.sender();
+        // 已经导入本地皮肤时不再用账号皮肤覆盖它
+        let fetch_body = self.settings.get_string("LaunchLocalSkin").is_empty();
+        // 正版账号直接取 Mojang 官方纹理：第三方缓存站（minotar 等）经常滞后，
+        // 会出现「启动器里一张脸、游戏里另一张脸」的情况。
+        let official = self.auth.user_type == "msa";
+        // 第三方登录的皮肤只存在于它自己的认证服务器上
+        let third_api = if self.auth.user_type == "mojang" {
+            self.settings.get_string("LoginThirdServer")
+        } else {
+            String::new()
+        };
+        let offline = self.auth.user_type == "legacy";
         self.rt.spawn(async move {
             let cancel = bcl_core::loader::CancelToken::new();
             match bcl_core::skin::fetch_avatar(&client, &uuid, &cancel).await {
@@ -1536,9 +1760,32 @@ impl App {
                 }
                 Err(e) => log::debug!("获取头像失败：{e}"),
             }
-            // E7：同时取皮肤原图，供 2D 预览与换肤入口使用
-            if let Ok(bytes) = bcl_core::skin::fetch_skin(&client, &uuid, &cancel).await {
-                let _ = tx.send(Msg::SkinBody(bytes));
+            // E7：同时取皮肤原图，供 2D 预览使用；离线账号没有真实皮肤，跳过
+            if fetch_body && !offline {
+                let mut bytes = None;
+                if !third_api.trim().is_empty() {
+                    match bcl_core::skin::fetch_server_skin(&client, &third_api, &uuid, &cancel)
+                        .await
+                    {
+                        Ok(b) => bytes = Some(b),
+                        Err(e) => log::debug!("获取第三方皮肤失败：{e}"),
+                    }
+                }
+                if official {
+                    match bcl_core::skin::fetch_official_skin(&client, &uuid, &cancel).await {
+                        Ok(b) => bytes = Some(b),
+                        Err(e) => log::debug!("获取官方皮肤失败：{e}"),
+                    }
+                }
+                let bytes = match bytes {
+                    Some(b) => Some(b),
+                    None => bcl_core::skin::fetch_skin(&client, &uuid, &cancel)
+                        .await
+                        .ok(),
+                };
+                if let Some(bytes) = bytes {
+                    let _ = tx.send(Msg::SkinBody(bytes));
+                }
             }
         });
     }
@@ -1898,44 +2145,48 @@ impl App {
             }
         };
 
-        let title = "安装 Mod".to_string();
-        let task = Task::new(title.clone());
-        self.task = Some(task.clone());
-        self.task_title = title;
         let tx = self.sender();
+        let handle = self.rt.handle().clone();
+        let title = "安装 Mod".to_string();
+        self.begin_task(title.clone(), move |task: Task| {
+            let _guard = handle.enter();
+            let task_inner = task.clone();
+            let title = title.clone();
+            let inst = inst.clone();
+            let project_id = project_id.clone();
+            let tx = tx.clone();
+            let client = client.clone();
+            task.spawn(async move {
+                let cancel = task_inner.cancel_token();
+                let mods_dir = inst.mods_dir();
+                let result = modrinth::install(
+                    &client,
+                    &project_id,
+                    &inst.mc_version,
+                    inst.loader,
+                    &mods_dir,
+                    &task_inner,
+                    &cancel,
+                )
+                .await;
 
-        let _guard = self.rt.enter();
-        let task_inner = task.clone();
-        task.spawn(async move {
-            let cancel = task_inner.cancel_token();
-            let mods_dir = inst.mods_dir();
-            let result = modrinth::install(
-                &client,
-                &project_id,
-                &inst.mc_version,
-                inst.loader,
-                &mods_dir,
-                &task_inner,
-                &cancel,
-            )
-            .await;
-
-            let msg = match result {
-                Ok(files) => Msg::Done {
-                    title: "安装 Mod".into(),
-                    result: Ok(format!(
-                        "已安装 {} 个文件：{}",
-                        files.len(),
-                        files.join(", ")
-                    )),
-                },
-                Err(e) => Msg::Done {
-                    title: "安装 Mod".into(),
-                    result: Err(bcl_core::error::display_error(&e)),
-                },
-            };
-            let _ = tx.send(msg);
-            Ok(())
+                let msg = match result {
+                    Ok(files) => Msg::Done {
+                        title,
+                        result: Ok(format!(
+                            "已安装 {} 个文件：{}",
+                            files.len(),
+                            files.join(", ")
+                        )),
+                    },
+                    Err(e) => Msg::Done {
+                        title,
+                        result: Err(bcl_core::error::display_error(&e)),
+                    },
+                };
+                let _ = tx.send(msg);
+                Ok(())
+            });
         });
     }
 
@@ -1969,47 +2220,55 @@ impl App {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "整合包".into());
         let title = format!("导入 {name}");
-        let task = Task::new(title.clone());
-        self.task = Some(task.clone());
-        self.task_title = title.clone();
         let tx = self.sender();
+        let handle = self.rt.handle().clone();
+        self.begin_task(title.clone(), move |task: Task| {
+            let _guard = handle.enter();
+            let task_inner = task.clone();
+            let title = title.clone();
+            let path = path.clone();
+            let tx = tx.clone();
+            let client = client.clone();
+            let java_path = java_path.clone();
+            task.spawn(async move {
+                let cancel = task_inner.cancel_token();
+                let result = bcl_core::modpack::install(
+                    &client,
+                    java_path.as_deref(),
+                    &path,
+                    None,
+                    &task_inner,
+                    &cancel,
+                )
+                .await;
 
-        let _guard = self.rt.enter();
-        let task_inner = task.clone();
-        task.spawn(async move {
-            let cancel = task_inner.cancel_token();
-            let result = bcl_core::modpack::install(
-                &client,
-                java_path.as_deref(),
-                &path,
-                None,
-                &task_inner,
-                &cancel,
-            )
-            .await;
-
-            let msg = match result {
-                Ok(r) => Msg::Done {
-                    title: "导入整合包".into(),
-                    result: Ok(if r.failed_count > 0 {
-                        format!(
-                            "{} · 版本 {}（{} 个文件，{} 个覆盖，{} 个下载失败）",
-                            r.name, r.instance_id, r.mod_count, r.override_count, r.failed_count
-                        )
-                    } else {
-                        format!(
-                            "{} · 版本 {}（{} 个文件，{} 个覆盖文件）",
-                            r.name, r.instance_id, r.mod_count, r.override_count
-                        )
-                    }),
-                },
-                Err(e) => Msg::Done {
-                    title: "导入整合包".into(),
-                    result: Err(bcl_core::error::display_error(&e)),
-                },
-            };
-            let _ = tx.send(msg);
-            Ok(())
+                let msg = match result {
+                    Ok(r) => Msg::Done {
+                        title,
+                        result: Ok(if r.failed_count > 0 {
+                            format!(
+                                "{} · 版本 {}（{} 个文件，{} 个覆盖，{} 个下载失败）",
+                                r.name,
+                                r.instance_id,
+                                r.mod_count,
+                                r.override_count,
+                                r.failed_count
+                            )
+                        } else {
+                            format!(
+                                "{} · 版本 {}（{} 个文件，{} 个覆盖文件）",
+                                r.name, r.instance_id, r.mod_count, r.override_count
+                            )
+                        }),
+                    },
+                    Err(e) => Msg::Done {
+                        title,
+                        result: Err(bcl_core::error::display_error(&e)),
+                    },
+                };
+                let _ = tx.send(msg);
+                Ok(())
+            });
         });
     }
 
@@ -2044,6 +2303,7 @@ impl App {
         let mut modpack: Option<std::path::PathBuf> = None;
         let mut mod_files: Vec<std::path::PathBuf> = Vec::new();
         let mut logs: Vec<std::path::PathBuf> = Vec::new();
+        let mut skin: Option<std::path::PathBuf> = None;
         let mut other: Vec<std::path::PathBuf> = Vec::new();
         // PCL：浏览器下载栏拖入的 file:/// 文本要转成本地路径
         let extra_paths: Vec<std::path::PathBuf> = ctx.input(|i| {
@@ -2083,6 +2343,9 @@ impl App {
                 mod_files.push(path);
             } else if ext == "txt" || ext == "log" || name.contains("crash") {
                 logs.push(path);
+            } else if ext == "png" {
+                // 皮肤原图：PCL 支持直接拖入预览
+                skin = Some(path);
             } else {
                 other.push(path);
             }
@@ -2097,9 +2360,109 @@ impl App {
         if !logs.is_empty() {
             self.analyze_dropped_log(logs);
         }
+        if let Some(path) = skin {
+            self.import_local_skin(path);
+        }
         for path in other {
             self.hint_error(format!("不支持的文件类型：{}", path.display()));
         }
+    }
+
+    /// 从系统文件选择框导入本地皮肤。
+    pub fn pick_local_skin(&mut self) {
+        let dir = PATHS.appdata.join("skins");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Some(path) = crate::filedialog::pick_png(Some(&dir)) {
+            self.import_local_skin(path);
+        }
+    }
+
+    /// 导入本地皮肤 PNG（选择文件 / 拖入窗口触发）。
+    ///
+    /// 皮肤会复制到数据目录，原文件被删掉或移动也不影响；
+    /// 离线账号启动时还会把这张皮肤通过本地皮肤服务提供给游戏。
+    fn import_local_skin(&mut self, path: PathBuf) {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.hint_error(format!("读取皮肤失败：{e}"));
+                return;
+            }
+        };
+        let img = match image::load_from_memory(&bytes) {
+            Ok(img) => img,
+            Err(_) => {
+                self.hint_error("不是有效的 PNG 皮肤文件");
+                return;
+            }
+        };
+        let (w, h) = (img.width(), img.height());
+        let valid =
+            (w == h && (w == 64 || w == 128)) || (w == 64 && h == 32) || (w == 128 && h == 64);
+        if !valid {
+            self.hint_error(format!("皮肤尺寸应为 64×64 或 64×32（当前 {w}×{h}）"));
+            return;
+        }
+
+        // 复制到数据目录，避免原文件被移动后设置里的路径失效
+        let dir = PATHS.appdata.join("skins");
+        let dest = dir.join("local-skin.png");
+        let store = if path == dest {
+            dest
+        } else {
+            match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&dest, &bytes)) {
+                Ok(()) => dest,
+                Err(e) => {
+                    self.hint_error(format!("保存皮肤副本失败：{e}"));
+                    path.clone()
+                }
+            }
+        };
+
+        self.skin_body_pending = Some(bytes);
+        self.settings
+            .set("LaunchLocalSkin", store.display().to_string());
+        let _ = self.settings.save();
+        self.prepare_skin_injector();
+        if self.auth.user_type == "legacy" {
+            self.hint_success("已导入皮肤，离线启动时游戏内会生效");
+        } else {
+            self.hint_success("已导入皮肤，启动页可预览");
+        }
+    }
+
+    /// 清除导入的本地皮肤，恢复显示账号皮肤。
+    pub fn clear_local_skin(&mut self) {
+        self.settings.set("LaunchLocalSkin", String::new());
+        let _ = self.settings.save();
+        self.skin_body_texture = None;
+        self.skin_body_pending = None;
+        // 重置后 refresh_skin 才会重新按账号拉取皮肤
+        self.skin_uuid.clear();
+        self.refresh_skin();
+    }
+
+    /// 确保离线皮肤所需的 authlib-injector.jar 就绪（后台下载，失败只提示）。
+    fn prepare_skin_injector(&mut self) {
+        if bcl_core::skin_server::injector_ready() {
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let cancel = bcl_core::loader::CancelToken::new();
+            match bcl_core::skin_server::ensure_injector(&client, &cancel).await {
+                Ok(_) => {
+                    let _ = tx.send(Msg::Hint("离线皮肤组件已就绪".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Hint(format!("离线皮肤组件下载失败：{e}")));
+                }
+            }
+        });
     }
 
     /// 拖入 .jar / .zip / .litemod 安装为 Mod（PCL 拖拽安装）。
@@ -2158,28 +2521,33 @@ impl App {
         };
         let opts = DownloadOptions::from_settings(&self.settings);
         let tx = self.sender();
-        let task = Task::new("补全文件");
-        self.task = Some(task.clone());
-        self.task_title = "补全文件".into();
-
-        let _guard = self.rt.enter();
-        let task_inner = task.clone();
-        task.spawn(async move {
-            let cancel = task_inner.cancel_token();
-            let installer = Installer::new(client, opts);
-            let result = installer.repair_instance(&inst, &task_inner, &cancel).await;
-            let msg = match result {
-                Ok(()) => Msg::Done {
-                    title: "补全文件".into(),
-                    result: Ok("补全完成".into()),
-                },
-                Err(e) => Msg::Done {
-                    title: "补全文件".into(),
-                    result: Err(bcl_core::error::display_error(&e)),
-                },
-            };
-            let _ = tx.send(msg);
-            Ok(())
+        let handle = self.rt.handle().clone();
+        let title = "补全文件".to_string();
+        self.begin_task(title.clone(), move |task: Task| {
+            let _guard = handle.enter();
+            let task_inner = task.clone();
+            let title = title.clone();
+            let inst = inst.clone();
+            let client = client.clone();
+            let opts = opts.clone();
+            let tx = tx.clone();
+            task.spawn(async move {
+                let cancel = task_inner.cancel_token();
+                let installer = Installer::new(client, opts);
+                let result = installer.repair_instance(&inst, &task_inner, &cancel).await;
+                let msg = match result {
+                    Ok(()) => Msg::Done {
+                        title,
+                        result: Ok("补全完成".into()),
+                    },
+                    Err(e) => Msg::Done {
+                        title,
+                        result: Err(bcl_core::error::display_error(&e)),
+                    },
+                };
+                let _ = tx.send(msg);
+                Ok(())
+            });
         });
     }
 
@@ -2311,8 +2679,12 @@ impl App {
 
     /// 自动下载并安装 Mojang 官方 Java 运行时（PCL 的 SelectOrDownloadJava）。
     pub fn auto_install_java(&mut self, required_major: i32) {
-        if self.task.is_some() {
-            self.hint("已有任务在进行中");
+        if self
+            .tasks
+            .iter()
+            .any(|j| j.is_active() && j.title == format!("安装 Java {required_major}"))
+        {
+            self.hint("该 Java 已在下载队列中");
             return;
         }
         let client = match self.http() {
@@ -2324,40 +2696,45 @@ impl App {
         };
         let opts = DownloadOptions::from_settings(&self.settings);
         let tx = self.sender();
-        let task = Task::new(format!("安装 Java {required_major}"));
-        self.task = Some(task.clone());
-        self.task_title = format!("安装 Java {required_major}");
+        let handle = self.rt.handle().clone();
+        let title = format!("安装 Java {required_major}");
+        self.begin_task(title.clone(), move |task: Task| {
+            let _guard = handle.enter();
+            let task_inner = task.clone();
+            let title = title.clone();
+            let client = client.clone();
+            let opts = opts.clone();
+            let tx = tx.clone();
+            task.spawn(async move {
+                let cancel = task_inner.cancel_token();
+                let result = async {
+                    let components = bcl_core::jre::list_components(&client, &cancel).await?;
+                    task_inner.set_message(format!("找到 {} 个 Java 组件", components.len()));
+                    let chosen = bcl_core::jre::choose_component(&components, required_major)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Mojang 没有提供 Java {required_major} 或更高版本，请手动安装后重新扫描"
+                            )
+                        })?;
+                    task_inner.set_message(format!("下载 {}", chosen.display()));
+                    bcl_core::jre::install_component(&client, &chosen, opts, &task_inner, &cancel)
+                        .await
+                }
+                .await;
+                let msg = match result {
+                    Ok(j) => Msg::JavaInstalled(Box::new(j)),
+                    Err(e) => Msg::Done {
+                        title,
+                        result: Err(bcl_core::error::display_error(&e)),
+                    },
+                };
+                let _ = tx.send(msg);
+                Ok(())
+            });
+        });
         self.launch_error = None;
         self.java_needed = None;
         self.log(format!("开始获取 Java {required_major} 运行时清单"));
-
-        let _guard = self.rt.enter();
-        let task_inner = task.clone();
-        task.spawn(async move {
-            let cancel = task_inner.cancel_token();
-            let result = async {
-                let components = bcl_core::jre::list_components(&client, &cancel).await?;
-                task_inner.set_message(format!("找到 {} 个 Java 组件", components.len()));
-                let chosen = bcl_core::jre::choose_component(&components, required_major)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                        "Mojang 没有提供 Java {required_major} 或更高版本，请手动安装后重新扫描"
-                    )
-                    })?;
-                task_inner.set_message(format!("下载 {}", chosen.display()));
-                bcl_core::jre::install_component(&client, &chosen, opts, &task_inner, &cancel).await
-            }
-            .await;
-            let msg = match result {
-                Ok(j) => Msg::JavaInstalled(Box::new(j)),
-                Err(e) => Msg::Done {
-                    title: format!("安装 Java {required_major}"),
-                    result: Err(bcl_core::error::display_error(&e)),
-                },
-            };
-            let _ = tx.send(msg);
-            Ok(())
-        });
     }
 
     pub fn launch_game(&mut self) {
@@ -2499,6 +2876,38 @@ impl App {
         // 第三方登录的 javaagent / prefetched 参数（登录成功时才非空）
         if self.auth.user_type == "mojang" && !self.third_jvm_args.is_empty() {
             extra_jvm.extend(self.third_jvm_args.clone());
+        }
+        // 离线账号：把导入的皮肤通过本机皮肤服务交给游戏，否则只能显示默认皮肤
+        if self.auth.user_type == "legacy" {
+            let local = self.settings.get_string("LaunchLocalSkin");
+            if !local.is_empty() {
+                match std::fs::read(&local) {
+                    Ok(bytes) if !bytes.is_empty() => {
+                        let slim = bcl_core::auth::skin_model(&self.auth.uuid) == "Alex";
+                        match bcl_core::skin_server::set_skin(
+                            bytes,
+                            &self.auth.name,
+                            &self.auth.uuid,
+                            slim,
+                        ) {
+                            Ok(url) => {
+                                let jar = bcl_core::skin_server::injector_path();
+                                if jar.exists() {
+                                    extra_jvm
+                                        .extend(bcl_core::skin_server::launch_args(&jar, &url));
+                                    self.log("已注入本地皮肤服务，游戏内将显示导入的皮肤");
+                                } else {
+                                    self.prepare_skin_injector();
+                                    self.hint("离线皮肤组件还在下载，本次启动游戏内是默认皮肤");
+                                }
+                            }
+                            Err(e) => self.log(format!("本地皮肤服务启动失败：{e}")),
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => self.log(format!("读取本地皮肤失败：{e}")),
+                }
+            }
         }
         // 窗口标题（PCL 的 LaunchArgumentTitle；版本级覆盖优先）
         let title_text = {
@@ -2684,7 +3093,16 @@ impl App {
                 self.maybe_autolaunch();
             }
             Msg::JavaInstalled(j) => {
-                self.task = None;
+                // 任务页显示完成结果，然后继续跑队列里的下一项
+                let text = format!("已装好 {}", j.display());
+                if let Some(job) = self
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.is_active() && !t.is_queued() && t.title.starts_with("安装 Java"))
+                {
+                    job.result = Some(Ok(text.clone()));
+                }
+                self.pump_tasks();
                 self.hint_success(format!("已装好 {}，正在重新扫描", j.display()));
                 self.log(format!("Java 安装完成：{}", j.path.display()));
                 // 关键修复：把刚装好的 Java 立刻加入列表，不等异步扫描。
@@ -2826,7 +3244,10 @@ impl App {
                 self.skin_pending = Some(bytes);
             }
             Msg::SkinBody(bytes) => {
-                self.skin_body_pending = Some(bytes);
+                // 导入本地皮肤之后，迟到的账号皮肤不能再覆盖预览
+                if self.settings.get_string("LaunchLocalSkin").is_empty() {
+                    self.skin_body_pending = Some(bytes);
+                }
             }
             Msg::MsFailed(e) => {
                 self.ms_device = None;
@@ -2861,18 +3282,32 @@ impl App {
                 self.mods = list;
             }
             Msg::Done { title, result } => {
-                self.task = None;
-                match result {
+                // 拉取清单失败时不会收到 Msg::Manifest，这里必须复位，
+                // 否则下载页会一直停在“正在获取版本列表”，也没法重试。
+                self.manifest_loading = false;
+                // 结果记到对应的队列项上，留在「任务」页供查看。
+                // 只认同名的队列项：`load_manifest` 失败也会发 `Done`，但不在队列里。
+                if let Some(i) = self
+                    .tasks
+                    .iter()
+                    .position(|j| j.is_active() && j.title == title)
+                {
+                    self.tasks[i].result = Some(result.clone());
+                }
+                match &result {
                     Ok(text) => {
                         self.hint_success(format!("{title}：{text}"));
                         self.log(format!("[{title}] {text}"));
-                        self.refresh_instances();
                     }
                     Err(e) => {
                         self.hint_error(format!("{title} 失败：{e}"));
                         self.log(format!("[{title}] 失败：{e}"));
                     }
                 }
+                if result.is_ok() {
+                    self.refresh_instances();
+                }
+                self.pump_tasks();
             }
             Msg::Hint(text) => self.hint(text),
             Msg::Log(line) => self.log(line),
@@ -2884,16 +3319,28 @@ impl App {
             self.handle_msg(msg);
         }
 
-        // 任务结束后清除
-        if let Some(task) = &self.task {
-            if task.state().is_done() {
-                if task.state() == bcl_core::loader::LoadState::Failed {
-                    if let Some(err) = task.error() {
-                        self.hint_error(format!("{} 失败：{err}", self.task_title));
-                    }
-                }
-                self.task = None;
+        // 兜底：任务自己结束了却没收到 Msg::Done（比如被中断），补结果并推进队列
+        let mut finished: Vec<(String, Result<String, String>)> = Vec::new();
+        for job in self.tasks.iter_mut() {
+            if job.result.is_none() && !job.is_queued() && job.task.state().is_done() {
+                let state = job.task.state();
+                let result = match state {
+                    LoadState::Finished => Ok("已完成".into()),
+                    LoadState::Canceled => Err("已取消".into()),
+                    _ => Err(job.task.error().unwrap_or_else(|| "任务失败".into())),
+                };
+                job.result = Some(result.clone());
+                finished.push((job.title.clone(), result));
             }
+        }
+        for (title, result) in finished {
+            if let Err(e) = result {
+                self.hint_error(format!("{title} 失败：{e}"));
+            }
+        }
+        // 每帧都试一次：前一项真正结束（状态落定）后才放行下一项
+        if self.tasks_busy() {
+            self.pump_tasks();
         }
 
         // 游戏进程
@@ -2996,13 +3443,297 @@ impl App {
     // 绘制
     // -----------------------------------------------------------------------
 
+    /// 页面与窗口的底色（跟随「彩色背景」开关，对齐 PCL UiBackgroundColorful）。
+    pub fn page_bg(&self, p: Palette) -> Color32 {
+        if self.settings.get_bool("UiBackgroundColorful") {
+            p.bg
+        } else {
+            Color32::from_gray(if self.dark { 24 } else { 245 })
+        }
+    }
+
+    /// 是否有模态弹窗正在显示。
+    ///
+    /// 用来决定要不要铺遮罩、拦截背景点击、以及"点击外部关闭"。
+    fn modal_open(&self) -> bool {
+        self.dialog.is_some()
+            || self.export_open
+            || self.ms_device.is_some()
+            || self.launch_error.is_some()
+            || self.show_crash
+    }
+
+    /// 关闭最上层的弹窗（点击弹窗外的区域时调用）。
+    ///
+    /// 顺序与绘制顺序相反：后画的窗口在上层，所以先关 `dialog`。
+    fn close_top_modal(&mut self) {
+        if self.dialog.is_some() {
+            self.dialog = None;
+        } else if self.export_open {
+            self.export_open = false;
+        } else if self.ms_device.is_some() {
+            self.ms_device = None;
+            self.ms_status.clear();
+        } else if self.launch_error.is_some() {
+            self.launch_error = None;
+            self.java_needed = None;
+        } else {
+            self.show_crash = false;
+        }
+    }
+
+    /// 窗口四周留给阴影的透明边距。最大化 / 全屏时归零，
+    /// 否则屏幕上会露出一圈透明缝隙。
+    fn window_margin(&self, ctx: &egui::Context) -> f32 {
+        let (maximized, fullscreen) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.maximized.unwrap_or(false),
+                vp.fullscreen.unwrap_or(false),
+            )
+        });
+        if maximized || fullscreen {
+            0.0
+        } else {
+            crate::window_effects::SHADOW_MARGIN
+        }
+    }
+
+    /// 非 Windows 的边缘缩放。
+    ///
+    /// 窗口去掉了系统装饰，窗口管理器不知道边框在哪。阴影留白本来是透明、
+    /// 不接收交互的，这里在留白里铺 8 个隐形热区（四角 + 四边），把缩放意图
+    /// 交给系统：
+    ///
+    /// * Linux：发 [`egui::ViewportCommand::BeginResize`]，X11 走
+    ///   `_NET_WM_MOVERESIZE`、Wayland 走 `xdg_toplevel.resize`，由窗口管理器
+    ///   接管整个缩放过程（热区只需给出方向，拖动由 WM 跟踪）；
+    /// * macOS：winit 的 `drag_resize_window` 返回 `NotSupported`，只能自己算
+    ///   （见 [`App::macos_edge_resize`]）。
+    ///
+    /// Windows 走原生的 `WM_NCHITTEST`（见 `window_effects::set_hit_regions`），
+    /// 不需要这层。
+    #[cfg(not(windows))]
+    fn edge_resize_zones(&mut self, ui: &mut egui::Ui, margin: f32) {
+        use egui::viewport::ResizeDirection as Dir;
+        use egui::CursorIcon;
+
+        let ctx = ui.ctx().clone();
+        if margin <= 0.0 {
+            // 最大化 / 全屏：没有留白，也不该再有缩放热区
+            #[cfg(target_os = "macos")]
+            {
+                self.edge_resize = None;
+            }
+            return;
+        }
+
+        let full = ui.max_rect();
+        let t = (margin + 4.0)
+            .min(full.width() / 3.0)
+            .min(full.height() / 3.0)
+            .max(1.0);
+        let (l, top, r, b) = (full.left(), full.top(), full.right(), full.bottom());
+
+        // 角优先于边：八个矩形互不重叠，避免同一位置两个热区抢事件
+        let zones = [
+            (
+                Dir::NorthWest,
+                Rect::from_min_max(Pos2::new(l, top), Pos2::new(l + t, top + t)),
+                CursorIcon::ResizeNwSe,
+            ),
+            (
+                Dir::NorthEast,
+                Rect::from_min_max(Pos2::new(r - t, top), Pos2::new(r, top + t)),
+                CursorIcon::ResizeNeSw,
+            ),
+            (
+                Dir::SouthWest,
+                Rect::from_min_max(Pos2::new(l, b - t), Pos2::new(l + t, b)),
+                CursorIcon::ResizeNeSw,
+            ),
+            (
+                Dir::SouthEast,
+                Rect::from_min_max(Pos2::new(r - t, b - t), Pos2::new(r, b)),
+                CursorIcon::ResizeNwSe,
+            ),
+            (
+                Dir::North,
+                Rect::from_min_max(Pos2::new(l + t, top), Pos2::new(r - t, top + t)),
+                CursorIcon::ResizeVertical,
+            ),
+            (
+                Dir::South,
+                Rect::from_min_max(Pos2::new(l + t, b - t), Pos2::new(r - t, b)),
+                CursorIcon::ResizeVertical,
+            ),
+            (
+                Dir::West,
+                Rect::from_min_max(Pos2::new(l, top + t), Pos2::new(l + t, b - t)),
+                CursorIcon::ResizeHorizontal,
+            ),
+            (
+                Dir::East,
+                Rect::from_min_max(Pos2::new(r - t, top + t), Pos2::new(r, b - t)),
+                CursorIcon::ResizeHorizontal,
+            ),
+        ];
+
+        for (i, (direction, rect, cursor)) in zones.into_iter().enumerate() {
+            let resp = ui.interact(
+                rect,
+                ui.id().with(("edge_resize", i)),
+                Sense::click_and_drag(),
+            );
+            if resp.hovered() {
+                ctx.set_cursor_icon(cursor);
+            }
+            if resp.drag_started() {
+                #[cfg(target_os = "macos")]
+                {
+                    let outer = ctx.input(|i| i.viewport().outer_rect);
+                    let local = ctx.input(|i| i.pointer.interact_pos());
+                    if let (Some(outer), Some(local)) = (outer, local) {
+                        // 起手时的基准：之后每帧都从这两个值重算，不累加位移
+                        self.edge_resize = Some(EdgeResize {
+                            direction,
+                            start_outer: outer,
+                            start_pointer: outer.min + local.to_vec2(),
+                        });
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            if ctx.input(|i| i.pointer.any_down()) {
+                self.macos_edge_resize(&ctx);
+            } else {
+                self.edge_resize = None;
+            }
+        }
+    }
+
+    /// macOS 手动缩放：按「起手外框 + 指针位移」算新的窗口几何。
+    ///
+    /// 指针位置用「当前窗口外框左上角 + 窗口内坐标」还原成屏幕坐标，
+    /// 因此窗口被我们移动之后基准不会漂移。
+    #[cfg(target_os = "macos")]
+    fn macos_edge_resize(&mut self, ctx: &egui::Context) {
+        use egui::viewport::ResizeDirection as Dir;
+
+        let Some(state) = self.edge_resize else {
+            return;
+        };
+        // 只在本帧真的收到指针移动事件时才重算。
+        //
+        // 我们移动窗口之后，指针的「窗口内坐标」要等下一个鼠标事件才会更新；
+        // 如果拿没更新的坐标（外加已经变过的窗口位置）去算，位移会被重复
+        // 计入，指针静止时窗口也会自己往一侧漂。
+        let moved = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+        });
+        if !moved {
+            return;
+        }
+
+        let (outer, local) = ctx.input(|i| (i.viewport().outer_rect, i.pointer.interact_pos()));
+        let (Some(outer), Some(local)) = (outer, local) else {
+            return;
+        };
+
+        let delta = (outer.min + local.to_vec2()) - state.start_pointer;
+        let west = matches!(state.direction, Dir::West | Dir::NorthWest | Dir::SouthWest);
+        let east = matches!(state.direction, Dir::East | Dir::NorthEast | Dir::SouthEast);
+        let north = matches!(
+            state.direction,
+            Dir::North | Dir::NorthWest | Dir::NorthEast
+        );
+        let south = matches!(
+            state.direction,
+            Dir::South | Dir::SouthWest | Dir::SouthEast
+        );
+
+        let mut rect = state.start_outer;
+        if west {
+            rect.min.x = state.start_outer.min.x + delta.x;
+        }
+        if east {
+            rect.max.x = state.start_outer.max.x + delta.x;
+        }
+        if north {
+            rect.min.y = state.start_outer.min.y + delta.y;
+        }
+        if south {
+            rect.max.y = state.start_outer.max.y + delta.y;
+        }
+
+        // 与 main.rs 的 min_inner_size 一致
+        let min = Vec2::new(860.0, 540.0);
+        if rect.width() < min.x {
+            if west {
+                rect.min.x = rect.max.x - min.x;
+            } else {
+                rect.max.x = rect.min.x + min.x;
+            }
+        }
+        if rect.height() < min.y {
+            if north {
+                rect.min.y = rect.max.y - min.y;
+            } else {
+                rect.max.y = rect.min.y + min.y;
+            }
+        }
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(rect.min));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(rect.size()));
+        ctx.request_repaint();
+    }
+
+    /// 自绘窗口背景。
+    ///
+    /// 窗口本身是透明、无系统装饰的（`decorations(false)` + `transparent(true)`），
+    /// 这里在最外圈预留 [`crate::window_effects::SHADOW_MARGIN`] 的透明边距，
+    /// 先画自绘阴影、再铺圆角底色，圆角外的像素保持透明，由桌面透出来。
+    /// 因此阴影与圆角都不依赖平台的窗口管理能力，三端表现一致。
+    fn window_background(&self, ui: &mut egui::Ui, p: Palette) {
+        let margin = self.window_margin(ui.ctx());
+        let rect = ui.max_rect().shrink(margin);
+        // 最大化时直角铺满，避免屏幕四角露出桌面
+        let radius = if margin > 0.0 { WINDOW_CORNER } else { 0.0 };
+        let bg = self.page_bg(p);
+        let painter = ui.painter();
+        if radius > 0.0 {
+            // 阴影只画在我们预留的透明边距内，正好铺满窗口边缘
+            widgets::window_shadow(painter, rect, radius, margin);
+            widgets::squircle(painter, rect, radius, bg);
+            widgets::squircle_stroke(
+                painter,
+                rect.shrink(0.5),
+                radius - 0.5,
+                1.0,
+                theme::hairline(&p),
+            );
+        } else {
+            painter.rect_filled(rect, 0.0, bg);
+        }
+    }
+
     /// 顶部栏：液态玻璃 + 固定搜索 + 窗口控制。
     fn top_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
         let ctx = ui.ctx().clone();
+        // 最大化 / 全屏时没有阴影留白，边缘也不该再有缩放热区
+        let margin = self.window_margin(&ctx);
 
         egui::Panel::top("topbar")
             .exact_size(72.0)
-            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin {
+            // 不填底色：背景统一由 window_background 画，避免盖住窗口圆角
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: 16,
                 right: 16,
                 top: 10,
@@ -3010,36 +3741,34 @@ impl App {
             }))
             .show(ui, |ui| {
                 let size = egui::vec2(ui.available_width(), 54.0);
-                widgets::glass_sized(ui, p, size, 26.0, 0.0, |ui| {
+                widgets::glass_sized(ui, p, size, theme::SQUIRCLE_WINDOW, 0.0, |ui| {
                     ui.horizontal_centered(|ui| {
+                        // 本栏在屏幕上的矩形，用来发布原生命中区域
+                        let bar_rect = ui.max_rect();
                         ui.add_space(22.0);
                         // G5：标题栏样式（无 / 默认 / 文本 / 图片）
                         match self.settings.get_i64("UiLogoType").clamp(0, 3) {
                             0 => {}
                             2 => {
                                 let text = self.settings.get_string("UiLogoText");
-                                ui.label(
-                                    RichText::new(if text.is_empty() {
-                                        self.page.title().to_string()
-                                    } else {
-                                        text
-                                    })
-                                    .size(16.0)
-                                    .strong()
-                                    .color(p.text),
-                                );
+                                // 标题过长会把搜索框和窗口按钮挤出可视区，先截断
+                                let shown = if text.is_empty() {
+                                    self.page.title().to_string()
+                                } else {
+                                    bcl_core::util::truncate(&text, 20)
+                                };
+                                ui.label(RichText::new(shown).size(16.0).strong().color(p.text));
                             }
                             3 => {
                                 // 图片标题栏：从配置目录加载 Logo.png
-                                let path = bcl_core::paths::PATHS.appdata.join("Logo.png");
                                 if let Some(tex) = self.logo_texture.as_ref() {
                                     ui.add(egui::Image::new(tex).max_height(26.0));
                                 } else {
+                                    // 不打印完整路径：路径很长时会顶掉右侧控件
                                     ui.label(
                                         RichText::new(format!(
-                                            "{}（未找到 {}）",
-                                            self.page.title(),
-                                            path.display()
+                                            "{}（未找到 Logo.png）",
+                                            self.page.title()
                                         ))
                                         .size(14.0)
                                         .color(p.text),
@@ -3047,95 +3776,197 @@ impl App {
                                 }
                             }
                             _ => {
-                                ui.label(
-                                    RichText::new(self.page.title())
-                                        .size(16.0)
-                                        .strong()
-                                        .color(p.text),
+                                // 品牌行：图标 → BCL → 界面名称。
+                                // 后两者底边对齐，界面名称字号略小。
+                                let icon_size = 24.0;
+                                if let Some(tex) = self.logo_texture.as_ref() {
+                                    ui.add(
+                                        egui::Image::new(tex)
+                                            .max_height(icon_size)
+                                            .max_width(icon_size * 2.0),
+                                    );
+                                } else {
+                                    // 没有 Logo.png 时回退成主色小方块 + 白色 B
+                                    let (chip, _) = ui.allocate_exact_size(
+                                        Vec2::splat(icon_size),
+                                        Sense::hover(),
+                                    );
+                                    widgets::squircle(ui.painter(), chip, 8.0, p.primary);
+                                    ui.painter().text(
+                                        chip.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "B",
+                                        egui::FontId::proportional(13.0),
+                                        p.on_primary,
+                                    );
+                                }
+                                ui.add_space(8.0);
+
+                                let brand = ui.painter().layout_no_wrap(
+                                    bcl_core::APP_NAME.to_string(),
+                                    egui::FontId::proportional(15.0),
+                                    p.text,
                                 );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(bcl_core::APP_NAME)
-                                        .size(11.0)
-                                        .color(p.text_faint),
+                                let name = ui.painter().layout_no_wrap(
+                                    self.page.title().to_string(),
+                                    egui::FontId::proportional(12.0),
+                                    p.text_dim,
+                                );
+                                let (brand_size, name_size) = (brand.size(), name.size());
+                                let gap = 7.0;
+                                let block =
+                                    Vec2::new(brand_size.x + gap + name_size.x, brand_size.y);
+                                let (rect, _) = ui.allocate_exact_size(block, Sense::hover());
+                                // 以同一底边摆放：小字视觉上与大字底部齐平
+                                let bottom = rect.bottom();
+                                ui.painter().galley(
+                                    Pos2::new(rect.left(), bottom - brand_size.y),
+                                    brand,
+                                    p.text,
+                                );
+                                ui.painter().galley(
+                                    Pos2::new(
+                                        rect.left() + block.x - name_size.x,
+                                        bottom - name_size.y,
+                                    ),
+                                    name,
+                                    p.text_dim,
                                 );
                             }
                         }
 
-                        // 拖动区
-                        let drag_w = (ui.available_width() - 500.0).max(20.0);
-                        let (_, drag_resp) = ui
-                            .allocate_exact_size(Vec2::new(drag_w, 44.0), Sense::click_and_drag());
-                        if drag_resp.drag_started() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-                        if drag_resp.double_clicked() {
-                            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                        }
+                        // 右侧控件从右往左排：窗口按钮贴在窗口边缘，
+                        // 空间不足时先压缩搜索框，保证任何宽度下都不会被裁掉。
+                        let music_visible =
+                            self.settings.get_bool("UiMusic") && !self.music.all.is_empty();
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(12.0);
+                            // 顺序按 Windows 习惯：最小化、最大化、关闭
+                            if window_button(ui, p, WindowButton::Close) {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            if window_button(ui, p, WindowButton::Maximize) {
+                                let maximized =
+                                    ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                            }
+                            if window_button(ui, p, WindowButton::Minimize) {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                            }
 
-                        let resp = widgets::search_field(
-                            ui,
-                            p,
-                            &mut self.palette_query,
-                            "搜索页面、实例、服务器…",
-                            300.0,
-                        );
-                        self.palette_open =
-                            resp.has_focus() && !self.palette_query.trim().is_empty();
+                            ui.add_space(8.0);
+                            // 细分隔线：把「主题切换」和「窗口控制」分成两组
+                            let (sep, _) =
+                                ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+                            ui.painter()
+                                .rect_filled(sep, 0.5, p.text_faint.gamma_multiply(0.25));
+                            ui.add_space(8.0);
 
-                        ui.add_space(8.0);
-                        // G4：背景音乐控制（暂停/恢复/下一曲）
-                        if self.settings.get_bool("UiMusic") && !self.music.all.is_empty() {
-                            let icon = match self.music.state {
-                                bcl_core::music::MusicState::Playing => "❚❚",
-                                bcl_core::music::MusicState::Paused => "▶",
-                                bcl_core::music::MusicState::Stopped => "♪",
+                            let theme_icon = if self.dark {
+                                theme::Icon::Sun
+                            } else {
+                                theme::Icon::Moon
                             };
-                            let btn = widgets::text_button(ui, p, icon);
-                            if btn.clicked() {
-                                match self.music.state {
-                                    bcl_core::music::MusicState::Playing => self.music.pause(),
-                                    bcl_core::music::MusicState::Paused => self.music.resume(),
-                                    bcl_core::music::MusicState::Stopped => {
-                                        self.music.play_next();
+                            let tip = if self.dark {
+                                "切换到浅色模式"
+                            } else {
+                                "切换到深色模式"
+                            };
+                            if widgets::icon_button(ui, p, theme_icon, 26.0)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.dark = !self.dark;
+                                self.settings.set("UiDarkMode", self.dark);
+                                let _ = self.settings.save();
+                                theme::apply_theme(ui.ctx(), self.dark);
+                            }
+
+                            // G4：背景音乐控制（暂停/恢复/下一曲）
+                            if music_visible {
+                                ui.add_space(8.0);
+                                let icon = match self.music.state {
+                                    bcl_core::music::MusicState::Playing => theme::Icon::Pause,
+                                    bcl_core::music::MusicState::Paused => theme::Icon::Play,
+                                    bcl_core::music::MusicState::Stopped => theme::Icon::Music,
+                                };
+                                let btn = widgets::icon_button(ui, p, icon, 26.0);
+                                if btn.clicked() {
+                                    match self.music.state {
+                                        bcl_core::music::MusicState::Playing => self.music.pause(),
+                                        bcl_core::music::MusicState::Paused => self.music.resume(),
+                                        bcl_core::music::MusicState::Stopped => {
+                                            self.music.play_next();
+                                        }
                                     }
                                 }
+                                if btn.secondary_clicked() {
+                                    self.music.play_next();
+                                }
+                                if let Some(cur) = &self.music.current {
+                                    btn.on_hover_text(
+                                        cur.file_name()
+                                            .map(|s| s.to_string_lossy().to_string())
+                                            .unwrap_or_default(),
+                                    );
+                                }
                             }
-                            if btn.secondary_clicked() {
-                                self.music.play_next();
-                            }
-                            if let Some(cur) = &self.music.current {
-                                btn.on_hover_text(
-                                    cur.file_name()
-                                        .map(|s| s.to_string_lossy().to_string())
-                                        .unwrap_or_default(),
+
+                            ui.add_space(8.0);
+                            // 搜索框自适应：宽窗口 300，窄窗口先让位
+                            let search_w = (ui.available_width() - 12.0).clamp(120.0, 300.0);
+                            let resp = widgets::search_field(
+                                ui,
+                                p,
+                                &mut self.palette_query,
+                                "搜索页面、实例、服务器…",
+                                search_w,
+                            );
+                            self.palette_open =
+                                resp.has_focus() && !self.palette_query.trim().is_empty();
+
+                            // 剩余的宽度全部作为标题栏拖动区
+                            let drag_w = ui.available_width();
+                            if drag_w > 4.0 {
+                                let (_, drag_resp) = ui.allocate_exact_size(
+                                    Vec2::new(drag_w, 44.0),
+                                    Sense::click_and_drag(),
                                 );
+                                if drag_resp.drag_started() {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                                }
+                                if drag_resp.double_clicked() {
+                                    let maximized =
+                                        ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(
+                                        !maximized,
+                                    ));
+                                }
                             }
-                        }
 
-                        ui.add_space(8.0);
-                        if widgets::text_button(ui, p, if self.dark { "浅色" } else { "深色" })
-                            .clicked()
-                        {
-                            self.dark = !self.dark;
-                            self.settings.set("UiDarkMode", self.dark);
-                            let _ = self.settings.save();
-                            theme::install(ui.ctx(), self.dark);
-                        }
-
-                        ui.add_space(8.0);
-                        if window_button(ui, p, WindowButton::Close) {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if window_button(ui, p, WindowButton::Maximize) {
-                            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                        }
-                        if window_button(ui, p, WindowButton::Minimize) {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                        }
-                        ui.add_space(12.0);
+                            // 无边框窗口系统不知道哪里能拖、哪里能缩放：把
+                            // 标题栏拖动区与边缘缩放区按物理像素发布给窗口过程，
+                            // `WM_NCHITTEST` 据此返回 HTCAPTION / HTLEFT 等。
+                            let ppp = ctx.pixels_per_point();
+                            let origin = ctx.content_rect().min;
+                            let to_x = |x: f32| ((x - origin.x) * ppp).round() as i32;
+                            let to_y = |y: f32| ((y - origin.y) * ppp).round() as i32;
+                            let border = if margin > 0.0 {
+                                // 可视边缘到阴影留白外沿之间的区域都给缩放，
+                                // 再往里多给 4pt，鼠标不必精确压在 1px 上
+                                ((margin + 4.0) * ppp).round() as i32
+                            } else {
+                                0
+                            };
+                            crate::window_effects::set_hit_regions(
+                                // 从窗口可视边缘起算，留白与内边距也算标题栏
+                                to_x(origin.x + margin),
+                                to_y(origin.y + margin),
+                                to_x(resp.rect.left() - 6.0),
+                                to_y(bar_rect.top() + size.y),
+                                border,
+                            );
+                        });
                     });
                 });
             });
@@ -3204,9 +4035,10 @@ impl App {
                             Sense::click(),
                         );
                         if resp.hovered() {
-                            ui.painter().rect_filled(
+                            widgets::squircle(
+                                ui.painter(),
                                 resp.rect.expand2(Vec2::new(4.0, 2.0)),
-                                theme::RADIUS_SMALL,
+                                theme::SQUIRCLE_SMALL,
                                 p.surface_high,
                             );
                         }
@@ -3231,7 +4063,7 @@ impl App {
         egui::Panel::left("nav")
             .exact_size(224.0)
             .resizable(false)
-            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin {
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: 16,
                 right: 6,
                 top: 2,
@@ -3239,297 +4071,131 @@ impl App {
             }))
             .show(ui, |ui| {
                 let size = egui::vec2(ui.available_width(), ui.available_height());
-                widgets::glass_sized(ui, p, size, 28.0, 12.0, |ui| {
-                    for page in Page::ALL {
-                        // G7：功能隐藏（PCL UiHiddenPage*），F12 临时恢复
-                        let key = match page {
-                            Page::Download => "UiHiddenPageDownload",
-                            Page::Link => "UiHiddenPageLink",
-                            Page::Setup => "UiHiddenPageSetup",
-                            Page::Other => "UiHiddenPageOther",
-                            _ => "",
-                        };
-                        if !key.is_empty() && self.settings.get_bool(key) && !self.temp_show_hidden
-                        {
-                            continue;
-                        }
-                        if widgets::nav_item(ui, p, page.icon(), page.title(), self.page == page)
-                            .clicked()
-                        {
-                            self.page = page;
-                            if page == Page::Instance {
-                                self.refresh_mods();
-                            }
-                            if page == Page::Download && self.manifest.is_none() {
-                                self.load_manifest();
-                            }
-                            if page == Page::Link {
-                                self.ping_servers();
-                            }
-                        }
-                        ui.add_space(2.0);
-                    }
-
-                    ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "v{} · {}",
-                                bcl_core::VERSION,
-                                std::env::consts::OS
-                            ))
-                            .size(10.5)
-                            .color(p.text_faint),
-                        );
-                    });
-                });
-            });
-    }
-
-    /// 底部面板：可拖拽、吸附三档，展示实时任务与下载统计。
-    fn sheet(&mut self, ui: &mut egui::Ui, p: Palette) {
-        let ctx = ui.ctx().clone();
-        let screen = ctx.content_rect();
-
-        let has_task = self.task.is_some();
-        if has_task && self.sheet_target <= 0.0 && self.sheet_height <= 0.0 {
-            self.sheet_target = 72.0;
-        }
-        if !has_task && self.sheet_target <= 0.0 && self.sheet_height < 4.0 {
-            return;
-        }
-
-        let full = (screen.height() * 0.72).max(260.0);
-        let half = (screen.height() * 0.40).max(180.0);
-        let collapsed = 72.0f32;
-
-        // 平滑跟随
-        let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.1);
-        self.sheet_height += (self.sheet_target - self.sheet_height) * (dt * 16.0).min(1.0);
-        let h = self.sheet_height.clamp(0.0, full);
-        if h < 4.0 {
-            return;
-        }
-
-        let width = (screen.width() - 32.0).max(320.0);
-        let pos = Pos2::new(screen.left() + 16.0, screen.bottom() - 12.0 - h);
-
-        // 实时统计（采样在主循环里做）
-        let bytes = bcl_core::stats::DOWNLOAD.bytes();
-        let speed = self.speed.speed();
-        let history = self.speed.history().to_vec();
-
-        let task = self.task.clone();
-        let mut cancel_clicked = false;
-        let mut close_clicked = false;
-
-        let rect = Rect::from_min_size(pos, Vec2::new(width, h));
-        egui::Area::new(egui::Id::unique("sheet"))
-            .fixed_pos(pos)
-            .order(egui::Order::Foreground)
-            .show(&ctx, |ui| {
-                let painter = ui.painter().clone();
-                // 背景：不透明玻璃面板 + 柔和投影（egui 没有背景模糊，
-                // 半透明会让下面的页面文字透上来，必须用不透明色）
-                widgets::soft_shadow(
-                    &painter,
-                    rect,
-                    theme::SQUIRCLE_SHEET,
-                    Color32::from_black_alpha(70),
-                    20.0,
-                );
-                widgets::squircle(&painter, rect, theme::SQUIRCLE_SHEET, p.glass_solid);
-                painter.rect_stroke(
-                    rect.shrink(0.5),
-                    egui::CornerRadius::same(theme::SQUIRCLE_SHEET.round() as u8),
-                    egui::Stroke::new(1.0, p.glass_edge),
-                    egui::StrokeKind::Inside,
-                );
-                // 吞掉落在面板上的点击，避免穿透到下面的页面
-                ui.interact(
-                    rect,
-                    egui::Id::unique("sheet-block"),
-                    Sense::click_and_drag(),
-                );
-
-                let inner = rect.shrink2(Vec2::new(22.0, 10.0));
-                let clip = inner.intersect(painter.clip_rect());
-                ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                    ui.set_clip_rect(clip);
-
-                    // ---- 抓手 ----
-                    let (grab_rect, grab_resp) = ui.allocate_exact_size(
-                        Vec2::new(inner.width(), 20.0),
-                        Sense::click_and_drag(),
+                widgets::glass_sized(ui, p, size, theme::SQUIRCLE_WINDOW, 12.0, |ui| {
+                    // 底部版本号固定，剩下的高度全给可滚动列表。
+                    // 这里用显式矩形 + 子 UI 强制裁剪，而不是依赖流式布局的
+                    // available_height：窗口压到最小时列表只会滚动，绝不
+                    // 可能画到版本号上（跨平台一致，与 DPI 缩放无关）。
+                    let area = ui.available_rect_before_wrap();
+                    let footer_h = 22.0;
+                    let list_rect = egui::Rect::from_min_max(
+                        area.min,
+                        egui::Pos2::new(area.max.x, (area.max.y - footer_h).max(area.min.y + 42.0)),
                     );
-                    if grab_resp.dragged() {
-                        self.sheet_target = (self.sheet_target - grab_resp.drag_delta().y)
-                            .clamp(collapsed * 0.6, full);
-                        self.sheet_height = self.sheet_target;
-                    }
-                    if grab_resp.drag_stopped() {
-                        let v = self.sheet_target;
-                        let mut best = collapsed;
-                        let mut best_d = f32::MAX;
-                        for snap in [collapsed, half, full] {
-                            let d = (v - snap).abs();
-                            if d < best_d {
-                                best_d = d;
-                                best = snap;
-                            }
-                        }
-                        self.sheet_target = best;
-                    }
-                    if grab_resp.clicked() {
-                        // 点一下在"收起"和"一半"之间切换
-                        self.sheet_target = if self.sheet_target > collapsed + 1.0 {
-                            collapsed
-                        } else {
-                            half
-                        };
-                    }
-                    widgets::squircle(
-                        ui.painter(),
-                        Rect::from_center_size(grab_rect.center(), Vec2::new(38.0, 4.0)),
-                        2.0,
-                        p.text_faint.gamma_multiply(0.55),
+                    let footer_rect = egui::Rect::from_min_max(
+                        egui::Pos2::new(area.min.x, list_rect.max.y),
+                        area.max,
                     );
 
-                    // ---- 标题行 ----
-                    ui.horizontal(|ui| {
-                        let (title, progress, msg) = match &task {
-                            Some(t) => (self.task_title.clone(), t.progress() as f32, t.message()),
-                            None => ("空闲".to_string(), 0.0, String::new()),
-                        };
-                        ui.label(RichText::new(title).size(14.5).strong().color(p.text));
-                        if task.is_some() {
-                            ui.label(
-                                RichText::new(format!("{:.0}%", progress * 100.0))
-                                    .size(12.0)
-                                    .color(p.primary),
-                            );
-                        }
-                        if !msg.is_empty() {
-                            ui.label(RichText::new(&msg).size(11.5).color(p.text_faint));
-                        }
+                    let mut list_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(list_rect)
+                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    );
+                    // 子 UI 自带裁剪矩形：内容超出也只能在自己区域内滚
+                    list_ui.set_clip_rect(list_rect);
 
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            // B6：失败时点错误详情复制到剪贴板（PCL 失败卡片同款）
-                            if let Some(t) = &task {
-                                if let Some(err) = t.error() {
-                                    if widgets::text_button(ui, p, "复制错误").clicked() {
-                                        bcl_core::util::copy_to_clipboard(&format!(
-                                            "{}\n{}",
-                                            self.task_title, err
-                                        ));
-                                        self.hint("错误详情已复制");
+                    // 侧栏很窄，用极细的浮动滚动条，避免压住功能文字
+                    list_ui.spacing_mut().scroll.bar_width = 3.0;
+                    list_ui.spacing_mut().scroll.floating = true;
+                    list_ui.spacing_mut().scroll.bar_inner_margin = 2.0;
+                    list_ui.spacing_mut().scroll.bar_outer_margin = 2.0;
+                    // 最小窗口下 8 个入口刚好能排下（42 + 3 + 2），不出现半行
+                    list_ui.spacing_mut().item_spacing.y = 3.0;
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("nav_scroll")
+                        .max_height(list_rect.height())
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
+                        .show(&mut list_ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            for page in Page::ALL {
+                                // G7：功能隐藏（PCL UiHiddenPage*），F12 临时恢复
+                                let key = match page {
+                                    Page::Download => "UiHiddenPageDownload",
+                                    Page::Link => "UiHiddenPageLink",
+                                    Page::Setup => "UiHiddenPageSetup",
+                                    Page::Other => "UiHiddenPageOther",
+                                    _ => "",
+                                };
+                                if !key.is_empty()
+                                    && self.settings.get_bool(key)
+                                    && !self.temp_show_hidden
+                                {
+                                    continue;
+                                }
+                                let resp = widgets::nav_item(
+                                    ui,
+                                    p,
+                                    page.icon(),
+                                    page.title(),
+                                    self.page == page,
+                                );
+                                // 「任务」在跑时显示百分比角标（PCL 侧栏的任务提示）
+                                if page == Page::Task {
+                                    let running = self
+                                        .tasks
+                                        .iter()
+                                        .find(|j| j.is_active() && !j.is_queued())
+                                        .map(|j| j.task.progress());
+                                    let badge = match running {
+                                        Some(v) => format!("{:.0}%", v * 100.0),
+                                        None if self.tasks_busy() => "排队".to_string(),
+                                        None => String::new(),
+                                    };
+                                    if !badge.is_empty() {
+                                        let galley = ui.painter().layout_no_wrap(
+                                            badge,
+                                            egui::FontId::proportional(11.0),
+                                            p.primary,
+                                        );
+                                        let pad = egui::vec2(6.0, 2.0);
+                                        let size = galley.size() + pad * 2.0;
+                                        let center = Pos2::new(
+                                            resp.rect.right() - 10.0 - size.x / 2.0,
+                                            resp.rect.center().y,
+                                        );
+                                        let pill = Rect::from_center_size(center, size);
+                                        widgets::squircle(
+                                            ui.painter(),
+                                            pill,
+                                            size.y / 2.0,
+                                            p.primary_container,
+                                        );
+                                        ui.painter().galley(pill.min + pad, galley, p.primary);
                                     }
                                 }
-                            }
-                            if task.is_some() {
-                                if widgets::text_button(ui, p, "取消").clicked() {
-                                    cancel_clicked = true;
+                                if resp.clicked() {
+                                    self.page = page;
+                                    if page == Page::Instance {
+                                        self.refresh_mods();
+                                    }
+                                    if page == Page::Download && self.manifest.is_none() {
+                                        self.load_manifest();
+                                    }
+                                    if page == Page::Link {
+                                        self.ping_servers();
+                                    }
                                 }
-                            } else if widgets::text_button(ui, p, "关闭").clicked() {
-                                close_clicked = true;
+                                ui.add_space(2.0);
                             }
                         });
-                    });
 
-                    if h < 110.0 {
-                        return;
-                    }
-
-                    ui.add_space(6.0);
-                    widgets::progress_bar(
-                        ui,
-                        p,
-                        task.as_ref().map(|t| t.progress() as f32).unwrap_or(0.0),
-                        6.0,
+                    // 版本号绝对定位于列表下方的专属条带，不参与流式布局
+                    ui.painter().text(
+                        egui::Pos2::new(footer_rect.left(), footer_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        format!("v{} · {}", bcl_core::VERSION, std::env::consts::OS),
+                        egui::FontId::proportional(10.5),
+                        p.text_faint,
                     );
-
-                    if h < 190.0 {
-                        return;
-                    }
-
-                    // B6：任务分步详情（状态 / 耗时 / 并发设置）
-                    if let Some(t) = &task {
-                        ui.add_space(8.0);
-                        let state_text = match t.state() {
-                            bcl_core::loader::LoadState::Waiting => "等待中",
-                            bcl_core::loader::LoadState::Loading => "进行中",
-                            bcl_core::loader::LoadState::Finished => "已完成",
-                            bcl_core::loader::LoadState::Failed => "失败",
-                            bcl_core::loader::LoadState::Canceled => "已取消",
-                        };
-                        ui.label(
-                            RichText::new(format!(
-                                "状态 {} · 耗时 {} · 并发 {} 文件 × {} 分片",
-                                state_text,
-                                bcl_core::util::format_duration(t.elapsed()),
-                                self.settings.get_i64("DownloadThread"),
-                                self.settings.get_i64("DownloadThreadPerFile"),
-                            ))
-                            .size(11.0)
-                            .color(p.text_faint),
-                        );
-                    }
-
-                    // ---- 实时统计 ----
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        let w = ui.available_width();
-                        ui.allocate_ui_with_layout(
-                            Vec2::new((w - 24.0) * 0.55, 96.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                widgets::sparkline(ui, p, &history, 94.0, p.primary);
-                            },
-                        );
-                        ui.add_space(12.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            ui.spacing_mut().interact_size.y = 21.0;
-                            widgets::kv_row(ui, p, "速度", &bcl_core::util::format_speed(speed));
-                            widgets::kv_row(
-                                ui,
-                                p,
-                                "本次下载",
-                                &bcl_core::util::format_bytes(bytes),
-                            );
-                            widgets::kv_row(
-                                ui,
-                                p,
-                                "文件",
-                                &format!("{} 个", bcl_core::stats::DOWNLOAD.files()),
-                            );
-                            widgets::kv_row(
-                                ui,
-                                p,
-                                "运行时长",
-                                &bcl_core::util::format_duration(self.started_at.elapsed()),
-                            );
-                        });
-                    });
-
-                    // ---- 日志 ----
-                    ui.add_space(10.0);
-                    let remaining = inner.bottom() - ui.cursor().top();
-                    if remaining > 56.0 {
-                        let max_h = (remaining - 2.0).min(inner.height() * 0.42);
-                        widgets::log_view(ui, p, &self.log, max_h.max(48.0));
-                    }
+                    // 把整块区域标记为已占用，外框按面板尺寸收口
+                    ui.allocate_rect(area, Sense::hover());
                 });
             });
-
-        if cancel_clicked {
-            if let Some(t) = &self.task {
-                t.cancel();
-            }
-        }
-        if close_clicked {
-            self.sheet_target = 0.0;
-        }
     }
 
     fn ms_login_window(&mut self, ctx: &egui::Context, p: Palette) {
@@ -3537,24 +4203,29 @@ impl App {
             return;
         };
         let mut open = true;
-        egui::Window::new("微软登录")
+        let mut canvas = None;
+        let shown = egui::Window::new("微软登录")
             .open(&mut open)
+            .title_bar(false)
+            .frame(widgets::dialog_frame(p))
             .collapsible(false)
             .resizable(false)
             .default_width(460.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                canvas = Some(widgets::DialogCanvas::begin(ui));
+                ui.label(RichText::new("微软登录").size(16.0).strong().color(p.text));
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new("在浏览器里输入下面的代码完成授权")
                         .size(13.0)
                         .color(p.text_dim),
                 );
-                ui.add_space(10.0);
+                ui.add_space(8.0);
 
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, theme::RADIUS_ITEM, p.primary_bg);
+                widgets::squircle(ui.painter(), rect, theme::SQUIRCLE_ITEM, p.primary_bg);
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -3563,7 +4234,7 @@ impl App {
                     p.primary,
                 );
 
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(&device.verification_uri)
                         .size(13.0)
@@ -3601,6 +4272,9 @@ impl App {
                     );
                 });
             });
+        if let (Some(canvas), Some(resp)) = (canvas, shown) {
+            canvas.end(ctx, resp.response.rect, p);
+        }
         if !open {
             self.ms_device = None;
         }
@@ -3612,7 +4286,8 @@ impl App {
             return;
         };
         let mut open = true;
-        egui::Window::new("无法启动")
+        let mut canvas = None;
+        let shown = egui::Window::new("无法启动")
             .open(&mut open)
             .title_bar(false)
             .frame(widgets::dialog_frame(p))
@@ -3620,6 +4295,7 @@ impl App {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                canvas = Some(widgets::DialogCanvas::begin(ui));
                 ui.set_width(420.0);
                 ui.horizontal(|ui| {
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
@@ -3627,7 +4303,7 @@ impl App {
                     ui.add_space(2.0);
                     ui.label(RichText::new("无法启动").size(16.0).strong().color(p.text));
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.label(RichText::new(&msg).size(12.5).color(p.text_dim));
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
@@ -3657,6 +4333,9 @@ impl App {
                     }
                 });
             });
+        if let (Some(canvas), Some(resp)) = (canvas, shown) {
+            canvas.end(ctx, resp.response.rect, p);
+        }
         if !open {
             self.launch_error = None;
             self.java_needed = None;
@@ -3669,7 +4348,8 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("导出整合包")
+        let mut canvas = None;
+        let shown = egui::Window::new("导出整合包")
             .open(&mut open)
             .title_bar(false)
             .frame(widgets::dialog_frame(p))
@@ -3678,6 +4358,7 @@ impl App {
             .default_size([520.0, 560.0])
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                canvas = Some(widgets::DialogCanvas::begin(ui));
                 ui.label(RichText::new("导出整合包").size(16.0).strong().color(p.text));
                 ui.add_space(8.0);
                 ui.label(
@@ -3699,7 +4380,7 @@ impl App {
                     "描述（可选）",
                     400.0,
                 );
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.label(RichText::new("打包内容").size(13.0).strong().color(p.text));
                 ui.add_space(4.0);
                 let mut include_mods = self.export_config.include_mods;
@@ -3712,7 +4393,11 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     for rule in &rules {
                         let mut selected = self.export_config.rules.contains(rule);
-                        if ui.checkbox(&mut selected, RichText::new(rule).size(11.5)).changed() {
+                        if ui
+                            .checkbox(&mut selected, RichText::new(rule).size(11.5))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .changed()
+                        {
                             if selected {
                                 if !self.export_config.rules.contains(rule) {
                                     self.export_config.rules.push(rule.clone());
@@ -3723,7 +4408,7 @@ impl App {
                         }
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new("黑名单（跳过）：Quark Programmer Art / EuphoriaPatches / PCL2 Skin / 临时文件")
                         .size(11.0)
@@ -3752,6 +4437,9 @@ impl App {
                     }
                 });
             });
+        if let (Some(canvas), Some(resp)) = (canvas, shown) {
+            canvas.end(ctx, resp.response.rect, p);
+        }
         if !open {
             self.export_open = false;
         }
@@ -3776,6 +4464,7 @@ impl App {
                     "launch" => Page::Launch,
                     "instance" | "version" => Page::Instance,
                     "download" => Page::Download,
+                    "task" => Page::Task,
                     "link" | "server" => Page::Link,
                     "setup" => Page::Setup,
                     "other" => Page::Other,
@@ -3906,7 +4595,8 @@ impl App {
         };
 
         let mut open = true;
-        egui::Window::new("崩溃分析")
+        let mut canvas = None;
+        let shown = egui::Window::new("崩溃分析")
             .open(&mut open)
             .title_bar(false)
             .frame(widgets::dialog_frame(p))
@@ -3914,6 +4604,7 @@ impl App {
             .resizable(true)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                canvas = Some(widgets::DialogCanvas::begin(ui));
                 ui.set_width(560.0);
                 ui.horizontal(|ui| {
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
@@ -3934,7 +4625,7 @@ impl App {
                         .color(p.text),
                     );
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
 
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
@@ -3953,7 +4644,7 @@ impl App {
                         }
                     });
 
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 let java_problem = report
                     .primary()
                     .map(|f| f.kind == bcl_core::crash::CrashKind::JavaVersion)
@@ -4000,12 +4691,15 @@ impl App {
                     }
                 });
             });
+        if let (Some(canvas), Some(resp)) = (canvas, shown) {
+            canvas.end(ctx, resp.response.rect, p);
+        }
         if !open {
             self.show_crash = false;
         }
     }
 
-    fn draw_hints(&mut self, ctx: &egui::Context, p: Palette, sheet_h: f32) {
+    fn draw_hints(&mut self, ctx: &egui::Context, p: Palette) {
         let now = ctx.input(|i| i.time);
         // 初始化时间戳
         for h in &mut self.hints {
@@ -4020,21 +4714,24 @@ impl App {
             return;
         }
 
+        // 提示贴在圆角窗口的右下角，需要让出外圈的阴影留白
+        let margin = self.window_margin(ctx);
         egui::Area::new(egui::Id::unique("hints"))
             .anchor(
                 egui::Align2::RIGHT_BOTTOM,
-                egui::vec2(-24.0, -14.0 - sheet_h),
+                egui::vec2(-24.0 - margin, -14.0 - margin),
             )
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 for hint in &self.hints {
                     let color = hint.color(p);
-                    egui::Frame::NONE
-                        .fill(p.card)
-                        .corner_radius(theme::RADIUS_ITEM)
-                        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.4)))
-                        .inner_margin(egui::Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
+                    widgets::row(
+                        ui,
+                        theme::SQUIRCLE_ITEM,
+                        p.card,
+                        color.gamma_multiply(0.4),
+                        egui::Margin::symmetric(12, 8),
+                        |ui| {
                             ui.horizontal(|ui| {
                                 let (r, _) =
                                     ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
@@ -4042,7 +4739,8 @@ impl App {
                                 ui.add_space(2.0);
                                 ui.label(RichText::new(&hint.text).size(12.5).color(p.text));
                             });
-                        });
+                        },
+                    );
                     ui.add_space(4.0);
                 }
             });
@@ -4051,12 +4749,39 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// 透明清屏：窗口圆角以外的区域交给桌面。
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_background();
+
+        // 本帧开始时弹窗是否已经开着。
+        // 「点击外部关闭」只对上一帧就存在的弹窗生效，否则打开弹窗的那一次
+        // 点击会在同一帧把它立刻关掉。
+        let modal_was_open = self.modal_open();
 
         // PCL LaunchArgumentVisible：延迟到有 Context 的这一帧再发 viewport 命令
         let ctx = ui.ctx().clone();
         self.last_ctx = Some(ctx.clone());
+        // 修复「所有输入框都不显示光标」：
+        // 窗口创建时就已经是前台的情况下，winit 可能错过那一次 WM_SETFOCUS
+        // （消息早于它注册窗口过程），内部焦点状态永远是 false；而 egui 只在
+        // `input.focused == true` 时才绘制文本插入光标。
+        // 这里在系统焦点确实在本窗口、而 egui 仍认为未聚焦时限次补投
+        // `WM_KILLFOCUS` + `WM_SETFOCUS`，让 winit 的状态对齐并发出
+        // `WindowEvent::Focused(true)`。非 Windows 平台是空实现。
+        if self.hwnd != 0 && !ctx.input(|i| i.focused) {
+            let now = ctx.input(|i| i.time);
+            if self.focus_sync_attempts < 5 && now - self.focus_sync_at > 0.4 {
+                self.focus_sync_at = now;
+                self.focus_sync_attempts += 1;
+                if crate::window_effects::ensure_focus_reported(self.hwnd) {
+                    log::info!("焦点状态失步，已补投焦点消息");
+                }
+            }
+        }
         // G11：F12 临时恢复被隐藏的功能（PCL 同款）
         if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
             self.temp_show_hidden = !self.temp_show_hidden;
@@ -4098,8 +4823,39 @@ impl eframe::App for App {
         }
 
         let p = theme::palette(self.dark);
+        let margin = self.window_margin(&ctx);
 
-        // 每帧采样一次下载速度，供仪表盘与底部面板共用
+        // 窗口背景自绘：透明窗口下圆角外的像素保持透明
+        self.window_background(ui, p);
+
+        // 非 Windows 没有原生命中测试：在阴影留白里铺隐形热区补回边缘缩放
+        #[cfg(not(windows))]
+        self.edge_resize_zones(ui, margin);
+
+        // winit 给无边框窗口在顶部留了 1px 非客户区（DWM 阴影用），
+        // Win10 上会画成一条灰线；用窗口区域剪掉，最大化时恢复整窗
+        #[cfg(windows)]
+        {
+            let size = ctx.content_rect().size();
+            let ppp = ctx.pixels_per_point();
+            crate::window_effects::sync_frame_region(
+                self.hwnd,
+                (size.x * ppp).round() as i32,
+                (size.y * ppp).round() as i32,
+                margin > 0.0,
+            );
+        }
+
+        // 外圈留白只用来放阴影，所有内容都收进圆角矩形里
+        let content = ui.max_rect().shrink(margin);
+        let mut content_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        let ui = &mut content_ui;
+
+        // 每帧采样一次下载速度，供仪表盘与任务页共用
         self.speed
             .sample(bcl_core::stats::DOWNLOAD.bytes(), bcl_core::util::now_ms());
         // 曲目播完自动切下一首
@@ -4109,6 +4865,23 @@ impl eframe::App for App {
             let ctx = ui.ctx().clone();
             self.handle_dropped_files(&ctx);
 
+            // 标题栏 Logo 解码（Logo.png）
+            if let Some(bytes) = self.logo_pending.take() {
+                match image::load_from_memory(&bytes) {
+                    Ok(img) => {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let pixels = rgba.into_raw();
+                        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                        self.logo_texture = Some(ctx.load_texture(
+                            "title-logo",
+                            color_image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                    Err(e) => log::warn!("Logo.png 解码失败：{e}"),
+                }
+            }
             // 头像解码（需要 Context 才能建贴图）
             if let Some(bytes) = self.skin_pending.take() {
                 match image::load_from_memory(&bytes) {
@@ -4165,72 +4938,117 @@ impl eframe::App for App {
         self.top_bar(ui, p);
         self.nav_rail(ui, p);
 
-        // G3：彩色渐变背景开关（关闭时用纯灰白底，对齐 PCL UiBackgroundColorful）
-        let bg = if self.settings.get_bool("UiBackgroundColorful") {
-            p.bg
-        } else {
-            egui::Color32::from_gray(if self.dark { 24 } else { 245 })
-        };
+        // 页面区域铺底色（内置滚动渐隐取的是 stack bg_color）。
+        // 填充放在内容层而不是面板层：面板填充会一直铺到窗口边缘，
+        // 把窗口右下角的圆角盖成直角；内容层离窗口边缘还有外边距，
+        // 圆角始终由 window_background 决定。
+        let page_bg = self.page_bg(p);
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin {
-                left: 10,
-                right: 18,
-                top: 4,
-                bottom: 10,
+            // 四周留出统一的 PAGE_GAP（12）：
+            // 左 6 + 导航栏右内边距 6 = 12；右 10 + 下方再收 2 = 12；
+            // 上/下各 12。卡片与窗口边缘、卡片之间的留白完全一致。
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                left: 6,
+                right: 10,
+                top: 12,
+                bottom: 12,
             }))
             .show(ui, |ui| {
-                // G3：背景图（半透明叠加，不遮挡正文）
-                if let Some(tex) = &self.background_texture {
-                    let rect = ui.max_rect();
-                    let opacity =
-                        self.settings.get_i64("UiBackgroundOpacity").clamp(0, 1000) as f32 / 1000.0;
-                    let tint = egui::Color32::from_white_alpha((opacity * 90.0) as u8);
-                    ui.painter().image(
-                        tex.id(),
-                        rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        tint,
+                egui::Frame::NONE.fill(page_bg).show(ui, |ui| {
+                    // G3：背景图（半透明叠加，不遮挡正文）
+                    if let Some(tex) = &self.background_texture {
+                        let rect = ui.max_rect();
+                        let opacity = self.settings.get_i64("UiBackgroundOpacity").clamp(0, 1000)
+                            as f32
+                            / 1000.0;
+                        let tint = egui::Color32::from_white_alpha((opacity * 90.0) as u8);
+                        ui.painter().image(
+                            tex.id(),
+                            rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            tint,
+                        );
+                    }
+                    // 右侧再收 2px：卡片描边正好落在裁剪边界上时会被削掉半像素
+                    let mut page_rect = ui.available_rect_before_wrap();
+                    page_rect.max.x -= 2.0;
+                    // 页面切换：0.18s 淡入 + 8px 上浮（PCL 的页面过渡手感）
+                    let now = ui.ctx().input(|i| i.time);
+                    if self.page != self.last_page {
+                        self.last_page = self.page;
+                        self.page_anim_start = now;
+                    }
+                    let t = (((now - self.page_anim_start) / 0.18).clamp(0.0, 1.0)) as f32;
+                    let ease = 1.0 - (1.0 - t).powi(3);
+                    if t < 1.0 {
+                        ui.ctx().request_repaint();
+                    }
+                    let draw_rect = page_rect.translate(Vec2::new(0.0, (1.0 - ease) * 8.0));
+
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .layout(Layout::top_down(Align::Min))
+                            .max_rect(draw_rect),
+                        |ui| {
+                            // 滑动过程中裁掉超出页面的部分，避免压到顶栏/底部面板
+                            ui.set_clip_rect(page_rect);
+                            ui.multiply_opacity(0.25 + 0.75 * ease);
+                            match self.page {
+                                Page::Dashboard => pages::dashboard::show(self, ui, p),
+                                Page::Launch => pages::launch::show(self, ui, p),
+                                Page::Instance => pages::instance::show(self, ui, p),
+                                Page::Download => pages::download::show(self, ui, p),
+                                Page::Task => pages::task::show(self, ui, p),
+                                Page::Link => pages::link::show(self, ui, p),
+                                Page::Setup => pages::setup::show(self, ui, p),
+                                Page::Other => pages::other::show(self, ui, p),
+                            }
+                        },
                     );
-                }
-                ui.add_space(2.0);
-                ui.scope_builder(
-                    egui::UiBuilder::new().layout(Layout::top_down(Align::Min)),
-                    |ui| match self.page {
-                        Page::Dashboard => pages::dashboard::show(self, ui, p),
-                        Page::Launch => pages::launch::show(self, ui, p),
-                        Page::Instance => pages::instance::show(self, ui, p),
-                        Page::Download => pages::download::show(self, ui, p),
-                        Page::Link => pages::link::show(self, ui, p),
-                        Page::Setup => pages::setup::show(self, ui, p),
-                        Page::Other => pages::other::show(self, ui, p),
-                    },
-                );
-                if self.sheet_height > 4.0 {
-                    ui.add_space(self.sheet_height);
-                }
+                });
             });
 
         let ctx = ui.ctx().clone();
-        self.sheet(ui, p);
         if self.palette_open {
-            let screen = ctx.content_rect();
+            // 搜索下拉按内容区定位，和顶栏搜索框对齐（外圈留白不算）
+            let screen = ctx.content_rect().shrink(self.window_margin(&ctx));
             self.palette_overlay(&ctx, p, screen);
         } else if self.palette_query.trim().is_empty() {
             self.palette_open = false;
+        }
+        // 弹窗遮罩：压暗背景并吞掉落在弹窗外的点击。
+        // 画在这里（页面之后、弹窗之前），弹窗自己在更高图层，不会被压暗。
+        widgets::reset_dialog_rects(&ctx);
+        if self.modal_open() {
+            // content_ui 的 max_rect 已经是圆角窗口区域，直接用，不再二次内缩，
+            // 否则窗口内侧会留出一圈没压暗的亮边。
+            let rect = ui.max_rect();
+            let radius = if margin > 0.0 { WINDOW_CORNER } else { 0.0 };
+            // 遮罩注册在页面之后，按 egui 的命中规则（同层后注册优先），
+            // 落在弹窗外的点击会被它吃掉，背景按钮不会再生效。
+            widgets::dialog_backdrop(ui, rect, p, radius);
         }
         self.crash_window(&ctx, p);
         self.launch_error_window(&ctx, p);
         self.ms_login_window(&ctx, p);
         self.export_window(&ctx, p);
         self.generic_dialog(&ctx, p);
-        let sheet_h = if self.sheet_height > 4.0 {
-            self.sheet_height + 12.0
-        } else {
-            0.0
-        };
-        self.draw_hints(&ctx, p, sheet_h);
+        // 「点击弹窗外部关闭」：直接读原始指针按下事件判断，
+        // 不依赖命中测试与图层顺序（`Response::clicked` 在自定义窗口里
+        // 可能因为命中被滚动区/标题栏抢走而拿不到）。
+        if modal_was_open && self.modal_open() && ctx.input(|i| i.pointer.primary_pressed()) {
+            let pressed_outside = ctx.input(|i| i.pointer.interact_pos()).is_some_and(|pos| {
+                !widgets::dialog_rects(&ctx)
+                    .iter()
+                    .any(|rect| rect.contains(pos))
+            });
+            if pressed_outside {
+                self.close_top_modal();
+            }
+        }
+        self.draw_hints(&ctx, p);
 
-        if self.task.is_some() || self.game.is_some() {
+        if self.tasks_busy() || self.game.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
 
@@ -4281,28 +5099,44 @@ enum WindowButton {
 fn window_button(ui: &mut egui::Ui, p: Palette, kind: WindowButton) -> bool {
     let size = Vec2::splat(22.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let hover = resp.hovered();
+    let (hover, press) = widgets::hover_press(ui, &resp);
 
-    let bg = if hover {
-        match kind {
-            WindowButton::Close => p.danger,
-            _ => p.card_hover,
-        }
-    } else {
-        Color32::TRANSPARENT
+    // 悬停淡入底色、按下再压深一点并在内部收缩 1px；
+    // 全部画在按钮自身矩形里，贴窗口右上角也不会被裁掉
+    let draw = rect.shrink(press);
+    let base = match kind {
+        WindowButton::Close => p.danger,
+        _ => p.card_hover,
     };
-    if bg != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, theme::RADIUS_SMALL, bg);
+    let alpha = (255.0 * hover.max(press * 0.85)) as u8;
+    if alpha > 0 {
+        let bg = Color32::from_rgba_unmultiplied(
+            (base.r() as f32 * (1.0 - 0.08 * press)) as u8,
+            (base.g() as f32 * (1.0 - 0.08 * press)) as u8,
+            (base.b() as f32 * (1.0 - 0.08 * press)) as u8,
+            alpha,
+        );
+        widgets::squircle(ui.painter(), draw, theme::SQUIRCLE_SMALL, bg);
     }
 
-    let color = if hover && matches!(kind, WindowButton::Close) {
-        Color32::WHITE
+    let mix = |a: Color32, b: Color32, t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        Color32::from_rgba_unmultiplied(
+            (a.r() as f32 * (1.0 - t) + b.r() as f32 * t) as u8,
+            (a.g() as f32 * (1.0 - t) + b.g() as f32 * t) as u8,
+            (a.b() as f32 * (1.0 - t) + b.b() as f32 * t) as u8,
+            255,
+        )
+    };
+    let color = if matches!(kind, WindowButton::Close) {
+        mix(p.text_dim, Color32::WHITE, hover)
     } else {
-        p.text_dim
+        mix(p.text_dim, p.text, hover)
     };
     let stroke = egui::Stroke::new(1.3, color);
-    let c = rect.center();
-    let s = 4.5;
+    let c = draw.center();
+    // 按下时图标微微缩小，配合底色收缩形成"按进去"的手感
+    let s = 4.5 * (1.0 - 0.12 * press);
 
     match kind {
         WindowButton::Minimize => {

@@ -58,11 +58,16 @@ pub async fn probe(java_path: &Path) -> Result<JavaInstall> {
         anyhow::bail!("Java 不存在：{}", java_path.display());
     }
 
-    let output = tokio::process::Command::new(java_path)
+    let mut command = tokio::process::Command::new(java_path);
+    command
         .args(["-XshowSettings:properties", "-version"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // 从 GUI 启动控制台程序时不弹黑窗
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let output = command
         .output()
         .await
         .with_context(|| format!("执行 Java 失败：{}", java_path.display()))?;

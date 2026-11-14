@@ -196,6 +196,7 @@ dependencies = [
  "image",
  "log",
  "once_cell",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tokio",

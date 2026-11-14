@@ -3,7 +3,7 @@
 //! 设计取向：干净的卡片栅格 + 大号留白 + 实时数据。
 //! 所有数字都来自真实状态（实例 / Java / 模组 / 服务器 / 下载统计），没有占位值。
 
-use crate::app::{App, Page};
+use crate::app::{App, DownloadTab, Page};
 use crate::theme::{self, Palette};
 use crate::widgets;
 use bcl_core::util;
@@ -21,15 +21,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_height(full_h);
-            ui.set_max_width(ui.available_width() - 6.0);
             greeting(app, ui, p);
-            ui.add_space(18.0);
+            widgets::v_gap(ui);
             hero(app, ui, p);
-            ui.add_space(14.0);
+            widgets::v_gap(ui);
             stats(app, ui, p);
-            ui.add_space(14.0);
+            widgets::v_gap(ui);
             live(app, ui, p);
-            ui.add_space(14.0);
+            widgets::v_gap(ui);
             quick_actions(app, ui, p);
             ui.add_space(20.0);
         });
@@ -49,7 +48,7 @@ fn custom_home(app: &mut App, ui: &mut egui::Ui, p: Palette, page: &bcl_core::ho
             }
         });
     });
-    ui.add_space(14.0);
+    widgets::v_gap(ui);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -66,7 +65,7 @@ fn custom_home(app: &mut App, ui: &mut egui::Ui, p: Palette, page: &bcl_core::ho
                         }
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
             }
             if let Some((ev, confirm)) = event {
                 let dangerous = confirm && !app.home_confirm_exempt;
@@ -115,7 +114,7 @@ fn greeting(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 p.primary,
             );
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.vertical(|ui| {
             ui.label(
                 RichText::new(format!("{hello}，{}", app.auth.name))
@@ -146,18 +145,21 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     } else {
         (p.primary, Color32::WHITE)
     };
-    widgets::squircle(ui.painter(), rect, theme::SQUIRCLE_CARD + 6.0, hero_bg);
-    let mut top = rect;
-    top.set_height(rect.height() * 0.32);
-    ui.painter().rect_filled(
-        top,
-        egui::CornerRadius {
-            nw: (theme::SQUIRCLE_CARD + 6.0) as u8,
-            ne: (theme::SQUIRCLE_CARD + 6.0) as u8,
-            sw: 0,
-            se: 0,
-        },
-        hero_fg.gamma_multiply(0.06),
+    // 主卡：上浅下深的纵向渐变直接烘进超椭圆顶点。
+    // 以前用一条条横片叠渐变，最外侧的角只能退回普通圆弧，
+    // 现在填充和圆角都是连续曲率，边缘不会再出现"圆弧角"。
+    let radius = theme::SQUIRCLE_CARD + 6.0;
+    let top_bg = hero_bg.gamma_multiply(if p.dark { 1.10 } else { 1.06 });
+    let bottom_bg = hero_bg.gamma_multiply(if p.dark { 0.98 } else { 0.95 });
+    widgets::card_shadow(ui, rect, radius, p);
+    widgets::squircle_gradient(ui.painter(), rect, radius, top_bg, bottom_bg);
+    // 细内描边：让主卡边缘更利落（用和填充一致的圆角几何，避免圆角处留缝）
+    widgets::squircle_stroke(
+        ui.painter(),
+        rect.shrink(0.5),
+        radius - 0.5,
+        1.0,
+        Color32::from_white_alpha(if p.dark { 10 } else { 20 }),
     );
 
     let inst = app.current_instance().cloned();
@@ -169,15 +171,15 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         |ui| {
             ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(
-                            inst.as_ref()
-                                .map(|i| i.display_name())
-                                .unwrap_or_else(|| "未选择版本".into()),
-                        )
-                        .size(22.0)
-                        .strong()
-                        .color(hero_fg),
+                    // 给右侧按钮留出固定宽度，长版本名截断，避免压到按钮上
+                    ui.set_max_width((ui.available_width() - 210.0).max(120.0));
+                    let title = inst
+                        .as_ref()
+                        .map(|i| i.display_name())
+                        .unwrap_or_else(|| "未选择版本".into());
+                    ui.add(
+                        egui::Label::new(RichText::new(title).size(22.0).strong().color(hero_fg))
+                            .truncate(),
                     );
                     ui.add_space(3.0);
                     let sub = match &inst {
@@ -240,13 +242,25 @@ fn stats(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ),
     ];
 
-    let total_w = ui.available_width() - 22.0;
+    let total_w = ui.available_width();
     let gap = 12.0;
-    let per_row = ((total_w + gap) / (170.0 + gap)).floor().clamp(2.0, 4.0) as usize;
+    let max_per_row = ((total_w + gap) / (170.0 + gap)).floor().clamp(2.0, 4.0) as usize;
+    // 4 个磁贴时优先均分（4 列或 2 列），避免窄窗口下排成 3+1
+    let per_row = [4, 2]
+        .into_iter()
+        .find(|n| *n <= max_per_row && items.len() % n == 0)
+        .unwrap_or(max_per_row);
     let tile_w = (total_w - gap * (per_row as f32 - 1.0)) / per_row as f32;
 
-    for chunk in items.chunks(per_row) {
+    for (row, chunk) in items.chunks(per_row).enumerate() {
+        // 行间距只加在行与行之间，末尾不再多留，
+        // 保证与下一个大圆角布局的间隔和别处一致
+        if row > 0 {
+            ui.add_space(gap);
+        }
         ui.horizontal(|ui| {
+            // 间隔只由 add_space 控制，保证最右磁贴与上下的卡片右缘对齐
+            ui.spacing_mut().item_spacing.x = 0.0;
             for (i, (label, value, color)) in chunk.iter().enumerate() {
                 if i > 0 {
                     ui.add_space(gap);
@@ -254,7 +268,6 @@ fn stats(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 widgets::stat_tile(ui, p, label, value, *color, tile_w);
             }
         });
-        ui.add_space(gap);
     }
 }
 
@@ -307,13 +320,13 @@ fn live(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         ui.add_space(12.0);
         widgets::sparkline(ui, p, &history, 72.0, p.primary);
 
-        ui.add_space(6.0);
-        let task_line = match &app.task {
+        ui.add_space(8.0);
+        let task_line = match app.tasks.iter().find(|t| t.is_active()) {
             Some(t) => format!(
                 "{} · {} · {:.0}%",
-                app.task_title,
-                t.message(),
-                t.progress() * 100.0
+                t.title,
+                t.task.message(),
+                t.task.progress() * 100.0
             ),
             None => "当前没有进行中的任务".to_string(),
         };
@@ -325,10 +338,11 @@ fn quick_actions(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     widgets::card_titled(ui, p, "快速操作", |ui| {
         ui.horizontal_wrapped(|ui| {
             if widgets::ghost_button(ui, p, "安装版本").clicked() {
-                app.page = Page::Download;
-                if app.manifest.is_none() {
-                    app.load_manifest();
-                }
+                app.goto_download(DownloadTab::Game);
+            }
+            if widgets::ghost_button(ui, p, "下载整合包").clicked() {
+                app.goto_download(DownloadTab::Resources);
+                app.resource_kind = bcl_core::resources::ResourceKind::Modpack;
             }
             if widgets::ghost_button(ui, p, "导入整合包").clicked() {
                 app.page = Page::Instance;
@@ -356,7 +370,7 @@ fn quick_actions(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         });
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         widgets::separator(ui, p);
         ui.add_space(8.0);
 

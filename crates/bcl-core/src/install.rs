@@ -208,6 +208,24 @@ impl Installer {
         self.build_file_tasks(&entry, &json, cancel).await
     }
 
+    /// 依赖库的候选地址。
+    ///
+    /// 版本 JSON 里 Mojang 官方库的 `url` 已经是完整地址，之前直接拿来用会让
+    /// 镜像设置（尤其是"仅镜像"）对库完全失效；这里统一走 `sources`，
+    /// 官方 Maven 地址才允许改写，Forge 等第三方 Maven 保持原样。
+    fn library_urls(&self, maven_path: &str, url: &str) -> Vec<String> {
+        let official = if url.is_empty() {
+            default_library_url(maven_path)
+        } else {
+            url.to_string()
+        };
+        if url.is_empty() || official.contains("libraries.minecraft.net") {
+            self.client.sources.library(maven_path, &official)
+        } else {
+            vec![official]
+        }
+    }
+
     /// 构造下载清单。
     async fn build_file_tasks(
         &self,
@@ -240,13 +258,7 @@ impl Installer {
             }
             if let Some(art) = lib.artifact() {
                 let local = PATHS.libraries().join(&art.path);
-                let urls = if art.url.is_empty() {
-                    self.client
-                        .sources
-                        .library(&art.path, &default_library_url(&art.path))
-                } else {
-                    vec![art.url.clone()]
-                };
+                let urls = self.library_urls(&art.path, &art.url);
                 files.push(
                     FileTask::new(local, urls)
                         .with_size(art.size)
@@ -255,13 +267,7 @@ impl Installer {
             }
             if let Some(natives) = lib.natives_artifact() {
                 let local = PATHS.libraries().join(&natives.path);
-                let urls = if natives.url.is_empty() {
-                    self.client
-                        .sources
-                        .library(&natives.path, &default_library_url(&natives.path))
-                } else {
-                    vec![natives.url.clone()]
-                };
+                let urls = self.library_urls(&natives.path, &natives.url);
                 files.push(
                     FileTask::new(local, urls)
                         .with_size(natives.size)
@@ -394,9 +400,10 @@ pub fn extract_natives(json: &VersionJson, dest: &Path) -> Result<()> {
             if let Some(parent) = target.parent() {
                 util::create_dir_all(parent)?;
             }
-            if let Ok(mut out) = std::fs::File::create(&target) {
-                let _ = std::io::copy(&mut entry, &mut out);
-            }
+            let mut out = std::fs::File::create(&target)
+                .with_context(|| format!("创建 natives 文件失败：{}", target.display()))?;
+            std::io::copy(&mut entry, &mut out)
+                .with_context(|| format!("解压 natives 失败：{}", target.display()))?;
         }
     }
 
