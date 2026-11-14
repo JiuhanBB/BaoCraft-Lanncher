@@ -390,6 +390,8 @@ pub struct App {
     pub running_instance: Option<String>,
     /// 游戏是否已真正开始渲染（PCL ModWatcher 的窗口等待）
     pub game_started: bool,
+    /// 用户主动点了「结束游戏」（此时非 0 退出码不该触发崩溃分析）。
+    game_stopping_by_user: bool,
     /// 最近一次崩溃分析结果
     pub crash_report: Option<bcl_core::crash::CrashReport>,
     pub show_crash: bool,
@@ -600,6 +602,7 @@ impl App {
             game: None,
             running_instance: None,
             game_started: false,
+            game_stopping_by_user: false,
             crash_report: None,
             show_crash: false,
             launch_error: None,
@@ -2225,23 +2228,26 @@ impl App {
     /// 之前界面上只有一个被禁用的「游戏运行中…」按钮，游戏卡死时用户
     /// 只能去任务管理器杀进程 —— 启动器本身没有出口。
     pub fn stop_game(&mut self) {
-        let Some(mut game) = self.game.take() else {
+        if self.game.is_none() {
             self.hint("当前没有正在运行的游戏");
             return;
-        };
-        self.game_started = false;
+        }
+        // 关键：不能把 self.game take 走。poll 循环靠 `game.is_some()` 检测
+        // 退出并统一执行「启动后命令 / 崩溃提示 / 可见性恢复 / 音乐联动 /
+        // LaunchAutoClose / running_instance 清理」。take 掉会让主动结束时
+        // 这套退出逻辑全部不跑。
+        // kill() 需要 &mut 且是 async；用 block_on 在当前线程完成，
+        // 不移动 GameProcess 的所有权。
         self.log("正在结束游戏进程…");
         self.hint("正在结束游戏");
-        let _guard = self.rt.enter();
-        self.rt.spawn(async move {
-            if let Err(e) = game.kill().await {
+        self.game_stopping_by_user = true;
+        if let Some(game) = self.game.as_mut() {
+            if let Err(e) = self.rt.block_on(game.kill()) {
                 log::warn!("结束游戏进程失败：{e}");
             }
-            // 等它真的退出，避免留下僵尸进程
-            let _ = game.child.wait().await;
-            log::info!("游戏进程已结束（用户主动）");
-        });
-        self.music.on_game_exit();
+        }
+        // 退出处理交给 poll 循环（下一帧 child.try_wait 会返回 status）
+        self.log("已发送结束信号，等待游戏退出…");
     }
 
     /// 分析崩溃日志（异常退出时自动调用，也可以手动触发）。
@@ -3419,6 +3425,8 @@ impl App {
                 self.hint_success(format!("已启动，PID {pid}"));
                 self.log(format!("进程已启动，PID {pid}"));
                 self.game = Some(process);
+                self.game_started = false;
+                self.game_stopping_by_user = false;
                 self.running_instance = Some(inst.id.clone());
                 self.music.on_game_start();
                 // N3：累计启动次数 + 记录上次运行的版本（PCL SystemCount / SystemLastVersion）
@@ -3792,6 +3800,10 @@ impl App {
             }
 
             if let Some(status) = exited {
+                // 在重置前捕获：PCL ModWatcher.vb:168-176 把「窗口从未出现
+                // 就退出」也判为崩溃（最常见的缺库 / Java 不对），
+                // 只看退出码会把它误报成「正常退出」。
+                let window_appeared = self.game_started;
                 self.game = None;
                 self.game_started = false;
                 self.music.on_game_exit();
@@ -3839,11 +3851,21 @@ impl App {
                         )),
                     }
                 }
-                if status.success() {
-                    self.hint_success("游戏已正常退出");
-                } else {
-                    self.hint_error(format!("游戏异常退出：{status}，正在分析日志"));
+                let user_stopped = self.game_stopping_by_user;
+                self.game_stopping_by_user = false;
+                if should_analyze_crash(user_stopped, status.success(), window_appeared) {
+                    let reason = if !window_appeared {
+                        "游戏窗口尚未出现就退出了"
+                    } else {
+                        "游戏异常退出"
+                    };
+                    self.hint_error(format!("{reason}（{status}），正在分析日志"));
+                    self.log(format!("崩溃判定：{reason}"));
                     self.analyze_crash();
+                } else if user_stopped {
+                    self.hint_success("游戏已结束");
+                } else {
+                    self.hint_success("游戏已正常退出");
                 }
                 self.log(format!("游戏进程结束：{status}"));
                 // PCL LaunchArgumentVisible：退出后按设置恢复 / 关闭启动器
@@ -3852,7 +3874,7 @@ impl App {
                 // TriggerLauncherShutdown 时才关），我们没有该触发源。
                 if matches!(
                     exit_visibility_action(self.launcher_visible_mode),
-                    VisibilityAction::Hide
+                    VisibilityAction::Restore
                 ) {
                     self.pending_restore = true;
                 }
@@ -5193,6 +5215,23 @@ impl App {
     }
 }
 
+/// 游戏退出是否算崩溃（PCL ModWatcher.vb:168-176）。
+///
+/// 两条规则：①窗口从未出现 → 一定是崩溃（哪怕退出码 0）；
+/// ②窗口出现过但退出码非 0 → 崩溃；否则正常关闭。
+pub(crate) fn game_exit_is_crash(success: bool, window_appeared: bool) -> bool {
+    !window_appeared || !success
+}
+
+/// 用户主动点「结束游戏」时，SIGKILL 造成的非 0 退出码不算崩溃。
+pub(crate) fn should_analyze_crash(
+    user_stopped: bool,
+    success: bool,
+    window_appeared: bool,
+) -> bool {
+    !user_stopped && game_exit_is_crash(success, window_appeared)
+}
+
 /// PCL `VersionServerLogin` 五档的登录方式校验。
 ///
 /// 档 3/4 是「服务器要求统一通行证 / Authlib-Injector 认证」，
@@ -5493,6 +5532,48 @@ mod tests {
         assert!(login_mode_mismatch(3, "mojang", false));
         assert!(login_mode_mismatch(4, "legacy", false));
         assert!(login_mode_mismatch(3, "msa", false));
+    }
+
+    #[test]
+    fn game_exit_crash_rules_match_pcl() {
+        use super::game_exit_is_crash;
+        // 窗口出现过 + 退出成功 → 正常
+        assert!(!game_exit_is_crash(true, true));
+        // 窗口出现过 + 非 0 退出码 → 崩溃
+        assert!(game_exit_is_crash(false, true));
+        // 窗口从未出现 → 即使退出码 0 也算崩溃（缺库/Java 不对）
+        assert!(game_exit_is_crash(true, false));
+        assert!(game_exit_is_crash(false, false));
+    }
+
+    #[test]
+    fn exit_visibility_action_is_wired_to_restore() {
+        use super::{exit_visibility_action, VisibilityAction};
+        // 防止再次出现「函数返回 Restore、调用处却匹配 Hide」的脱节
+        for mode in [2i64, 3] {
+            assert_eq!(
+                exit_visibility_action(mode),
+                VisibilityAction::Restore,
+                "档 {mode} 应触发窗口恢复"
+            );
+        }
+        assert_eq!(exit_visibility_action(0), VisibilityAction::None);
+        assert_eq!(exit_visibility_action(4), VisibilityAction::None);
+        assert_eq!(exit_visibility_action(5), VisibilityAction::None);
+    }
+
+    #[test]
+    fn user_initiated_stop_never_triggers_crash_analysis() {
+        use super::should_analyze_crash;
+        // 主动结束（SIGKILL，退出码非 0，窗口已出现）不该分析崩溃
+        assert!(!should_analyze_crash(true, false, true));
+        // 主动结束但窗口没出现，也不该分析
+        assert!(!should_analyze_crash(true, true, false));
+        // 正常退出不分析
+        assert!(!should_analyze_crash(false, true, true));
+        // 真崩溃要分析
+        assert!(should_analyze_crash(false, false, true));
+        assert!(should_analyze_crash(false, true, false));
     }
 }
 
