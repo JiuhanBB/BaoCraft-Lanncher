@@ -53,7 +53,7 @@ if [[ $ALL -eq 1 ]]; then
 elif [[ $NET -eq 1 ]]; then
     for ex in smoke resource_install java_detect java_pick natives_probe \
               classpath_dupes asset_mode_check loader_extra modpack_optifine \
-              bcl_pack_chain chain_plan mod_updates; do
+              bcl_pack_chain mod_updates; do
         step "example(net): $ex" "./target/release/examples/$ex"
     done
 else

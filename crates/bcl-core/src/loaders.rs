@@ -753,7 +753,10 @@ async fn install_optifine(
             {"name": "net.minecraft:launchwrapper:1.12"}
         ]
     });
-    let tweak = "optifine.OptiFineTweaker";
+    // PCL ModLaunch.vb:1452-1465：Forge / LiteLoader 之上装 OptiFine 时，
+    // `OptiFineTweaker` 是错的，必须用 `OptiFineForgeTweaker`。
+    let parent_args = parent_json.minecraft_arguments.clone().unwrap_or_default();
+    let tweak = optifine_tweak_class(&parent_args);
     if parent_json.minecraft_arguments.is_some() {
         json["minimumLauncherVersion"] = serde_json::json!(18);
         json["minecraftArguments"] = serde_json::json!(format!(
@@ -945,6 +948,26 @@ pub fn root_version_of(id: &str) -> String {
     current
 }
 
+/// 选 OptiFine 的 TweakClass。
+///
+/// PCL `ModLaunch.vb:1452-1465`：Forge / LiteLoader 之上叠 OptiFine 时，
+/// `OptiFineTweaker`（纯 OptiFine 版）会**自己再追加** `--version` /
+/// `--gameDir` / `--assetsDir`，与启动器传进来的重复，joptsimple 直接抛
+/// `MultipleArgumentsForOptionException`，游戏在 `Launching wrapped minecraft`
+/// 之后立刻退出。必须用 `OptiFineForgeTweaker`（且放在参数末尾）。
+///
+/// 判定依据：父版本的 `minecraftArguments` 里已经有别的 Tweaker。
+pub fn optifine_tweak_class(parent_args: &str) -> &'static str {
+    let lower = parent_args.to_lowercase();
+    let has_other_tweaker = lower.contains("--tweakclass") && !lower.contains("optifine")
+        || lower.contains("liteloader");
+    if has_other_tweaker {
+        "optifine.OptiFineForgeTweaker"
+    } else {
+        "optifine.OptiFineTweaker"
+    }
+}
+
 /// 安装任意加载器。
 pub async fn install(
     client: &HttpClient,
@@ -1121,5 +1144,22 @@ mod tests {
             build: LiteLoaderBuild::default(),
         };
         assert_eq!(empty.version(), "1.12.2");
+    }
+
+    #[test]
+    fn optifine_tweak_class_depends_on_parent_loader() {
+        // 纯 OptiFine（父版本是原版）→ OptiFineTweaker
+        assert_eq!(
+            optifine_tweak_class("--username ${auth_player_name} --version ${version_name}"),
+            "optifine.OptiFineTweaker"
+        );
+        // Forge 之上 → 必须用 OptiFineForgeTweaker
+        let forge = "--username ${auth_player_name} --tweakClass net.minecraftforge.fml.common.launcher.FMLTweaker --versionType Forge";
+        assert_eq!(optifine_tweak_class(forge), "optifine.OptiFineForgeTweaker");
+        // LiteLoader 之上同理
+        assert_eq!(
+            optifine_tweak_class("--tweakClass com.mumfrey.liteloader.launch.LiteLoaderTweaker"),
+            "optifine.OptiFineForgeTweaker"
+        );
     }
 }

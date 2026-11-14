@@ -9,7 +9,12 @@ use std::time::{Duration, Instant};
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let version = std::env::args().nth(1).unwrap_or_else(|| "1.12.2".into());
-    let dir = std::env::temp_dir().join("bcl-install-test");
+    // 第二个参数可以指定游戏目录（默认用 install 例子的目录），
+    // 这样也能验证整合包装出来的实例。
+    let dir = std::env::args()
+        .nth(2)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("bcl-install-test"));
     std::env::set_var("BCL_GAME_DIR", &dir);
 
     let has_display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();

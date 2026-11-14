@@ -440,6 +440,18 @@ pub fn build_plan(
     }
 
     let natives_dir = instance.dir.join("natives");
+
+    // 启动前保证 natives 已解压（对应 PCL 的 McLaunchNatives）。
+    //
+    // 原版实例由 Installer::install_version 解压过，但"链式实例 / 整合包装出来的
+    // 实例"只有一份 json，natives 目录是空的 —— 而 -Djava.library.path 指向的
+    // 正是这里，于是 LWJGL2 报 `no lwjgl64 in java.library.path`、Forge 在
+    // `Launching wrapped minecraft` 之后立刻退出。这个 bug 只影响非原版实例。
+    if !natives_populated(&natives_dir) {
+        crate::install::extract_natives(json, &natives_dir)
+            .context("解压 natives 失败（游戏需要的 .so/.dll 不在库目录里）")?;
+    }
+
     let assets_index = json
         .asset_index
         .as_ref()
@@ -797,6 +809,22 @@ impl Substitution {
         }
         out
     }
+}
+
+/// natives 目录里是否已经有原生库（.so / .dll / .dylib / .jnilib）。
+fn natives_populated(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir)
+        .ok()
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                e.path()
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| matches!(x, "so" | "dll" | "dylib" | "jnilib"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -1664,5 +1692,24 @@ mod tests {
         assert!(!started("[12:00:00] [main/INFO]: Loading 42 mods:"));
         assert!(!started("[12:00:00] [main/INFO]: Done (3.2s)!"));
         assert!(!looks_like_started(&[]));
+    }
+
+    #[test]
+    fn natives_populated_detects_only_real_libs() {
+        let dir = std::env::temp_dir().join(format!("bcl-natpop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 空目录 / 只有占位文件 → 没准备好
+        assert!(!natives_populated(&dir));
+        std::fs::write(dir.join("README.txt"), b"x").unwrap();
+        assert!(!natives_populated(&dir));
+        // 有 .so → 已准备好
+        std::fs::write(dir.join("liblwjgl64.so"), b"x").unwrap();
+        assert!(natives_populated(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        // 不存在的目录也算没准备好
+        assert!(!natives_populated(&std::path::PathBuf::from(
+            "/tmp/bcl-no-such-natives-dir"
+        )));
     }
 }
