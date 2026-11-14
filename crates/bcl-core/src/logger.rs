@@ -61,6 +61,18 @@ impl FileLogger {
     }
 }
 
+/// 日志行落盘前统一脱敏。
+///
+/// 日志会被用户复制/上传：凡是出现 `accessToken xxx` 或 `--session xxx`
+/// 就在这里打码，避免某处忘了处理（启动命令行就带正版令牌）。
+pub fn sanitize_line(line: &str) -> String {
+    if crate::privacy::needs_mask(line) {
+        crate::privacy::sanitize(line, None, None)
+    } else {
+        line.to_string()
+    }
+}
+
 fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -84,7 +96,10 @@ impl Log for FileLogger {
         };
         let timestamp = chrono::Local::now().format("%H:%M:%S%.3f");
         let target = record.target();
-        let line = format!("[{timestamp}] [{level}] {target}: {}\n", record.args());
+        let line = sanitize_line(&format!(
+            "[{timestamp}] [{level}] {target}: {}\n",
+            record.args()
+        ));
 
         // stderr
         eprint!("{line}");
@@ -154,5 +169,17 @@ mod tests {
         // 清理不会删掉当天的
         logger.cleanup(7);
         assert!(files[0].exists());
+    }
+
+    #[test]
+    fn log_lines_mask_tokens() {
+        let token = "0f3a9b8c7d6e5f4a3b2c1d0e9f8a7b6c";
+        let line = format!("[12:00:00.000] [INFO ] bcl: 启动：java -cp x --accessToken {token} --session {token}\n");
+        let out = sanitize_line(&line);
+        assert!(!out.contains(token), "日志里不应出现完整令牌：{out}");
+        assert!(out.contains("0f3a9"), "应保留首 5 位便于排查：{out}");
+        // 不含令牌的行原样返回
+        let plain = "[12:00:00.000] [INFO ] bcl: 普通日志\n";
+        assert_eq!(sanitize_line(plain), plain);
     }
 }

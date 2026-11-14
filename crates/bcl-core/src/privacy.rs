@@ -102,6 +102,13 @@ pub fn filter_user_name(raw: &str, mask: char) -> String {
     out
 }
 
+/// 快速判断：这段文本里有没有需要打码的内容。
+///
+/// 日志器每条记录都会调用 [`sanitize`]，先做一次廉价的子串检查避免无谓复制。
+pub fn needs_mask(text: &str) -> bool {
+    text.contains("accessToken ") || text.contains("--session ")
+}
+
 /// 一次性脱敏：令牌 + 用户名。
 pub fn sanitize(raw: &str, token: Option<&str>, uuid: Option<&str>) -> String {
     let mut s = filter_access_token(raw, MASK);

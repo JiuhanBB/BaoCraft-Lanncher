@@ -1069,7 +1069,9 @@ impl App {
     }
 
     pub fn log(&mut self, line: impl Into<String>) {
-        self.log.push(line.into());
+        // UI 日志面板里的内容用户会截图/复制，与落盘日志一样先脱敏
+        let line = bcl_core::logger::sanitize_line(&line.into());
+        self.log.push(line);
         if self.log.len() > 1000 {
             self.log.remove(0);
         }
