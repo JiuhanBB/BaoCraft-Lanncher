@@ -42,7 +42,8 @@ done
 # ---- 需要外网的例子 ----
 if [[ $NET -eq 1 ]]; then
     for ex in smoke resource_install java_detect java_pick natives_probe \
-              classpath_dupes asset_mode_check loader_extra modpack_optifine; do
+              classpath_dupes asset_mode_check loader_extra modpack_optifine \
+              bcl_pack_chain; do
         step "example(net): $ex" "./target/release/examples/$ex"
     done
 else

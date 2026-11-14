@@ -540,7 +540,7 @@ fn read_raw_jar_field(json_path: &Path) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-fn read_raw_inherits_from(json_path: &Path) -> Option<String> {
+pub fn read_raw_inherits_from(json_path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(json_path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     value.get("inheritsFrom")?.as_str().map(str::to_string)

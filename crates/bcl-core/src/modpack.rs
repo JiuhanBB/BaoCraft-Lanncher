@@ -361,6 +361,7 @@ pub fn parse(path: &Path) -> Result<ModpackPlan> {
             // 从包里的版本 JSON 推游戏版本；顺带从文件名推断加载器，
             // 这样「导出一个 Forge/Fabric 实例再导入」不会丢加载器。
             let mut loader: Option<String> = None;
+            let mut extra_hint: Vec<String> = Vec::new();
             let mut mc_version: Option<String> = None;
             for n in &candidates {
                 let Some(text) = read_zip_entry(&mut archive, n) else {
@@ -375,19 +376,38 @@ pub fn parse(path: &Path) -> Result<ModpackPlan> {
                     mc_version = ver;
                 }
                 let stem = n.trim_end_matches(".json");
+                let mut found: Vec<String> = Vec::new();
                 for (marker, prefix) in [
-                    ("-forge-", "forge-"),
                     ("-neoforge-", "neoforge-"),
+                    ("-forge-", "forge-"),
                     ("-fabric-", "fabric-loader-"),
                     ("-quilt-", "quilt-loader-"),
                     ("-liteloader-", "liteloader-"),
+                    // 我们装 OptiFine 时的命名是 `1.12.2-OptiFine_HD_U_C5`
+                    ("-optifine_", "optifine-"),
+                    ("-optifine-", "optifine-"),
                 ] {
                     if let Some(idx) = stem.find(marker) {
                         let ver = &stem[idx + marker.len()..];
+                        // 多级加载器（Forge + OptiFine）时，名字后面的部分属于下一级，
+                        // 这里按已知标记切一刀，避免把 `HD_U_C5` 之外的尾巴带进来
+                        let ver = ver
+                            .split('-')
+                            .take_while(|seg| {
+                                !seg.is_empty()
+                                    && !seg.to_lowercase().starts_with("forge")
+                                    && !seg.to_lowercase().starts_with("optifine")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("-");
                         if !ver.is_empty() {
-                            loader = Some(format!("{prefix}{ver}"));
+                            found.push(format!("{prefix}{ver}"));
                         }
                     }
+                }
+                if let Some(first) = found.first() {
+                    loader = Some(first.clone());
+                    extra_hint.extend(found.into_iter().skip(1));
                 }
             }
             return Ok(ModpackPlan {
@@ -398,7 +418,7 @@ pub fn parse(path: &Path) -> Result<ModpackPlan> {
                     author: meta["author"].as_str().unwrap_or("").to_string(),
                     mc_version,
                     loader,
-                    extra_loaders: Vec::new(),
+                    extra_loaders: extra_hint,
                     java_args: String::new(),
                     game_args: String::new(),
                     file_count: 0,
@@ -1059,6 +1079,35 @@ mod tests {
         assert!(
             !dest.join("1.16.5.json").exists(),
             "版本 JSON 不该被还原（会重新生成）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bcl_import_infers_loader_chain_from_filename() {
+        let dir = std::env::temp_dir().join(format!("bcl-mpchain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("pack.zip");
+        // 真实装出来的 OptiFine 实例名字长这样；Forge + OptiFine 时名字里有两个标记
+        write_zip(
+            &zip_path,
+            &[
+                ("bcl-export.json", r#"{"name":"混合包","version":"1"}"#),
+                (
+                    "1.12.2-forge-14.23.5.2859-optifine-HD_U_G5.json",
+                    r#"{"id":"1.12.2-forge-14.23.5.2859-optifine-HD_U_G5","inheritsFrom":"1.12.2"}"#,
+                ),
+                ("mods/a.jar", "jar"),
+            ],
+        );
+        let info = parse(&zip_path).unwrap().info.unwrap();
+        assert_eq!(info.mc_version.as_deref(), Some("1.12.2"));
+        assert_eq!(info.loader.as_deref(), Some("forge-14.23.5.2859"));
+        assert_eq!(
+            info.extra_loaders,
+            vec!["optifine-HD_U_G5".to_string()],
+            "第二级加载器要进 extra_loaders"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

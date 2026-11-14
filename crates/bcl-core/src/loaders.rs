@@ -668,15 +668,16 @@ pub fn optifine_needs_installer(mc_version: &str) -> bool {
 async fn install_optifine(
     client: &HttpClient,
     mc_version: &str,
+    root_mc: &str,
     entry: &OptiFineEntry,
     task: &Task,
     cancel: &CancelToken,
 ) -> Result<String> {
-    if optifine_needs_installer(mc_version) {
+    if optifine_needs_installer(root_mc) {
         anyhow::bail!(
             "OptiFine {} 起只提供图形安装器，无法自动安装；请手动下载并运行安装器，\
              或改用同类 Mod（如 Iris + Sodium）",
-            mc_version
+            root_mc
         );
     }
     let parent_dir = PATHS.version_dir(mc_version);
@@ -839,6 +840,7 @@ pub async fn list_liteloader(
 async fn install_liteloader(
     client: &HttpClient,
     mc_version: &str,
+    root_mc: &str,
     entry: &LiteLoaderEntry,
     task: &Task,
     cancel: &CancelToken,
@@ -866,7 +868,7 @@ async fn install_liteloader(
     if !lib_path.is_file() {
         let urls = vec![
             format!(
-                "https://bmclapi2.bangbang93.com/liteloader/download?file={}&mcversion={mc_version}",
+                "https://bmclapi2.bangbang93.com/liteloader/download?file={}&mcversion={root_mc}",
                 entry.build.file
             ),
             format!(
@@ -924,6 +926,25 @@ async fn install_liteloader(
     Ok(id)
 }
 
+/// 沿 `inheritsFrom` 找到最根部的原版版本 id。
+///
+/// 装第二级加载器（Forge 之上的 OptiFine / LiteLoader）时，查列表与拼下载地址
+/// 必须用原版版本号，否则会拿 `1.12.2-forge-x` 去查，永远查不到。
+pub fn root_version_of(id: &str) -> String {
+    let mut current = id.to_string();
+    for _ in 0..8 {
+        let path = PATHS.version_dir(&current).join(format!("{current}.json"));
+        let Some(parent) = crate::instance::read_raw_inherits_from(&path) else {
+            break;
+        };
+        if parent.is_empty() {
+            break;
+        }
+        current = parent;
+    }
+    current
+}
+
 /// 安装任意加载器。
 pub async fn install(
     client: &HttpClient,
@@ -960,24 +981,33 @@ pub async fn install(
             .await
         }
         LoaderType::OptiFine => {
-            let list = list_optifine(client, mc_version, cancel).await?;
+            // 多级加载器时 mc_version 可能是 `1.12.2-forge-x`：
+            // 查列表 / 下文件要用**根版本**（1.12.2），
+            // 而 inheritsFrom 仍指向父实例。
+            let root = root_version_of(mc_version);
+            let list = list_optifine(client, &root, cancel).await?;
             let entry = list
                 .iter()
                 .find(|e| e.version() == loader_version || e.patch == loader_version)
                 .ok_or_else(|| {
-                    anyhow::anyhow!("OptiFine {mc_version} 没有版本 {loader_version}")
+                    anyhow::anyhow!(
+                        "OptiFine {root} 没有版本 {loader_version}（父实例 {mc_version}）"
+                    )
                 })?;
-            install_optifine(client, mc_version, entry, task, cancel).await
+            install_optifine(client, mc_version, &root, entry, task, cancel).await
         }
         LoaderType::LiteLoader => {
-            let list = list_liteloader(client, mc_version, cancel).await?;
+            let root = root_version_of(mc_version);
+            let list = list_liteloader(client, &root, cancel).await?;
             let entry = list
                 .iter()
                 .find(|e| e.version() == loader_version)
                 .ok_or_else(|| {
-                    anyhow::anyhow!("LiteLoader {mc_version} 没有版本 {loader_version}")
+                    anyhow::anyhow!(
+                        "LiteLoader {root} 没有版本 {loader_version}（父实例 {mc_version}）"
+                    )
                 })?;
-            install_liteloader(client, mc_version, entry, task, cancel).await
+            install_liteloader(client, mc_version, &root, entry, task, cancel).await
         }
         LoaderType::Vanilla => anyhow::bail!("原版不需要安装加载器"),
     }
