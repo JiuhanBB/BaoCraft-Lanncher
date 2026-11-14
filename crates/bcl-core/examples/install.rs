@@ -81,6 +81,13 @@ async fn main() -> anyhow::Result<()> {
             if libs == 0 {
                 anyhow::bail!("依赖库为空");
             }
+            anyhow::ensure!(libs >= 20, "依赖库只有 {libs} 个，明显没下全");
+            let jar_size = std::fs::metadata(version_dir.join(format!("{version}.jar")))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            anyhow::ensure!(jar_size > 1_000_000, "客户端 jar 只有 {jar_size} 字节");
+            let objects = count_files_recursive(&objects_dir);
+            anyhow::ensure!(objects >= 100, "资源对象只有 {objects} 个，资源没下全");
 
             // 顺手验证一下启动参数能不能拼出来（不真正启动）
             println!("\n=== 启动参数预览 ===");
@@ -104,6 +111,33 @@ async fn main() -> anyhow::Result<()> {
                     println!("classpath：{} 项", plan.classpath.len());
                     let cmd = plan.to_command_line();
                     println!("命令：{}…", &cmd[..cmd.len().min(300)]);
+
+                    // 真正能启动的前提：classpath 里每一项都存在，
+                    // 且参数里没有残留的 ${...} 占位符。
+                    anyhow::ensure!(!plan.classpath.is_empty(), "classpath 为空");
+                    let missing: Vec<String> = plan
+                        .classpath
+                        .iter()
+                        .filter(|p| !p.is_file())
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    anyhow::ensure!(
+                        missing.is_empty(),
+                        "classpath 里有不存在的文件：{missing:?}"
+                    );
+                    anyhow::ensure!(
+                        !cmd.contains("${"),
+                        "启动参数里仍有未替换的占位符：{}",
+                        &cmd[..cmd.len().min(300)]
+                    );
+                    anyhow::ensure!(
+                        plan.classpath.iter().any(|p| p == &jar),
+                        "classpath 里没有客户端 jar"
+                    );
+                    println!(
+                        "✓ classpath {} 项全部存在，参数已完全替换",
+                        plan.classpath.len()
+                    );
                 }
                 None => println!("未找到 Java，跳过参数预览"),
             }
