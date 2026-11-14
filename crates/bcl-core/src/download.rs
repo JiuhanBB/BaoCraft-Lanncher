@@ -642,7 +642,13 @@ impl ChunkFetcher {
                     }
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(400 * (attempt as u64 + 1))).await;
+            let rate_limited = last_err.as_ref().map(is_rate_limited).unwrap_or(false);
+            let wait_ms = if rate_limited {
+                1000u64 << attempt.min(4)
+            } else {
+                400 * (attempt as u64 + 1)
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("下载失败：{}", file.local.display())))
     }
@@ -857,9 +863,30 @@ async fn fetch_range(
                 }
             }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(300 * (attempt as u64 + 1))).await;
+        // 429/限流需要比普通网络抖动更长的退避：固定 300ms 递增
+        // 在 BMCLAPI 限流时几乎必然三次全失败（实测），改为指数 1/2/4s。
+        let rate_limited = last_err.as_ref().map(is_rate_limited).unwrap_or(false);
+        let wait_ms = if rate_limited {
+            1000u64 << attempt.min(4)
+        } else {
+            300 * (attempt as u64 + 1)
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
     }
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("分片下载失败")))
+}
+
+/// 错误是否为 HTTP 429 / 限流（需要更长退避）。
+pub fn is_rate_limited(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}").to_ascii_lowercase();
+    text.contains("429")
+        || text.contains("too many requests")
+        || text.contains("rate limit")
+        // 5xx（含 CDN 的 522/524 超时）也是「稍后重试」类，
+        // 固定 300ms 递增几乎必然三次全失败
+        || text.contains("http 5")
+        || text.contains("522")
+        || text.contains("524")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1052,5 +1079,19 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = server.join();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_rate_limit_errors() {
+        assert!(is_rate_limited(&anyhow::anyhow!(
+            "HTTP 429 Too Many Requests"
+        )));
+        assert!(is_rate_limited(&anyhow::anyhow!("429")));
+        assert!(is_rate_limited(&anyhow::anyhow!("rate limit exceeded")));
+        assert!(is_rate_limited(&anyhow::anyhow!("HTTP 500")));
+        assert!(is_rate_limited(&anyhow::anyhow!(
+            "HTTP 522 <unknown status code>"
+        )));
+        assert!(!is_rate_limited(&anyhow::anyhow!("tls handshake eof")));
     }
 }

@@ -18,7 +18,10 @@ const MC: &str = "1.20.1";
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let game = PathBuf::from("/tmp/bcl-launch-fabric");
-    let _ = std::fs::remove_dir_all(&game);
+    // 不删目录：让 install_version 复用已下载且校验通过的文件。
+    // --all 会反复跑这个例子，每次全量重下几百 MB 极易触发镜像限流，
+    // 而"命中缓存"本身就是产品要验证的行为之一。
+    std::fs::create_dir_all(&game)?;
     std::env::set_var("BCL_GAME_DIR", &game);
 
     let has_display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();

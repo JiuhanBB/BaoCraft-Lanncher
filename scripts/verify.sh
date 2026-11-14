@@ -47,13 +47,14 @@ step_net() {
         return
     fi
     # 只在输出像网络错误时重试（确定性断言失败绝不重试）。
-    # 最多 2 次，间隔 3s/6s：Mojang 端点偶发连续两次 TLS 中断，
-    # 单次重试曾让整轮 20 分钟的长跑白费。
-    local is_net='请求失败|timed out|TLS|Connection|GnuTLS|网络|error sending request|dns error|退出码 1：|安装失败'
+    # 模式要覆盖 HTTP 429 限流 —— 之前漏了它，导致限流期间
+    # launch_fabric / launch_forge 根本没被重试就判失败。
+    # 最多 3 次，退避 15s/30s/45s：限流需要比瞬时 TLS 中断更久恢复。
+    local is_net='请求失败|timed out|TLS|Connection|GnuTLS|网络|error sending request|dns error|退出码 1：|安装失败|429|Too Many Requests|handshake eof'
     local attempt=1
-    while [[ $attempt -le 2 ]] && grep -qE "$is_net" "$log"; do
+    while [[ $attempt -le 3 ]] && grep -qE "$is_net" "$log"; do
         printf '\033[33m网络抖动，第 %s 次重试：%s\033[0m\n' "$attempt" "$name"
-        sleep $((attempt * 3))
+        sleep $((attempt * 15))
         if "$@" >"$log" 2>&1; then
             cat "$log"
             pass=$((pass + 1))

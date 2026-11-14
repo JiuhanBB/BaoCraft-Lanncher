@@ -20,7 +20,10 @@ const OPTIFINE: &str = "HD_U_C5";
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let game = PathBuf::from("/tmp/bcl-launch-forge");
-    let _ = std::fs::remove_dir_all(&game);
+    // 不删目录：让 install_version 复用已下载且校验通过的文件。
+    // --all 会反复跑这个例子，每次全量重下几百 MB 极易触发镜像限流，
+    // 而"命中缓存"本身就是产品要验证的行为之一。
+    std::fs::create_dir_all(&game)?;
     std::env::set_var("BCL_GAME_DIR", &game);
 
     let has_display = std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok();
@@ -66,33 +69,51 @@ async fn main() -> anyhow::Result<()> {
         println!("跳过：没有 Java 8，无法运行 Forge 安装器");
         return Ok(());
     };
-    println!("=== 装 Forge {FORGE}（Java {}）===", java.major);
-    let task = Task::new("装 Forge");
-    let forge_id = loaders::install(
-        &client,
-        Some(&java.path),
-        LoaderType::Forge,
-        MC,
-        FORGE,
-        &task,
-        &cancel,
-    )
-    .await?;
-    println!("Forge 实例：{forge_id}");
+    let forge_id = format!("{MC}-forge-{FORGE}");
+    let chain_id = format!("{forge_id}-OptiFine_{OPTIFINE}");
+    let chain_json = bcl_core::paths::PATHS
+        .version_dir(&chain_id)
+        .join(format!("{chain_id}.json"));
+    let of_jar = game
+        .join("libraries/optifine/OptiFine")
+        .join(OPTIFINE)
+        .join(format!("OptiFine-{OPTIFINE}.jar"));
+    // 上次已装好完整链式实例时跳过安装：Forge installer 每次重跑都会
+    // 重新下它的老库（scala-compiler 等），外部源一波动就前功尽弃。
+    // --all 会反复跑这个例子，这里复用已验证过的产物。
+    if !(chain_json.is_file() && of_jar.is_file()) {
+        println!("=== 装 Forge {FORGE}（Java {}）===", java.major);
+        let task = Task::new("装 Forge");
+        let got = loaders::install(
+            &client,
+            Some(&java.path),
+            LoaderType::Forge,
+            MC,
+            FORGE,
+            &task,
+            &cancel,
+        )
+        .await?;
+        anyhow::ensure!(got == forge_id, "Forge 实例 id 不符：{got}");
+        println!("Forge 实例：{got}");
 
-    // 3) 在 Forge 之上叠 OptiFine（这是 Round 39 修的多级链）
-    println!("=== 装 OptiFine {OPTIFINE} ===");
-    let task = Task::new("装 OptiFine");
-    let chain_id = loaders::install(
-        &client,
-        Some(&java.path),
-        LoaderType::OptiFine,
-        &forge_id,
-        OPTIFINE,
-        &task,
-        &cancel,
-    )
-    .await?;
+        // 3) 在 Forge 之上叠 OptiFine（这是 Round 39 修的多级链）
+        println!("=== 装 OptiFine {OPTIFINE} ===");
+        let task = Task::new("装 OptiFine");
+        let got = loaders::install(
+            &client,
+            Some(&java.path),
+            LoaderType::OptiFine,
+            &forge_id,
+            OPTIFINE,
+            &task,
+            &cancel,
+        )
+        .await?;
+        anyhow::ensure!(got == chain_id, "链式实例 id 不符：{got}");
+    } else {
+        println!("复用已装好的链式实例：{chain_id}");
+    }
     println!("链式实例：{chain_id}");
 
     let chain_dir = bcl_core::paths::PATHS.version_dir(&chain_id);
