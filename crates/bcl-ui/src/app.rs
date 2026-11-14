@@ -3134,14 +3134,11 @@ impl App {
 
         // E8：按版本限制登录方式（PCL VersionServerLogin 五档）
         let login_mode = inst.load_settings().get_i64("VersionServerLogin", 0);
-        let is_premium = self.auth.user_type == "msa" || self.auth.user_type == "mojang";
-        let is_offline = self.auth.user_type == "legacy";
-        let mismatch = match login_mode {
-            1 => !is_premium,                         // 仅正版
-            2 => !is_offline,                         // 仅离线
-            3 | 4 => self.auth.user_type != "mojang", // 统一通行证 / 第三方
-            _ => false,
-        };
+        let mismatch = login_mode_mismatch(
+            login_mode,
+            &self.auth.user_type,
+            !self.third_jvm_args.is_empty(),
+        );
         if mismatch {
             self.launch_error = Some(format!(
                 "{} 的登录方式被限制为「{}」，当前账号是「{}」。\n\
@@ -3153,12 +3150,10 @@ impl App {
                     3 => "统一通行证",
                     _ => "第三方认证",
                 },
-                if is_premium {
-                    "正版"
-                } else if is_offline {
-                    "离线"
-                } else {
-                    "其它"
+                match self.auth.user_type.as_str() {
+                    "msa" | "mojang" => "正版/第三方",
+                    "legacy" => "离线",
+                    _ => "其它",
                 }
             ));
             return;
@@ -3325,8 +3320,20 @@ impl App {
             gc,
             gc_java_major: java.major,
             title,
-            window_width: self.settings.get_i64("LaunchArgumentWindowWidth").max(320) as u32,
-            window_height: self.settings.get_i64("LaunchArgumentWindowHeight").max(240) as u32,
+            window_width: {
+                let mode = self.settings.get_i64("LaunchArgumentWindowType");
+                let (lw, _lh) = self.launcher_size();
+                window_size_for_mode(mode, self.settings.get_i64("LaunchArgumentWindowWidth"), lw)
+            },
+            window_height: {
+                let mode = self.settings.get_i64("LaunchArgumentWindowType");
+                let (_lw, lh) = self.launcher_size();
+                window_size_for_mode_height(
+                    mode,
+                    self.settings.get_i64("LaunchArgumentWindowHeight"),
+                    lh,
+                )
+            },
             fullscreen: self.settings.get_i64("LaunchArgumentWindowType") == 0,
             maximized: self.settings.get_i64("LaunchArgumentWindowType") == 4,
             custom_info: {
@@ -3425,10 +3432,15 @@ impl App {
                 // 3 隐藏退出后重开 / 4 最小化 / 5 保持不变
                 let visible = self.settings.get_i64("LaunchArgumentVisible").clamp(0, 5);
                 self.launcher_visible_mode = visible;
-                if visible == 4 {
-                    self.pending_minimize = true;
-                } else if visible == 0 || visible == 2 || visible == 3 {
-                    self.pending_hide = true;
+                // PCL ModLaunch.vb:2196-2212：
+                //   0 直接关闭 / 2,3 隐藏 / 4 最小化 / 5 不变
+                // 注意 GameProcess 没有 kill_on_drop，关窗口不会杀游戏，
+                // 所以档 0 可以安全地在启动后立刻关。
+                match visibility_action(visible) {
+                    VisibilityAction::Close => self.pending_close = true,
+                    VisibilityAction::Hide => self.pending_hide = true,
+                    VisibilityAction::Minimize => self.pending_minimize = true,
+                    VisibilityAction::None | VisibilityAction::Restore => {}
                 }
             }
             Err(e) => {
@@ -3835,10 +3847,14 @@ impl App {
                 }
                 self.log(format!("游戏进程结束：{status}"));
                 // PCL LaunchArgumentVisible：退出后按设置恢复 / 关闭启动器
-                match self.launcher_visible_mode {
-                    0 | 2 => self.pending_close = true,
-                    3 => self.pending_restore = true,
-                    _ => {}
+                // 档 0 在启动时已经关了窗口，通常走不到这里。
+                // 档 2：PCL ModWatcher.vb:43-52 默认恢复窗口（只有
+                // TriggerLauncherShutdown 时才关），我们没有该触发源。
+                if matches!(
+                    exit_visibility_action(self.launcher_visible_mode),
+                    VisibilityAction::Hide
+                ) {
+                    self.pending_restore = true;
                 }
                 // N7：旧的「启动后关闭启动器」开关（LaunchAutoClose）仍然生效
                 if self.settings.get_bool("LaunchAutoClose") {
@@ -5163,6 +5179,87 @@ impl eframe::App for App {
     }
 }
 
+impl App {
+    /// 当前启动器窗口的物理尺寸（档 2 用）。
+    fn launcher_size(&self) -> (i64, i64) {
+        if let Some(ctx) = &self.last_ctx {
+            let size = ctx.content_rect().size();
+            return (size.x.round() as i64, size.y.round() as i64);
+        }
+        (
+            self.settings.get_i64("WindowWidth"),
+            self.settings.get_i64("WindowHeight"),
+        )
+    }
+}
+
+/// PCL `VersionServerLogin` 五档的登录方式校验。
+///
+/// 档 3/4 是「服务器要求统一通行证 / Authlib-Injector 认证」，
+/// 不是限制为某种 user_type。第三方登录成功后 BCL 的 user_type 是
+/// `mojang` 且 `third_jvm_args` 非空，之前写成 `!= "mojang"` 是反的，
+/// 会错误拦截几乎所有用户。
+pub(crate) fn login_mode_mismatch(mode: i64, user_type: &str, has_third_auth: bool) -> bool {
+    let is_msa = user_type == "msa";
+    let is_offline = user_type == "legacy";
+    match mode {
+        1 => !is_msa,                                        // 仅正版（微软）
+        2 => !is_offline,                                    // 仅离线
+        3 | 4 => !(user_type == "mojang" && has_third_auth), // 统一通行证 / Authlib
+        _ => false,
+    }
+}
+
+/// PCL `LaunchArgumentWindowType` 档 2：与启动器窗口尺寸一致，
+/// 高度再减去标题栏（PCL ModLaunch.vb:1546-1556 用 29.5px @96DPI）。
+pub(crate) fn window_size_for_mode(mode: i64, custom_w: i64, launcher_w: i64) -> u32 {
+    let w = match mode {
+        2 => launcher_w.max(320),
+        3 => custom_w.max(100),
+        _ => 854,
+    };
+    (w.max(320) as u32).min(7680)
+}
+
+pub(crate) fn window_size_for_mode_height(mode: i64, custom_h: i64, launcher_h: i64) -> u32 {
+    let h = match mode {
+        2 => launcher_h.saturating_sub(30).max(240),
+        3 => custom_h.max(100),
+        _ => 480,
+    };
+    (h.max(240) as u32).min(4320)
+}
+
+/// 启动后启动器可见性动作（PCL `LaunchArgumentVisible`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VisibilityAction {
+    Close,
+    Hide,
+    Minimize,
+    None,
+    /// 游戏退出后恢复窗口
+    Restore,
+}
+
+/// 启动时的分档动作（PCL ModLaunch.vb:2196-2212）。
+pub(crate) fn visibility_action(mode: i64) -> VisibilityAction {
+    match mode {
+        0 => VisibilityAction::Close,
+        2 | 3 => VisibilityAction::Hide,
+        4 => VisibilityAction::Minimize,
+        _ => VisibilityAction::None,
+    }
+}
+
+/// 游戏退出时，哪些档位需要把隐藏的窗口恢复回来
+/// （PCL ModWatcher.vb:43-52：档 2/3 恢复）。
+pub(crate) fn exit_visibility_action(mode: i64) -> VisibilityAction {
+    match mode {
+        2 | 3 => VisibilityAction::Restore,
+        _ => VisibilityAction::None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 小部件
 // ---------------------------------------------------------------------------
@@ -5341,6 +5438,61 @@ mod tests {
     fn april_fools_versions_are_visible() {
         assert!(VersionFilter::Snapshot.matches("20w14infinite", "snapshot"));
         assert!(VersionFilter::Old.matches("20w14infinite", "snapshot"));
+    }
+
+    #[test]
+    fn visibility_modes_match_pcl() {
+        use super::{exit_visibility_action, visibility_action, VisibilityAction};
+        // 启动后：0 关闭 / 2,3 隐藏 / 4 最小化 / 5 不变
+        assert_eq!(visibility_action(0), VisibilityAction::Close);
+        assert_eq!(visibility_action(2), VisibilityAction::Hide);
+        assert_eq!(visibility_action(3), VisibilityAction::Hide);
+        assert_eq!(visibility_action(4), VisibilityAction::Minimize);
+        assert_eq!(visibility_action(5), VisibilityAction::None);
+        assert_eq!(visibility_action(99), VisibilityAction::None);
+        // 退出后：2/3 恢复窗口；档 0 启动时已关，不再二次处理
+        assert_eq!(exit_visibility_action(0), VisibilityAction::None);
+        assert_eq!(exit_visibility_action(2), VisibilityAction::Restore);
+        assert_eq!(exit_visibility_action(3), VisibilityAction::Restore);
+        assert_eq!(exit_visibility_action(4), VisibilityAction::None);
+    }
+
+    #[test]
+    fn window_mode_sizes_match_pcl() {
+        use super::{window_size_for_mode, window_size_for_mode_height};
+        // 档 1/5：默认 854x480
+        assert_eq!(window_size_for_mode(1, 1920, 1280), 854);
+        assert_eq!(window_size_for_mode_height(1, 1080, 800), 480);
+        // 档 2：与启动器一致，高度减标题栏
+        assert_eq!(window_size_for_mode(2, 1920, 1280), 1280);
+        assert_eq!(window_size_for_mode_height(2, 1080, 800), 770);
+        // 档 3：自定义
+        assert_eq!(window_size_for_mode(3, 1920, 1280), 1920);
+        assert_eq!(window_size_for_mode_height(3, 1080, 800), 1080);
+        // 档 0/4：兜底默认，且过小值被夹住
+        assert_eq!(window_size_for_mode(0, 100, 100), 854);
+        assert_eq!(window_size_for_mode_height(4, 100, 100), 480);
+        assert_eq!(window_size_for_mode_height(2, 100, 100), 240);
+    }
+
+    #[test]
+    fn login_mode_matching_rules() {
+        use super::login_mode_mismatch;
+        // 档 0：不限制
+        assert!(!login_mode_mismatch(0, "legacy", false));
+        // 档 1：仅微软正版
+        assert!(!login_mode_mismatch(1, "msa", false));
+        assert!(login_mode_mismatch(1, "legacy", false));
+        assert!(login_mode_mismatch(1, "mojang", true));
+        // 档 2：仅离线
+        assert!(!login_mode_mismatch(2, "legacy", false));
+        assert!(login_mode_mismatch(2, "msa", false));
+        // 档 3/4：第三方认证（mojang + javaagent），旧实现写反了
+        assert!(!login_mode_mismatch(3, "mojang", true));
+        assert!(!login_mode_mismatch(4, "mojang", true));
+        assert!(login_mode_mismatch(3, "mojang", false));
+        assert!(login_mode_mismatch(4, "legacy", false));
+        assert!(login_mode_mismatch(3, "msa", false));
     }
 }
 
