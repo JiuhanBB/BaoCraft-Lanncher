@@ -26,7 +26,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 && widgets::ghost_button(ui, p, "打开模组目录").clicked()
             {
                 if let Some(inst) = app.current_instance() {
-                    let dir = inst.mods_dir();
+                    let mode = app.settings.get_i64("LaunchArgumentIndieV2");
+                    let dir = inst.mods_dir_for(mode);
                     std::fs::create_dir_all(&dir).ok();
                     let _ = bcl_core::util::open_folder(&dir);
                 }

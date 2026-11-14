@@ -357,9 +357,22 @@ impl Instance {
         settings.save(&self.dir)
     }
 
-    /// 模组目录。
+    /// 模组目录（版本目录下；供导出等内部用途使用）。
+    ///
+    /// 注意：游戏实际读哪个 mods 取决于版本隔离档位，见
+    /// [`Instance::mods_dir_for`]。UI 里"装/读 Mod"必须用后者。
     pub fn mods_dir(&self) -> PathBuf {
         self.dir.join("mods")
+    }
+
+    /// 游戏实际读取的模组目录 = `PathIndie/mods`（对齐 PCL
+    /// `Instance.PathIndie & "mods\"` 的所有 Mod 操作）。
+    ///
+    /// 之前 `mods_dir()` 永远返回版本目录下的 mods，而 `game_dir()` 在
+    /// 「关闭隔离」档返回共享 `.minecraft` —— 于是 Mod 被装到游戏根本
+    /// 不读的地方，装完看不见。
+    pub fn mods_dir_for(&self, global_mode: i64) -> PathBuf {
+        self.game_dir(global_mode).join("mods")
     }
 
     /// 从 `mainClass` / `id` 里推断加载器。
@@ -810,5 +823,32 @@ mod tests {
         lock.clear();
         assert!(!lock.is_locked("1.12.2"));
         assert!(!lock.is_locked("1.20.1"));
+    }
+
+    #[test]
+    fn mods_dir_follows_isolation_mode() {
+        let dir = std::env::temp_dir().join(format!("bcl-modsfollow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let vdir = dir.join("versions/1.20.1");
+        std::fs::create_dir_all(&vdir).unwrap();
+        let inst = Instance::new("1.20.1", &vdir);
+
+        // 全局模式 0（关闭隔离）→ Mod 目录在共享游戏根下
+        let shared = inst.mods_dir_for(0);
+        assert!(
+            shared.starts_with(crate::paths::PATHS.game.as_path()),
+            "关闭隔离时应指向共享目录，实际 {}",
+            shared.display()
+        );
+        // 全局模式 4（全部隔离）→ 版本目录下
+        let isolated = inst.mods_dir_for(4);
+        assert_eq!(isolated, vdir.join("mods"));
+
+        // 版本级显式开启隔离时，即使全局关闭也走版本目录
+        let mut settings = inst.load_settings();
+        settings.set("VersionArgumentIndieV2", true);
+        inst.save_settings(&settings).unwrap();
+        assert_eq!(inst.mods_dir_for(0), vdir.join("mods"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

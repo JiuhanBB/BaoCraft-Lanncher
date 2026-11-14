@@ -949,7 +949,8 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::ghost_button(ui, p, "打开目录").clicked() {
-                let dir = inst.mods_dir();
+                let mode = app.settings.get_i64("LaunchArgumentIndieV2");
+                let dir = inst.mods_dir_for(mode);
                 std::fs::create_dir_all(&dir).ok();
                 let _ = util::open_folder(&dir);
             }

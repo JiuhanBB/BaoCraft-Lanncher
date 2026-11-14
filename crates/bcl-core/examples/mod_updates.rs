@@ -76,7 +76,8 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    let files: Vec<std::path::PathBuf> = bcl_core::util::list_files(&inst.mods_dir())
+    // 例子自建的实例是隔离的（ mods 在版本目录），显式用档 4 与产品语义一致
+    let files: Vec<std::path::PathBuf> = bcl_core::util::list_files(&inst.mods_dir_for(4))
         .into_iter()
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jar"))
         .collect();

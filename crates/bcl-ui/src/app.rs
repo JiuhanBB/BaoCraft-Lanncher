@@ -1028,7 +1028,8 @@ impl App {
         let Some(inst) = self.instances.get(self.selected) else {
             return;
         };
-        let dir = inst.mods_dir();
+        let mode = self.settings.get_i64("LaunchArgumentIndieV2");
+        let dir = inst.mods_dir_for(mode);
         let tx = self.sender();
         self.rt.spawn(async move {
             let mods = tokio::task::spawn_blocking(move || bcl_core::mods::scan(&dir))
@@ -1401,8 +1402,10 @@ impl App {
         self.mod_updating = true;
         self.mod_updates.clear();
         let tx = self.sender();
+        let mode = self.settings.get_i64("LaunchArgumentIndieV2");
+        let mods_dir = inst.mods_dir_for(mode);
         self.rt.spawn(async move {
-            let dir = inst.mods_dir();
+            let dir = mods_dir;
             // 哈希计算是 CPU/IO 活，丢到阻塞线程池
             let hashed = tokio::task::spawn_blocking(move || {
                 let mut out: Vec<(String, String)> = Vec::new();
@@ -1477,9 +1480,11 @@ impl App {
 
         let _guard = self.rt.enter();
         let task_inner = task.clone();
+        let mode = self.settings.get_i64("LaunchArgumentIndieV2");
+        let mods_dir_for_task = inst.mods_dir_for(mode);
         task.spawn(async move {
             let cancel = task_inner.cancel_token();
-            let mods_dir = inst.mods_dir();
+            let mods_dir = mods_dir_for_task;
             let mut ok = 0usize;
             let mut fail = 0usize;
 
@@ -2435,6 +2440,10 @@ impl App {
         let tx = self.sender();
         let _guard = self.rt.enter();
         let task_inner = task.clone();
+        // 资源/Mod 的落盘目录必须跟着版本隔离档位走（PCL 的 PathIndie），
+        // 传 inst.dir 会在「关闭隔离」时装到游戏读不到的地方。
+        let indie_mode = self.settings.get_i64("LaunchArgumentIndieV2");
+        let resource_root = inst.game_dir(indie_mode);
         task.spawn(async move {
             let cancel = task_inner.cancel_token();
             let result = bcl_core::resources::install(
@@ -2444,7 +2453,7 @@ impl App {
                 &project_id,
                 &inst.mc_version,
                 Some(loader.as_str()),
-                &inst.dir,
+                &resource_root,
                 &task_inner,
                 &cancel,
             )
@@ -2488,9 +2497,11 @@ impl App {
 
         let _guard = self.rt.enter();
         let task_inner = task.clone();
+        let mode = self.settings.get_i64("LaunchArgumentIndieV2");
+        let mods_dir_for_task = inst.mods_dir_for(mode);
         task.spawn(async move {
             let cancel = task_inner.cancel_token();
-            let mods_dir = inst.mods_dir();
+            let mods_dir = mods_dir_for_task;
             let result = modrinth::install(
                 &client,
                 &project_id,
@@ -2709,7 +2720,8 @@ impl App {
             self.hint_error("该版本不支持模组，请换一个 Fabric / Forge 版本");
             return;
         }
-        match bcl_core::mods::install_from_files(&files, &inst.mods_dir()) {
+        let mode = self.settings.get_i64("LaunchArgumentIndieV2");
+        match bcl_core::mods::install_from_files(&files, &inst.mods_dir_for(mode)) {
             Ok(installed) => {
                 self.hint_success(format!("已安装 {} 个模组", installed.len()));
                 self.refresh_mods();
