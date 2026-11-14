@@ -392,8 +392,20 @@ impl CrashReport {
             return "日志中没有发现崩溃迹象。".to_string();
         }
         let mut out = String::new();
-        if self.findings.is_empty() {
-            out.push_str("未能定位具体原因。\n");
+        // 注意：analyze() 定位不到时会塞一条 kind = Unknown 的空结论，
+        // 所以"没有结论"要按「全部都是 Unknown」判断，不能只看 is_empty()。
+        let all_unknown = self.findings.iter().all(|f| f.kind == CrashKind::Unknown);
+        if self.findings.is_empty() || all_unknown {
+            // 定位不到原因时也要给可执行的动作，而不是一句"不知道"
+            out.push_str("未能定位具体原因。可以按顺序试：\n");
+            for tip in [
+                "把「版本设置 → 启动」里的内存调到 2–4 GB（太小会 OOM，太大会分配失败）",
+                "暂时把 mods 目录改名再启动，确认是不是模组冲突",
+                "更新显卡驱动；整合包用户确认用的是整合包自带的 Java",
+                "点「导出错误报告」把结果发到社区或整合包作者处求助",
+            ] {
+                out.push_str(&format!("   - {tip}\n"));
+            }
         } else {
             for (i, f) in self.findings.iter().enumerate() {
                 out.push_str(&format!("{}. {}\n", i + 1, f.kind.title()));
@@ -1684,5 +1696,22 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
         }
         // 正常日志不应误判
         assert!(!looks_like_crash("[12:00:00] [main/INFO]: Done (3.2s)!"));
+    }
+
+    #[test]
+    fn unknown_crash_gives_actionable_tips() {
+        // 能判定为崩溃、但规则表没命中任何特征
+        let text = "---- Minecraft Crash Report ----\nSomething completely unknown\n";
+        let report = analyze(text);
+        assert!(report.is_crash);
+        assert!(
+            report.findings.iter().all(|f| f.kind == CrashKind::Unknown),
+            "{:?}",
+            report.findings
+        );
+        let out = report.to_text();
+        assert!(out.contains("未能定位具体原因"), "{out}");
+        assert!(out.contains("mods 目录改名"), "应给出可执行建议：{out}");
+        assert!(out.contains("导出错误报告"), "{out}");
     }
 }

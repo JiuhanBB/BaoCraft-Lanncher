@@ -321,4 +321,54 @@ mod tests {
         // 但 {version} 这类标记必须生效
         assert_eq!(replace("{version}", &c, None, &vars, false), c.version_name);
     }
+
+    #[test]
+    fn setup_marker_never_leaks_credentials() {
+        let dir = std::env::temp_dir().join(format!("bcl-setupmask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = Arc::new(Settings::load(&dir).unwrap());
+        settings.set("LaunchArgumentWindowWidth", 1280i64);
+        settings.set("LoginMsAccess", "SECRET-TOKEN-VALUE");
+        settings.set("LoginNidePass", "hunter2");
+        settings.set("LoginMsJson", "{\"token\":1}");
+        settings.set("LoginMsUuid", "0000-1111");
+        settings.set("LoginNideEmail", "a@b.c");
+
+        let vars = HashMap::new();
+        let ctx = ctx();
+        // 普通键正常展开
+        assert_eq!(
+            replace(
+                "{setup:LaunchArgumentWindowWidth}",
+                &ctx,
+                Some(&settings),
+                &vars,
+                false
+            ),
+            "1280"
+        );
+        // 令牌类一律空串
+        for key in [
+            "LoginMsAccess",
+            "LoginNidePass",
+            "LoginMsJson",
+            "LoginMsUuid",
+            "LoginNideEmail",
+        ] {
+            let input = format!("{{setup:{key}}}");
+            let got = replace(&input, &ctx, Some(&settings), &vars, false);
+            assert!(got.is_empty(), "{input} 必须展开成空串，实际：{got:?}");
+        }
+        // 敏感值绝不能出现在展开结果里
+        let all = replace(
+            "{setup:LoginMsAccess}{setup:LoginNidePass}",
+            &ctx,
+            Some(&settings),
+            &vars,
+            false,
+        );
+        assert!(all.is_empty(), "{all}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
