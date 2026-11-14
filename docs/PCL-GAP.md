@@ -105,7 +105,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 |---|---|---|
 | F1 | 服务器列表 + SLP Ping | ✅ |
 | F2 | DNS SRV 解析 | ✅ | `server.rs` 纯 Rust UDP DNS（无第三方依赖），真实验证 2b2t.org → connect.2b2t.org:25565、hypixel.net → mc.hypixel.net:25565 |
-| F3 | 邀请码容错 + 服务器页解析入口 | ✅（逻辑部分） | `invite.rs` + 服务器页解析卡片并复制规范化代码；EasyTier 二进制编排仍为计划项 |
+| F3 | 邀请码容错 + 服务器页解析入口 | ✅ | `invite.rs` + 服务器页解析卡片并复制规范化代码；EasyTier 编排（参数/端口/进程/日志/模块下载/清理/实例锁）均已实现并有 22 个 link 单测，**仅真 P2P 双进程互通未验证**（本机无 `CAP_NET_ADMIN` 与 easytier 二进制） |
 | F4 | 剪贴板监听自动询问加入 | ⏭ 开源版本身禁用 |
 
 ### G. 界面 / 个性化
@@ -130,7 +130,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 |---|---|---|
 | H1 | 帮助系统（内置条目 + 用户 JSON + `.helpignore` + 分类卡片 + 加权模糊搜索 + 详情页 + 强制刷新） | ✅ | `help.rs` + 「其他 → 帮助」子页 |
 | H2 | 关于 / 反馈（Issues 入口、日志目录、系统诊断复制） | ✅ | 反馈卡片 + `system_diagnostics` |
-| H3 | 崩溃分析 9 类规则 + 中文建议 + 拖入即分析 + zip 报告导出 | ✅ | `save_zip` 含报告/启动器日志/latest.log/debug.log/最新 3 个崩溃报告 |
+| H3 | 崩溃分析 45 类规则 + 中文建议 + 拖入即分析 + zip 报告导出 | ✅ | `CrashKind` 实际 45 个变体（旧文档写「9 类」是 Round 早期数字）；`save_zip` 含报告/启动器日志/latest.log/debug.log/最新 3 个崩溃报告 + hs_err + mods.txt |
 | H4 | 自动更新 / 公告 / 遥测 | ⏭ 开源版空桩 |
 | H5 | 窗口尺寸 / 最大化记忆 | ✅ | `main.rs` 读、退出写 `WindowWidth/Height/UiWindowMaximized` |
 | H6 | 加权模糊搜索（帮助/Mod） | ✅ | 帮助 0.08 阈值 / Mod 0.35 阈值 |
@@ -534,6 +534,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **筛选后详情与列表不一致** | 用「收藏」筛选或隐藏版本后，右侧详情仍显示列表里看不到的版本 | `clamp_visible_selection`：选中项不在可见集合时跳到第一个可见项；空集合保持原值。单测 3 组 |
 | **CurseForge 搜索/安装只能在环境变量里配 key（功能不可用）** | `resources.rs` 两处都只读 `CURSEFORGE_API_KEY` **环境变量**，界面上没有入口 → 普通用户在下载页永远看不到 CurseForge 结果，安装 CF 资源直接报错。PCL 开源版 `FormMain.xaml.vb:458-460` 明确要求「自行申请 API Key，添加到 ModSecret.vb」，属于**必须补齐**而非可选（跟微软登录 client_id 同类） | ①`curseforge_api_key()` 统一读取：环境变量优先，否则回退设置键 `CurseforgeApiKey`；②设置页新增「CurseForge 搜索」卡片（输入框 + 环境变量优先级提示 + 一键打开申请页）；③帮助中心新增「下载页搜不到 CurseForge 的模组」；④错误信息改为指向设置页。单测验证环境变量优先级 |
 | **⏭ 项复核（Round 70，全部成立）** | 需确认 §5 的 ⏭ 是 PCL 开源版空桩而非我们漏做 | 逐条查源码：`PageOtherTest.MemoryOptimize` 只弹「开源内容中不包含百宝箱功能」空桩；`ModSecret.UpdateCheckByButton` 只弹「该版本中不包含更新功能」；`ModMain.vb:989` 遥测无地址直接 return；`FormMain.xaml.vb:458-460` 官方自列 5 项开源版不可用特性；全仓 grep 无 MSDelta/增量更新实现（出现的 `patch` 均为 OptiFine 补丁号与 Java agent jar）。**结论：⏭ 判定全部成立**。另核对 A15：PCL 用 `ExtractPatch` 释放 `JavaWrapper.jar`/`LwjglUnsafeAgent.jar`，我们无这两个 jar 的合法来源，故只在文件真实存在时注入 LUA、不假装启用 JLW，属环境限制不是代码缺陷 |
+| **覆盖面审计（Round 88）** | 把 §1 的 82 行映射到具体验证手段，确认 69 个 ✅ 中大部分有单测/例子支撑；同时查出两处文档数字过期 | ①`folders.rs`(4 单测) / `homepage.rs`(3) / `help.rs`(5) / `link.rs`(22) / `crash.rs`(28) 等均有覆盖；②F3 仍写「EasyTier 编排为计划项」→ 改为「编排已完成，仅真 P2P 未验证」；③H3 写「崩溃分析 9 类规则」→ 实际 `CrashKind` 有 **45** 个变体，已更正并补上 `save_zip` 新增的 hs_err / mods.txt |
 | **三个任务进度条永久卡住 + 整合包装完不自动选中** | `Msg::Done` 靠 `should_clear_task(task_title, done_title)` **完全相等**才清任务，但三处标题对不上：装加载器（`安装 Fabric 0.20.1` vs `安装 Fabric`）、更新 Mod（`更新 N 个 Mod` vs `更新 Mod`）、导入整合包（`导入 名字` vs `导入整合包`）→ 进度条卡死、后续任务被 `begin_task` 判为"已有任务"取消。另外 `Msg::Done` 只 `refresh_instances()`，扫描回来保持原 selected，用户装完整合包还得自己去列表里找 | ①三处都把 `title` clone 进异步闭包，用**同一个字符串**发 `Msg::Done`；②静态核对全部 9 组 `begin_task` ↔ `Done` 标题一一对应；③新增 `Msg::ModpackInstalled(id)`，成功时设 `pending_version_select` + 持久化 `VersionSelect`，扫描后自动选中新实例（对齐 PCL）；④单测固定 `should_clear_task` 的严格相等语义 |
 | **资源版本列表不区分正式版/测试版** | `modrinth::Version` 反序列化时**丢掉了 API 的 `version_type` 字段**，列表只按发布时间倒序 `take(20)` → 一个项目连发 20 个 alpha 时用户看不到任何稳定版，也无从分辨哪些是测试版。PCL `ModDownloadLib.vb:426` 用 `OrderBy(IsPreview)` 把正式版排前，且每项标注「测试版/正式版」 | ①`Version` 补 `version_type` + `is_preview()`；②`sort_versions` 改为「正式版优先 → 时间倒序」；③下载页每项增加类型标签（测试版用警示色）；④单测：release 排前、预览版间按时间倒序、缺失字段保守当测试版 |
 | **CurseForge Mod 安装不装必需依赖** | `install_from_curseforge` 只取第一个文件下载，`dependencies` 字段完全没读 → 用户装一个需要前置的 CF Mod 后启动必然报 MissingDependency。Modrinth 分支已有 BFS 依赖解析，CF 分支却没有 | 对照 PCL `ResourceVersion.vb:139-145` 确认：`relationType == 3` 才是必需依赖，并排除 `modId 306612`(Fabric API) / `634179`(Quilt API)（由加载器自带）。实现 `cf_required_deps` 纯函数 + `install_cf_mod_with_deps`（BFS、去重、深度≤2、依赖失败只告警不阻断主文件）；`cf_first_file` 被单文件安装与依赖查询共用，避免重复 API 请求。单测覆盖 relationType 过滤、两个 API 排除、无字段/仅可选依赖 |

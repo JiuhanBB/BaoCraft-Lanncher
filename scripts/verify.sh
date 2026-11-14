@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 本地验证脚本（替代 CI）。
 #
-#   ./scripts/verify.sh          # 只跑不依赖外网的检查
+#   ./scripts/verify.sh          # 文档一致性 + 只跑不依赖外网的检查
 #   ./scripts/verify.sh --net    # 额外跑需要联网的例子（下载 / Mojang API）
 #   ./scripts/verify.sh --all    # 再把 target/release/examples 下每个例子都跑一遍
 #
@@ -65,6 +65,7 @@ step_net() {
 }
 
 # ---- 基础门禁 ----
+step "文档 ↔ 代码一致性" ./scripts/audit-gap.sh
 step "cargo fmt --check" cargo fmt --all -- --check
 step "cargo clippy -D warnings" cargo clippy --all-targets -- -D warnings
 step "cargo test --workspace" cargo test --workspace
