@@ -88,16 +88,16 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 
 ### E. 登录
 
-| # | PCL 功能 | BCL 状态 |
-|---|---|---|
-| E1 | 离线登录 + 多账号历史 | ✅ |
-| E2 | 微软设备码登录（自动复制 user_code + 自动打开网页） | ✅ | 自动复制代码 + 打开授权页，失败时复制链接 |
-| E3 | 微软令牌刷新（V2 缓存 + 过期判断） | ✅ | 启动时恢复账号 / 过期静默刷新，refresh/access/uuid/name/expires 全落盘 |
-| E4 | 统一通行证 Nide8 | ✅ | `yggdrasil.rs` 完整 validate/refresh/authenticate 三接口 + `nide8auth.jar` javaagent 注入 |
-| E5 | Authlib-Injector / LittleSkin | ✅ | `authlib-injector.jar` javaagent + prefetched 元数据 + 拖入链接自动配置 + 预设 |
-| E6 | 离线皮肤模型（随机/Steve/Alex） | ✅ | `McSkinSex` XOR 规则 + UUID 末 5 位微调；正版玩家名/自定义皮肤资源包未做 |
-| E7 | 皮肤 2D 预览 / 官方换肤入口 / Steve-Alex 模型 | ✅ | 皮肤原图纹理 + 启动页预览卡片；3D 预览未做 |
-| E8 | 按版本限制登录方式 5 档 | ✅ | 启动前校验，实例设置页可编辑 |
+| #   | PCL 功能                            | BCL 状态 |                                                                                    |
+| --- | --------------------------------- | ------ | ---------------------------------------------------------------------------------- |
+| E1  | 离线登录 + 多账号历史                      | ✅      |                                                                                    |
+| E2  | 微软设备码登录（自动复制 user_code + 自动打开网页）  | ✅      | 自动复制代码 + 打开授权页，失败时复制链接                                                             |
+| E3  | 微软令牌刷新（V2 缓存 + 过期判断）              | ✅      | 启动时恢复账号 / 过期静默刷新，refresh/access/uuid/name/expires 全落盘                              |
+| E4  | 统一通行证 Nide8                       | ✅      | `yggdrasil.rs` 完整 validate/refresh/authenticate 三接口 + `nide8auth.jar` javaagent 注入 |
+| E5  | Authlib-Injector / LittleSkin     | ✅      | `authlib-injector.jar` javaagent + prefetched 元数据 + 拖入链接自动配置 + 预设                  |
+| E6  | 离线皮肤模型（随机/Steve/Alex）             | ✅      | `McSkinSex` XOR 规则 + UUID 末 5 位微调；正版玩家名/自定义皮肤资源包未做                                 |
+| E7  | 皮肤 2D 预览 / 官方换肤入口 / Steve-Alex 模型 | ✅      | 皮肤原图纹理 + 启动页预览卡片；3D 预览未做                                                           |
+| E8  | 按版本限制登录方式 5 档                     | ✅      | 启动前校验，实例设置页可编辑                                                                     |
 
 ### F. 联机
 
@@ -469,6 +469,7 @@ Android UI 后端与 JRE 分发、iOS 可行性、EasyTier 二进制编排、
 | **jar 需求与版本上限冲突** | `pick_java` 用 jar 的 `java_major` 做 `required`，但区间下限来自版本号 → 若 jar 是 Java 21、版本号称最高 8，会给出自相矛盾的错误 | 下限取 `max(版本下限, jar 需求)`；若与上限冲突则以 jar 为准并丢掉上限（打 warning），不再自相矛盾 |
 | **缺 Java 时给错建议** | "无法启动"弹窗统一用 `inst.java_major` 作为建议版本；1.8.9+OptiFine 需要 Java 8 时，它却建议下载 Java 21（等于白装） | `pick_java` 改为返回 `JavaPickError{message, suggested_major}`：上限冲突时建议 `upper-1`（Java 8），其它情况建议 `min`。弹窗的「自动下载 Java」据此装**正确的版本** |
 | **Java 8 能否自动下载** | 未验证过 | 实测 `choose_component(8)` → `jre-legacy`，并**真实下载安装成功**（`~/.local/share/BCL/runtime/jre-legacy/bin/java` → `1.8.0_202`） |
+| **加载器识别只看名字和主类（真 bug）** | `detect_loader` 只拼 `mainClass + id`。整合包装出来的实例会被改名（`链式测试`）、主类变成 `net.minecraft.launchwrapper.Launch` → 被判成**原版**，进而 `modable()` 为 false，连「装 Mod」都被拦住 | 判断依据扩展到**库名 + 启动参数**：`net.minecraftforge:*` / `fabric-loader` / `optifine:OptiFine` / `com.mumfrey:liteloader` / `--tweakClass …FMLTweaker` 等。单测覆盖 Forge（含 OptiFine 链）/ Fabric / 纯 OptiFine / 真原版四种；`examples/chain_plan` 在真实装出的链式实例上断言 `loader=Forge` 且 `modable()` |
 | **多级加载器装不上（真 bug）** | 装第二级加载器时用的是**父实例名**（`1.12.2-forge-14.23.5.2859`）去查 OptiFine/LiteLoader 列表与拼下载地址 → 永远查不到，报「OptiFine 1.12.2-forge-… 没有版本 HD_U_C5」 | 新增 `loaders::root_version_of`（沿 `inheritsFrom` 找到原版 id）：查列表/下载用**根版本**，`inheritsFrom` 仍指向父实例。自封装包也会从文件名推断多级链（`forge` → loader，`optifine` → extra_loaders）。端到端 `examples/bcl_pack_chain`：1.12.2 + Forge 14.23.5.2859 + OptiFine HD_U_C5 **真实装上**（Forge 装完再叠 OptiFine），模组与设置都还原 |
 | **自封装包导入后留下多余版本 JSON** | 导出的包里带着 `<原id>.json`，导入时其实会按 mc_version + 加载器重新生成一份能用的；还原它只会让版本目录里多一个没人引用的文件 | 整包解压时跳过**根级 `*.json` 且不以 `bcl-` 开头**的文件（版本目录里的根级 json 只有 `<id>.json` 与 `bcl-settings.json`，后者保留）。单测验证「设置保留、版本 JSON 不还原」；`examples/export_roundtrip` 解出数量从 4 → 3 |
 | **导出把游戏本体和旧配置一起打包** | ①`<id>.jar` 是几十 MB 的游戏本体，导入时会重新下载，放进去只让包翻倍（PCL 的整合包不含本体）；②版本目录里本来就存着导出配置 `bcl-export.json`，与压缩包根目录的**元数据清单同名** → zip 出现重复条目、导入时可能读到旧配置 | 导出时跳过 `<id>.jar` 与同名 `bcl-export.json`。单测验证「jar 不在包里」「清单只出现一次且内容是本次配置」；`examples/export_roundtrip` 也加了同样的断言 |

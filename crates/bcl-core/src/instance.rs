@@ -356,7 +356,32 @@ impl Instance {
     fn detect_loader(&mut self, json: &VersionJson) {
         let main = json.main_class.clone().unwrap_or_default().to_lowercase();
         let id = self.id.to_lowercase();
-        let hay = format!("{main} {id}");
+        // 只看 mainClass + id 不够：整合包装出来的实例会被改成
+        // `链式测试` 这种名字，主类也变成 launchwrapper，于是被误判成原版
+        // （接着连「装 Mod」都会被拦住）。所以把库名和启动参数也纳入判断。
+        let libs = json
+            .libraries
+            .iter()
+            .map(|l| l.name.to_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let args_text = {
+            let mut t = String::new();
+            if let Some(a) = &json.arguments {
+                for v in a.game.iter().chain(a.jvm.iter()) {
+                    if let Some(s) = v.as_str() {
+                        t.push(' ');
+                        t.push_str(&s.to_lowercase());
+                    }
+                }
+            }
+            if let Some(m) = &json.minecraft_arguments {
+                t.push(' ');
+                t.push_str(&m.to_lowercase());
+            }
+            t
+        };
+        let hay = format!("{main} {id} {libs} {args_text}");
 
         self.loader = if hay.contains("neoforge") {
             LoaderKind::NeoForge
@@ -653,5 +678,52 @@ mod tests {
         std::fs::write(&p, r#"{"id":"x","jar":"  "}"#).unwrap();
         assert_eq!(read_raw_jar_field(&p), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_loader_from_libraries_and_arguments() {
+        // 整合包装出来的实例：id 被改过、主类是 launchwrapper，
+        // 只能靠库名/参数判断加载器
+        let mut inst = Instance::new("我的整合包", Path::new("/tmp/x/我的整合包"));
+        let json: VersionJson = serde_json::from_str(
+            r#"{"id":"我的整合包","mainClass":"net.minecraft.launchwrapper.Launch",
+                "minecraftArguments":"--tweakClass net.minecraftforge.fml.common.launcher.FMLTweaker --tweakClass optifine.OptiFineTweaker",
+                "libraries":[{"name":"net.minecraftforge:forge:1.12.2-14.23.5.2859"}]}"#,
+        )
+        .unwrap();
+        inst.detect_loader(&json);
+        assert_eq!(inst.loader, LoaderKind::Forge, "应识别为 Forge");
+        assert!(inst.modable(), "Forge 实例必须能装 Mod");
+
+        // Fabric
+        let mut fab = Instance::new("整合包A", Path::new("/tmp/x/a"));
+        let json: VersionJson = serde_json::from_str(
+            r#"{"id":"整合包A","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient",
+                "libraries":[{"name":"net.fabricmc:fabric-loader:0.15.7"}]}"#,
+        )
+        .unwrap();
+        fab.detect_loader(&json);
+        assert_eq!(fab.loader, LoaderKind::Fabric);
+
+        // 纯 OptiFine（launchwrapper + OptiFineTweaker + optifine 库）
+        let mut opt = Instance::new("OF包", Path::new("/tmp/x/of"));
+        let json: VersionJson = serde_json::from_str(
+            r#"{"id":"OF包","mainClass":"net.minecraft.launchwrapper.Launch",
+                "minecraftArguments":"--tweakClass optifine.OptiFineTweaker",
+                "libraries":[{"name":"optifine:OptiFine:HD_U_C5"}]}"#,
+        )
+        .unwrap();
+        opt.detect_loader(&json);
+        assert_eq!(opt.loader, LoaderKind::OptiFine);
+        assert!(!opt.modable(), "纯 OptiFine 不算可装 Mod 的加载器");
+
+        // 真原版
+        let mut van = Instance::new("1.20.1", Path::new("/tmp/x/1.20.1"));
+        let json: VersionJson = serde_json::from_str(
+            r#"{"id":"1.20.1","mainClass":"net.minecraft.client.main.Main","libraries":[]}"#,
+        )
+        .unwrap();
+        van.detect_loader(&json);
+        assert_eq!(van.loader, LoaderKind::Vanilla);
     }
 }
