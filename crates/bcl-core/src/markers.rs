@@ -308,4 +308,17 @@ mod tests {
             "plain text"
         );
     }
+
+    #[test]
+    fn does_not_touch_minecraft_dollar_variables() {
+        // 版本 JSON 用的是 ${...}，标记层用的是 {...}，两者不能互相干扰
+        let c = ctx();
+        let input = "--username ${auth_player_name} --gameDir ${game_directory} \
+                     --assetsIndex ${assets_index_name} --uuid ${auth_uuid}";
+        let vars = std::collections::HashMap::new();
+        let out = replace(input, &c, None, &vars, false);
+        assert_eq!(out, input, "${{}} 变量不应被标记层改动：{out}");
+        // 但 {version} 这类标记必须生效
+        assert_eq!(replace("{version}", &c, None, &vars, false), c.version_name);
+    }
 }

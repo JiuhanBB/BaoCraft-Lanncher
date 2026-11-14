@@ -23,9 +23,15 @@ pub fn write_atomic(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
     if let Some(parent) = path.parent() {
         create_dir_all(parent)?;
     }
+    // 临时文件名带 pid + 递增序号：两个线程同时写同一个文件时不会互相踩
+    // （固定名会出现"一个线程刚 rename，另一个线程还在写同一个 tmp"）。
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!(
-        "{}.bcltmp",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("")
+        "{}.{}.{}.bcltmp",
+        path.extension().and_then(|e| e.to_str()).unwrap_or(""),
+        std::process::id(),
+        n
     ));
     std::fs::write(&tmp, data.as_ref())
         .with_context(|| format!("写入临时文件失败：{}", tmp.display()))?;
@@ -503,5 +509,46 @@ mod tests {
             sha1_bytes(b"abc"),
             "a9993e364706816aba3e25717850c26c9cd0d89d"
         );
+    }
+}
+
+#[cfg(test)]
+mod atomic_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_atomic_writes_do_not_corrupt() {
+        let dir = std::env::temp_dir().join(format!("bcl-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("c.json");
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let p = target.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..20 {
+                    write_atomic(&p, format!(r#"{{"n":{i}}}"#)).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        // 最终内容必须是完整 JSON（不是两次写入的交错产物）
+        let text = std::fs::read_to_string(&target).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).expect("内容应是合法 JSON");
+        assert!(v["n"].is_number(), "{text}");
+
+        // 不应残留任何临时文件
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|n| n.contains("bcltmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "残留临时文件：{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
