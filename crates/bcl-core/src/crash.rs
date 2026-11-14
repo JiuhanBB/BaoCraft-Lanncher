@@ -611,6 +611,35 @@ pub fn extract_culprit_mods(text: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// 从堆栈帧里猜哪些已装模组参与其中（PCL `AnalyzeModName` 的简化版）。
+///
+/// 做法：只看 `at <类名>` 行，把类名按 `.`/`/`/`$` 切开，逐段与已装模组 id
+/// 比对（大小写不敏感）。名字本身就是包名的模组（`jei`、`sodium`、
+/// `create`…）能直接命中；用公司域名反写的（`com.example.mymod`）也命中
+/// 中间那段。
+pub fn suspect_mods_from_stack(text: &str, mods: &[String]) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for line in text.lines() {
+        let t = line.trim_start();
+        let Some(frame) = t.strip_prefix("at ") else {
+            continue;
+        };
+        // `at net.x.Y.method(Source.java:1)` → 取方法前的类名
+        let class = frame.split('(').next().unwrap_or(frame).trim();
+        for seg in class.split(['.', '/', '$']) {
+            if seg.len() < 3 {
+                continue;
+            }
+            for m in mods {
+                if seg.eq_ignore_ascii_case(m) {
+                    out.insert(m.clone());
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// 从日志里抽重复 Mod 的文件名 / modid（PCL 的 `DuplicateModsFoundException` 分支）。
 pub fn extract_duplicate_mods(text: &str) -> Vec<String> {
     let mut out = BTreeSet::new();
@@ -667,16 +696,42 @@ pub fn extract_missing_dependencies(text: &str) -> Vec<String> {
 ///
 /// Java 主版本与 class 文件版本固定相差 44（Java 8 → 52，21 → 65，25 → 69）。
 pub fn java_major_from_log(text: &str) -> Option<i32> {
-    let idx = text.find("class file version")?;
-    let rest = &text[idx + "class file version".len()..];
-    let num: String = rest
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    let class_version: i32 = num.parse().ok()?;
-    let major = class_version - 44;
-    (major >= 8).then_some(major)
+    // 1) 「class file version 65.0」/「Unsupported class file major version 65」
+    //    两种写法都出现过，取第一个数字按 +44 换算。
+    for needle in [
+        "class file version",
+        "Unsupported class file major version",
+        "class file major version",
+    ] {
+        if let Some(idx) = text.find(needle) {
+            let rest = &text[idx + needle.len()..];
+            let num: String = rest
+                .trim_start_matches([':', ' ', '='])
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(class_version) = num.parse::<i32>() {
+                let major = class_version - 44;
+                if major >= 8 {
+                    return Some(major);
+                }
+            }
+        }
+    }
+
+    // 2) 加载器直说「requires Java 17」/「requires at least Java 17」
+    for needle in ["requires at least Java ", "requires Java ", "需要 Java "] {
+        if let Some(idx) = text.find(needle) {
+            let rest = &text[idx + needle.len()..];
+            let num: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(major) = num.parse::<i32>() {
+                if major >= 8 {
+                    return Some(major);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// 判断日志是否代表一次崩溃。
@@ -844,6 +899,41 @@ pub fn analyze(text: &str) -> CrashReport {
                 }
             }
             _ => {}
+        }
+    }
+
+    // 堆栈线索：没有点名模组时，看看调用栈里出现了哪些已装模组的包名。
+    // PCL 的 `AnalyzeModName` 做的是同一件事。
+    let stack_suspects = suspect_mods_from_stack(text, &report.mods);
+    if !stack_suspects.is_empty() {
+        let named = report
+            .findings
+            .iter()
+            .any(|f| matches!(f.kind, CrashKind::CertainMod) && !f.mods.is_empty());
+        if !named {
+            match report
+                .findings
+                .iter_mut()
+                .find(|f| f.kind == CrashKind::SuspectMod)
+            {
+                Some(f) => {
+                    for m in stack_suspects.iter().take(5) {
+                        f.evidence.push(format!("堆栈涉及：{m}"));
+                        if !f.mods.contains(m) {
+                            f.mods.push(m.clone());
+                        }
+                    }
+                }
+                None => report.findings.push(Finding {
+                    kind: CrashKind::SuspectMod,
+                    evidence: stack_suspects
+                        .iter()
+                        .take(5)
+                        .map(|m| format!("堆栈涉及：{m}"))
+                        .collect(),
+                    mods: stack_suspects.iter().take(5).cloned().collect(),
+                }),
+            }
         }
     }
 
@@ -1429,5 +1519,75 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
             "mods.txt 应列出已装模组：{text}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn java_requirement_from_various_log_phrasings() {
+        // 经典写法
+        assert_eq!(
+            java_major_from_log(
+                "has been compiled by a more recent version (class file version 65.0)"
+            ),
+            Some(21)
+        );
+        // 「Unsupported class file major version 61」
+        assert_eq!(
+            java_major_from_log(
+                "java.lang.UnsupportedClassVersionError: Unsupported class file major version 61"
+            ),
+            Some(17)
+        );
+        // 加载器直说
+        assert_eq!(
+            java_major_from_log(
+                "net.fabricmc.loader.impl.FormattedException: Minecraft 1.20.5 requires Java 21"
+            ),
+            Some(21)
+        );
+        assert_eq!(
+            java_major_from_log("requires at least Java 17 to run"),
+            Some(17)
+        );
+        // 中文提示（部分整合包的汉化日志）
+        assert_eq!(java_major_from_log("该模组需要 Java 17"), Some(17));
+        // 无信息 / 明显不合法
+        assert_eq!(java_major_from_log("nothing useful here"), None);
+        assert_eq!(java_major_from_log("class file version 10"), None);
+    }
+
+    #[test]
+    fn suspects_mods_from_stack_frames() {
+        let mods = vec![
+            "sodium".to_string(),
+            "jei".to_string(),
+            "create".to_string(),
+            "notinstalled".to_string(),
+        ];
+        let text = "\tat net.caffeinemc.mods.sodium.client.SodiumClientMod.onInitialize(SodiumClientMod.java:60)\n\
+                    \tat mezz.jei.startup.JeiStarter.start(JeiStarter.java:20)\n\
+                    \tat net.minecraft.client.main.Main.main(Main.java:1)";
+        let hit = suspect_mods_from_stack(text, &mods);
+        assert!(hit.contains(&"sodium".to_string()), "{hit:?}");
+        assert!(hit.contains(&"jei".to_string()), "{hit:?}");
+        assert!(!hit.contains(&"create".to_string()));
+        assert!(!hit.contains(&"notinstalled".to_string()));
+
+        // 集成到 analyze：没有点名模组时，堆栈线索进 SuspectMod
+        let body = format!(
+            "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError\n{text}\n\n[1] [main/INFO]: \t- sodium 0.5.8\n[1] [main/INFO]: \t- jei 1.0\n"
+        );
+        let report = analyze(&body);
+        let suspect = report
+            .findings
+            .iter()
+            .find(|f| f.kind == CrashKind::SuspectMod);
+        assert!(suspect.is_some(), "应产出 SuspectMod 结论");
+        let suspect = suspect.unwrap();
+        assert!(
+            suspect.mods.iter().any(|m| m == "sodium" || m == "jei"),
+            "{:?}",
+            suspect.mods
+        );
+        assert!(suspect.evidence.iter().any(|e| e.contains("堆栈涉及")));
     }
 }
