@@ -278,7 +278,8 @@ fn about_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
             widgets::card_titled(ui, p, "路线图", |ui| {
                 for (done, text) in [
-                    (true, "Windows / Linux 桌面端"),
+                    (true, "Linux 桌面端（真机验证）"),
+                    (false, "Windows 完整构建与真机运行（缺 mingw 工具链）"),
                     (true, "原版安装、启动、实例管理、Mod 管理、崩溃分析"),
                     (true, "多源并发下载与断点续传"),
                     (false, "macOS 编译与运行（需 macOS 机器）"),

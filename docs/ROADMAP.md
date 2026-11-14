@@ -4,7 +4,7 @@
 
 | 平台 | 状态 | 说明 |
 |---|---|---|
-| **Windows** | ✅ 可用 | 主目标平台，与 PCL 功能对齐 |
+| **Windows** | 🚧 未验证 | 有 `#[cfg(windows)]` 代码分支；本机缺 mingw 工具链，`cargo check --target x86_64-pc-windows-gnu -p bcl-core` 实测因 `ring` 的 C 代码失败。**完整构建与真机运行均未验证**，不能称「可用」 |
 | **Linux** | ✅ 可用 | 当前开发环境，已验证编译/运行/下载 |
 | **macOS** | 🚧 有代码分支、未验证 | `paths.rs` / `java.rs` 有 macOS 分支；缺编译环境、真机、签名、Retina |
 | **Android** | 📋 计划 | 需 NDK 才能编译；UI 后端与 JRE 分发待接入 |

@@ -243,10 +243,10 @@ End Enum
 
 | 项 | 状态 | 证据 |
 |---|---|---|
-| Linux 编译 / 运行 / 下载 / 安装 / 启动 | ✅ 真机验证 | 见 README「验证记录」，含 Minecraft 1.21.4 实机启动 |
+| Linux 编译 / 运行 / 下载 / 安装 / 启动 | ✅ 真机验证 | 实机启动过 1.12.2 + Java 8、1.20.1 + Java 21、1.12.2 + Forge + OptiFine、1.20.1 + Fabric 四条路径 |
 | Linux natives 选择（`rules` 求值） | ✅ 真机验证 | 1.16.5 解出 `liblwjgl.so` / `libopenal.so` / `libjinput-linux.so` |
-| Windows 专用 API 用法 | 🟡 交叉编译通过 | `x86_64-pc-windows-gnu` 目标下，`FileExt::seek_write`、`cmd /C start`、`cmd /C clip`、路径大小写归一化等均能编译 |
-| Windows 完整构建 | ❌ 未验证 | 本机缺 mingw + root，无法本地交叉编译（`ring` 需要 C 工具链）；需在 Windows 上构建 |
+| Windows 专用 API 用法 | 🟡 仅代码审查 | `FileExt::seek_write`、`cmd /C start`、`cmd /C clip`、路径大小写归一化等有 `#[cfg(windows)]` 分支；但**整个 crate 在 `x86_64-pc-windows-gnu` 下无法 check**（见下），不能称「编译通过」 |
+| Windows 完整构建 | ❌ 未验证 | `cargo check --target x86_64-pc-windows-gnu -p bcl-core` 实测失败：`cc-rs` 找不到 `x86_64-w64-mingw32-gcc`（`ring` 带 C 代码）。本机无该工具链且无 root 安装权限；需在 Windows 上构建 |
 | macOS / Android / iOS | 📋 仅代码路径 | `paths.rs` / `java.rs` 有对应 `#[cfg]` 分支，未真机验证 |
 
 > 本地交叉编译失败的原因记一下：`reqwest` 用 `rustls` → `ring`，`ring` 带 C 代码，
@@ -258,7 +258,7 @@ End Enum
 | 平台 | 本次验证方式 | 仍未验证 |
 |---|---|---|
 | Linux x86_64 | 真机运行 / 下载 / 安装 / 启动 / 截图 / 全部单测 | — |
-| Windows x86_64 | `#[cfg(windows)]` API 交叉编译检查（`x86_64-pc-windows-gnu`） | 完整构建、真机运行 |
+| Windows x86_64 | 仅审查 `#[cfg(windows)]` 代码分支；`cargo check --target x86_64-pc-windows-gnu -p bcl-core` 实测失败（缺 mingw gcc） | 完整构建、真机运行 |
 | macOS aarch64 / x86_64 | 未编译（无 Apple 工具链） | 全部：编译、真机、`.app` 打包、签名、Retina |
 | Android aarch64 | 未编译（本机无 NDK） | 编译、UI 后端、JRE 分发、真机 |
 | iOS | 未编译（App Store 政策 + JIT 限制） | 全部 |

@@ -141,7 +141,7 @@ PCL 开源版自身有「空桩 / 强制隐藏」的部分，对齐时单独标�
 
 | # | 平台 | 状态 |
 |---|---|---|
-| I1 | Windows | 🚧 仅 `#[cfg(windows)]` API 交叉编译，无完整构建、无真机 |
+| I1 | Windows | 🚧 仅 `#[cfg(windows)]` 代码分支；`cargo check --target x86_64-pc-windows-gnu -p bcl-core` 实测因缺 mingw gcc 失败（Round 71 复核），无完整构建、无真机 |
 | I2 | Linux | ✅ 真机 |
 | I3 | macOS / Android | ❌ 未验证 | 无编译环境（无 Apple 工具链、无 NDK）；签名/打包/Retina/真机全部未做 |
 | I4 | Android | 📋 计划（eframe + android-activity，JRE 分发是最大障碍） |

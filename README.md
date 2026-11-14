@@ -3,7 +3,7 @@
 一个用 **Rust** 重写的跨平台 Minecraft 启动器，参考 [PCL（Plain Craft Launcher）](https://github.com/Meloong-Git/PCL) 的设计与交互，界面与游戏功能保持一致，同时补上 PCL 缺少的跨平台能力。
 
 ```
-Windows ✅(交叉编译验证)   Linux ✅(真机验证)   macOS 🚧(有代码分支，未验证)   Android 📋   iOS 📋
+Windows 🚧(仅 #[cfg] 分支，完整构建/真机未验证)   Linux ✅(真机验证)   macOS 🚧(有代码分支，未验证)   Android 📋   iOS 📋
 ```
 
 ![仪表盘](docs/screenshots/dashboard.png)
@@ -37,10 +37,15 @@ BCL 把 PCL 的**逻辑**搬到了 Rust：同一套加载器抽象、同一套�
 | 联机 | ✅ | 服务器列表 + 官方 Server List Ping（纯 Rust），一键 `--server` 进服 |
 | 加载器安装 | ✅ | Fabric / Quilt 走 profile JSON；Forge / NeoForge 跑官方 installer |
 | 整合包 | ✅ | CurseForge / Modrinth / MultiMC / 通用压缩包，拖进窗口即导入 |
-| EasyTier 组网 | 📋 | PCL 的 P2P 联机要打包外部二进制，跨平台成本高，暂缓 |
+| EasyTier 组网 | ✅ 编排 | 邀请码/端口/参数/进程/日志/模块下载解压已实现；本机无 EasyTier 二进制，真 P2P 互通未验证 |
 | macOS / Android / iOS | 📋 | 见 [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 ## 验证记录
+
+> 下面是**历史快照**（早期环境的输出，数字与版本号可能已变化）。
+> 当前可复现的验证请用 `./scripts/verify.sh --all`；真实启动看
+> `launch_real`（原版 1.12.2 / 1.20.1）、`launch_forge`（Forge+OptiFine）、
+> `launch_fabric`（Fabric）三个例子，它们都自建 fixtures，不依赖已有实例。
 
 不是"能编译"，是跑过真实网络的：
 
@@ -110,7 +115,7 @@ Fabulously Optimized · Fabric   Ready        （41 个模组 + config/resourcep
 * 这个过程里还抓出一个移植 bug：`-XX:G1NewSizePercent` 是实验参数，
   必须先 `-XX:+UnlockExperimentalVMOptions`，否则 JVM 直接起不来（PCL 原版也是这么排的）。
 
-`cargo test` 共 240 个单元测试，`cargo clippy --all-targets -- -D warnings` 零警告。
+`cargo test --workspace` 共 311 个单元测试，`cargo clippy --all-targets -- -D warnings` 零警告。
 
 ## 界面
 
@@ -246,8 +251,8 @@ cargo run -p bcl-core --example plan
 
 | 平台 | 状态 |
 |---|---|
-| Linux | 真机验证：编译、运行、下载、安装、**实际启动 Minecraft 1.21.4** |
-| Windows | Windows 专用 API 已交叉编译验证；完整构建需在 Windows 上做（本地缺 mingw 工具链） |
+| Linux | 真机验证：编译、运行、下载、安装；**实际启动过 1.12.2 + Java 8、1.20.1 + Java 21、1.12.2 + Forge + OptiFine、1.20.1 + Fabric** 四条路径 |
+| Windows | 仅 `#[cfg(windows)]` 代码分支存在；本机缺 `x86_64-w64-mingw32-gcc`，`cargo check --target x86_64-pc-windows-gnu -p bcl-core` 实测失败（`ring` 的 C 代码编不了），**完整构建与真机运行均未验证** |
 | macOS / Android / iOS | 代码路径已留好，未真机验证，见 [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 详见 [docs/LINUX.md](docs/LINUX.md) 末尾的验证边界表。
