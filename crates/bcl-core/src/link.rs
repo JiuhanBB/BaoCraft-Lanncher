@@ -239,23 +239,70 @@ pub fn find_binary(extra_dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in &dirs {
         for name in binary_names() {
             let p = dir.join(name);
-            if p.is_file() {
+            if is_executable(&p) {
                 return Some(p);
             }
         }
     }
-    // PATH
+    // PATH（Windows 用 ';' 分隔，Unix 用 ':'）
     if let Ok(path) = std::env::var("PATH") {
-        for dir in path.split(':') {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        for dir in path.split(sep) {
             for name in binary_names() {
                 let p = Path::new(dir).join(name);
-                if p.is_file() {
+                if is_executable(&p) {
                     return Some(p);
                 }
             }
         }
     }
     None
+}
+
+/// 诊断：有没有「名字对但不可执行」的候选文件。
+///
+/// UI 用它区分「文件没放」和「放了但没 chmod +x」，后者在 Unix 上会
+/// 让 Command::spawn 报 Permission denied，而旧提示只说「没找到联机模块」。
+pub fn non_executable_candidates(extra_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = vec![crate::paths::PATHS.appdata.join("EasyTier")];
+    dirs.extend(extra_dirs.iter().cloned());
+    let mut out = Vec::new();
+    for dir in &dirs {
+        for name in binary_names() {
+            let p = dir.join(name);
+            if p.is_file() && !is_executable(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// 联机模块的默认安装目录（供 UI 提示用户把文件放哪）。
+pub fn default_module_dir() -> PathBuf {
+    crate::paths::PATHS.appdata.join("EasyTier")
+}
+
+/// 文件存在且（Unix 上）有执行位。
+///
+/// 之前只判 `is_file()`：用户手动放进一个没 chmod +x 的文件时，
+/// `Command::spawn` 会报 Permission denied，但 UI 却提示「没找到联机模块」，
+/// 用户会一直以为文件放错地方。
+fn is_executable(p: &Path) -> bool {
+    if !p.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 /// 下载并解压联机模块 zip 到 `<appdata>/EasyTier/`，返回可执行文件路径。
@@ -340,7 +387,9 @@ pub async fn download_module_to(
 /// 在已经解压的目录里找可执行文件；若它藏在一层子目录里（官方 zip 的布局），
 /// 把该子目录的文件搬到 `dir` 根下再找一次（等价 PCL 的「取第一个子目录」）。
 fn locate_and_flatten(dir: &Path) -> Option<PathBuf> {
-    if let Some(b) = find_binary(&[dir.to_path_buf()]) {
+    // 注意：这里**不能**用 find_binary（它要求执行位）。刚从 zip 解压出来的
+    // 文件还没有 +x，执行位是在本函数返回后由 download_module_to 加的。
+    if let Some(b) = find_binary_by_name(dir) {
         return Some(b);
     }
     let mut found: Option<PathBuf> = None;
@@ -365,7 +414,18 @@ fn locate_and_flatten(dir: &Path) -> Option<PathBuf> {
             }
         }
     }
-    find_binary(&[dir.to_path_buf()])
+    find_binary_by_name(dir)
+}
+
+/// 只按文件名找，不要求执行位（用于刚解压、还没 chmod 的场景）。
+fn find_binary_by_name(dir: &Path) -> Option<PathBuf> {
+    for name in binary_names() {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 fn collect_binary(dir: &Path, depth: usize, max: usize, out: &mut Option<PathBuf>) {
@@ -996,5 +1056,37 @@ mod tests {
         let a = free_ports(25565).unwrap();
         let b = free_ports(25565).unwrap();
         assert_ne!(a.client_port, b.client_port, "两次分配不能落在同一起点");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn distinguishes_missing_from_non_executable_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bcl-linkexec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("easytier-core");
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+
+        // 没有执行位：不能算「找到」，但要在诊断里列出来
+        let mut perm = std::fs::metadata(&bin).unwrap().permissions();
+        perm.set_mode(0o644);
+        std::fs::set_permissions(&bin, perm).unwrap();
+        assert!(!is_executable(&bin));
+        let candidates = non_executable_candidates(std::slice::from_ref(&dir));
+        assert!(candidates.iter().any(|p| p == &bin), "{candidates:?}");
+
+        // 加上执行位后 find_binary 才能找到
+        let mut perm = std::fs::metadata(&bin).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&bin, perm).unwrap();
+        assert!(is_executable(&bin));
+        assert_eq!(
+            find_binary(std::slice::from_ref(&dir)),
+            Some(bin.clone()),
+            "有执行位后应能找到"
+        );
+        assert!(non_executable_candidates(std::slice::from_ref(&dir)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

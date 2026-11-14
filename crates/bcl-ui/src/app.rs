@@ -1775,9 +1775,20 @@ impl App {
         match bcl_core::link::find_binary(&extra) {
             Some(p) => Some(p),
             None => {
-                self.hint_error(
-                    "没找到联机模块（EasyTier）。请把它放到配置目录的 EasyTier/ 下，                     或在「设置 · 联机」里指定目录",
-                );
+                let dir = bcl_core::link::default_module_dir();
+                let non_exec = bcl_core::link::non_executable_candidates(&extra);
+                if let Some(p) = non_exec.first() {
+                    self.hint_error(format!(
+                        "联机模块存在但没有执行权限：{}。请给它加执行位（Linux/macOS 上执行 chmod +x）",
+                        p.display()
+                    ));
+                } else {
+                    self.hint_error(format!(
+                        "没找到联机模块（EasyTier）。请把 easytier-core 放到 {}，\
+                         或在「设置 · 联机」里指定目录/填写下载地址",
+                        dir.display()
+                    ));
+                }
                 None
             }
         }
