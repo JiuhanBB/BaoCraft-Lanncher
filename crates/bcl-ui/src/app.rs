@@ -2154,6 +2154,30 @@ impl App {
         }
     }
 
+    /// 结束正在运行的游戏（PCL 的「结束游戏」）。
+    ///
+    /// 之前界面上只有一个被禁用的「游戏运行中…」按钮，游戏卡死时用户
+    /// 只能去任务管理器杀进程 —— 启动器本身没有出口。
+    pub fn stop_game(&mut self) {
+        let Some(mut game) = self.game.take() else {
+            self.hint("当前没有正在运行的游戏");
+            return;
+        };
+        self.game_started = false;
+        self.log("正在结束游戏进程…");
+        self.hint("正在结束游戏");
+        let _guard = self.rt.enter();
+        self.rt.spawn(async move {
+            if let Err(e) = game.kill().await {
+                log::warn!("结束游戏进程失败：{e}");
+            }
+            // 等它真的退出，避免留下僵尸进程
+            let _ = game.child.wait().await;
+            log::info!("游戏进程已结束（用户主动）");
+        });
+        self.music.on_game_exit();
+    }
+
     /// 分析崩溃日志（异常退出时自动调用，也可以手动触发）。
     pub fn analyze_crash(&mut self) {
         let instance_dir = self

@@ -162,6 +162,7 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     let inst = app.current_instance().cloned();
     let mut launch = false;
+    let mut stop = false;
     let mut go_instance = false;
 
     ui.scope_builder(
@@ -202,9 +203,12 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         .map(|i| i.state == bcl_core::instance::InstanceState::Ready)
                         .unwrap_or(false);
                     // 主卡底色就是主色，普通填充按钮会"消失"，必须用反白按钮
-                    if widgets::on_primary_button(ui, p, "启动游戏", ready && app.game.is_none())
-                        .clicked()
-                    {
+                    if app.game.is_some() {
+                        // 运行中：同一个位置给「结束游戏」，否则用户没有出口
+                        if widgets::on_primary_button(ui, p, "结束游戏", true).clicked() {
+                            stop = true;
+                        }
+                    } else if widgets::on_primary_button(ui, p, "启动游戏", ready).clicked() {
                         launch = true;
                     }
                     if widgets::on_primary_button(ui, p, "版本详情", true).clicked() {
@@ -217,6 +221,9 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     if launch {
         app.launch_game();
+    }
+    if stop {
+        app.stop_game();
     }
     if go_instance {
         app.page = Page::Instance;

@@ -341,13 +341,22 @@ fn left_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             .unwrap_or(false);
         let running = app.game.is_some();
 
-        let label = if running {
-            "游戏运行中…"
+        if running {
+            // 运行中时给「结束游戏」而不是一个禁用按钮：游戏卡死需要出口
+            if widgets::danger_button(ui, p, "结束游戏").clicked() {
+                app.stop_game();
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("游戏正在运行，点上面结束它（等同于关闭游戏窗口）")
+                    .size(11.0)
+                    .color(p.text_faint),
+            );
         } else {
-            "启动 Minecraft"
-        };
-        if widgets::primary_button_enabled(ui, p, label, ready && !running).clicked() {
-            app.launch_game();
+            let label = "启动 Minecraft";
+            if widgets::primary_button_enabled(ui, p, label, ready).clicked() {
+                app.launch_game();
+            }
         }
 
         if !ready && app.current_instance().is_some() {

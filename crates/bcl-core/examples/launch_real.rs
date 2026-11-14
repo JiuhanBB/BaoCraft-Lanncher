@@ -86,8 +86,20 @@ async fn main() -> anyhow::Result<()> {
     }
     let alive = proc.try_wait()?.is_none();
     println!("进程仍在运行：{alive}");
-    proc.kill();
-    let _ = proc.try_wait();
+    // tokio 的 kill 是异步的：不 await 就请求不到信号（进程会残留）。
+    // 这条路径就是 UI「结束游戏」用的路径，所以必须验证进程真的没了。
+    let pid = proc.pid();
+    proc.kill().await?;
+    match tokio::time::timeout(Duration::from_secs(15), proc.child.wait()).await {
+        Ok(Ok(status)) => println!("已结束游戏进程，退出状态：{status:?}"),
+        Ok(Err(e)) => println!("等待退出失败：{e}"),
+        Err(_) => anyhow::bail!("kill 之后 15 秒进程仍未退出"),
+    }
+    if let Some(pid) = pid {
+        let gone = !std::path::Path::new(&format!("/proc/{pid}")).exists();
+        anyhow::ensure!(gone, "进程 {pid} 仍然存在");
+        println!("✓ 进程 {pid} 已消失（结束游戏路径有效）");
+    }
 
     if !started {
         println!("\n最后 15 行输出：");
