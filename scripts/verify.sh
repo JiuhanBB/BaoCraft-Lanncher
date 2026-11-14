@@ -3,12 +3,17 @@
 #
 #   ./scripts/verify.sh          # 只跑不依赖外网的检查
 #   ./scripts/verify.sh --net    # 额外跑需要联网的例子（下载 / Mojang API）
+#   ./scripts/verify.sh --all    # 再把 target/release/examples 下每个例子都跑一遍
 #
 # 任何一步失败都会立刻退出并保留现场。
 set -uo pipefail
 
 NET=0
-[[ "${1:-}" == "--net" ]] && NET=1
+ALL=0
+case "${1:-}" in
+    --net) NET=1 ;;
+    --all) NET=1; ALL=1 ;;
+esac
 
 cd "$(dirname "$0")/.."
 fail=0
@@ -34,14 +39,18 @@ step "cargo build --release" cargo build --release
 step "cargo build --release --examples" cargo build --release --examples
 
 # ---- 不需要外网的端到端例子 ----
-for ex in jar_field natives_exclude script_probe launch_matrix java8_chain \
-          modpack_rollback java_bounds_check export_roundtrip \
-          modpack_settings_keep instance_ops; do
-    step "example: $ex" "./target/release/examples/$ex"
-done
+if [[ $ALL -eq 0 ]]; then
+    for ex in jar_field natives_exclude script_probe launch_matrix java8_chain \
+              modpack_rollback java_bounds_check export_roundtrip \
+              modpack_settings_keep instance_ops; do
+        step "example: $ex" "./target/release/examples/$ex"
+    done
+fi
 
 # ---- 需要外网的例子 ----
-if [[ $NET -eq 1 ]]; then
+if [[ $ALL -eq 1 ]]; then
+    : # --all 会在下面全量跑，不重复
+elif [[ $NET -eq 1 ]]; then
     for ex in smoke resource_install java_detect java_pick natives_probe \
               classpath_dupes asset_mode_check loader_extra modpack_optifine \
               bcl_pack_chain chain_plan mod_updates; do
@@ -50,6 +59,27 @@ if [[ $NET -eq 1 ]]; then
 else
     echo
     echo "（跳过联网例子；加 --net 可一起跑）"
+fi
+
+# ---- --all：把每个例子都跑一遍，防止「验证手段自己腐烂」 ----
+#
+# 上一轮发现 instance_ops / modpack / launch_test 因为依赖早已消失的
+# /tmp 夹具而直接失败，却没人注意到。这里自动发现并逐个执行。
+if [[ $ALL -eq 1 ]]; then
+    echo
+    printf '\033[1m== 全量例子（--all）==\033[0m\n'
+    # 按源码枚举（而不是扫二进制目录）：这样删掉的例子不会残留、
+    # cargo 生成的哈希副本也不会被当成两个例子跑。
+    for src in crates/bcl-core/examples/*.rs crates/bcl-ui/examples/*.rs; do
+        [[ -f "$src" ]] || continue
+        name=$(basename "$src" .rs)
+        exe="target/release/examples/$name"
+        if [[ ! -x "$exe" ]]; then
+            printf '\033[33m跳过 %s（没有构建产物）\033[0m\n' "$name"
+            continue
+        fi
+        step "example(all): $name" "$exe"
+    done
 fi
 
 echo
