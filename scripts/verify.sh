@@ -31,6 +31,39 @@ step() {
     fi
 }
 
+# 联网例子专用：Mojang / BMCLAPI 偶发 TLS 中断会让一次长跑白费，
+# 所以失败后重试一次。只对"看起来是网络错误"的输出重试，
+# 逻辑断言失败（assert / ensure）不会重试，避免掩盖真 bug。
+step_net() {
+    local name="$1"
+    shift
+    printf '\n\033[1m== %s ==\033[0m\n' "$name"
+    local log
+    log=$(mktemp)
+    if "$@" >"$log" 2>&1; then
+        cat "$log"
+        pass=$((pass + 1))
+        rm -f "$log"
+        return
+    fi
+    # 第一轮失败：先看是不是网络类错误
+    if grep -qE "请求失败|timed out|TLS|Connection|GnuTLS|网络|error sending request|dns error|退出码 1：|安装失败" "$log"; then
+        printf '\033[33m网络抖动，重试一次：%s\033[0m\n' "$name"
+        sleep 3
+        if "$@" >"$log" 2>&1; then
+            cat "$log"
+            pass=$((pass + 1))
+            printf '（重试后通过）\n'
+            rm -f "$log"
+            return
+        fi
+    fi
+    cat "$log"
+    fail=$((fail + 1))
+    printf '\033[31m失败：%s\033[0m\n' "$name"
+    rm -f "$log"
+}
+
 # ---- 基础门禁 ----
 step "cargo fmt --check" cargo fmt --all -- --check
 step "cargo clippy -D warnings" cargo clippy --all-targets -- -D warnings
@@ -54,7 +87,7 @@ elif [[ $NET -eq 1 ]]; then
     for ex in smoke resource_install java_detect java_pick natives_probe \
               classpath_dupes asset_mode_check loader_extra modpack_optifine \
               bcl_pack_chain mod_updates; do
-        step "example(net): $ex" "./target/release/examples/$ex"
+        step_net "example(net): $ex" "./target/release/examples/$ex"
     done
 else
     echo
@@ -78,7 +111,7 @@ if [[ $ALL -eq 1 ]]; then
             printf '\033[33m跳过 %s（没有构建产物）\033[0m\n' "$name"
             continue
         fi
-        step "example(all): $name" "$exe"
+        step_net "example(all): $name" "$exe"
     done
 fi
 
