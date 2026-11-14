@@ -1641,7 +1641,12 @@ impl App {
         };
         match bcl_core::link::LinkProcess::spawn(&bin, &cfg, ports) {
             Ok(p) => {
-                self.link_code = bcl_core::invite::make_invite_code(port, &name, &secret, -1);
+                self.link_code = bcl_core::invite::make_invite_code(
+                    port,
+                    &name,
+                    &secret,
+                    bcl_core::link::DEFAULT_PEER_ID,
+                );
                 // 立刻复制完整邀请文案，方便发给朋友
                 bcl_core::util::copy_to_clipboard(&format!(
                     "在 BCL 启动器中输入邀请码【{}】，即可加入联机房间！",
@@ -1685,7 +1690,11 @@ impl App {
             network_name: parsed.network_name.clone(),
             network_secret: parsed.network_secret.clone(),
             role: bcl_core::link::Role::Client,
-            peers: self.link_peers(),
+            // 按邀请码里的节点 ID 选，保证与房主连到同一个发现节点
+            peers: bcl_core::link::peers_for_invite(
+                parsed.node_id,
+                &self.settings.get_string("LinkCustomPeer"),
+            ),
             latency_first: self.settings.get_i64("LinkLatencyMode") == 1,
             identify: self.machine_identify(),
         };
@@ -1769,12 +1778,9 @@ impl App {
     }
 
     fn link_peers(&self) -> Vec<String> {
-        self.settings
-            .get_string("LinkCustomPeer")
-            .split([',', '，'])
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect()
+        // 空设置时由 core 回退到内置公共节点，否则两边都没有 -p，
+        // 跨网段无法组网（PCL 会从它的配置服务拉取节点列表）。
+        bcl_core::link::resolve_peers(&self.settings.get_string("LinkCustomPeer"))
     }
 
     fn machine_identify(&self) -> String {

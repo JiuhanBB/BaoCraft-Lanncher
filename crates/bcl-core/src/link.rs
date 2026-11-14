@@ -23,6 +23,46 @@ use std::process::{Child, Command, Stdio};
 /// 房主的虚拟 IP（PCL 固定用这个地址）。
 pub const VIRTUAL_IP: &str = "10.114.114.114";
 
+/// 内置公共发现节点（PCL `ModLaunch.vb` / `PageLinkMain.xaml.vb` 里明确写出的
+/// 那个地址）。用户没填自定义节点时用它，否则房主和客户端都不带 `-p`，
+/// EasyTier 只能靠局域网发现，跨网段根本组不了网 —— 等于联机不可用。
+pub const DEFAULT_PEERS: &[&str] = &["tcp://mc1.easytier.cn:55558"];
+
+/// 内置公共发现节点的 ID（PCL 里 `EnableForcedPeer` 分支用的 94）。
+///
+/// 邀请码里带着它，客户端就知道该连哪个发现节点；房主和客户端连到
+/// 同一个节点才能互相发现。自定义节点没有 ID，用 0 表示"按列表全连"。
+pub const DEFAULT_PEER_ID: i32 = 94;
+
+/// 根据邀请码里的节点 ID 选 peer 列表。
+///
+/// PCL `PageLinkMain.xaml.vb:640-660`：客户端按 ID 选发现节点，房主选
+/// 一个非 relay 节点。BCL 没有配置服务下发节点列表，所以用 ID 是否等于
+/// 内置节点 ID 来决定：相等就只连内置节点（保证两端一致），否则把内置
+/// 节点和自定义节点都连上（让 EasyTier 自己发现）。
+pub fn peers_for_invite(node_id: u32, custom: &str) -> Vec<String> {
+    if node_id == DEFAULT_PEER_ID as u32 {
+        vec![DEFAULT_PEERS[0].to_string()]
+    } else {
+        resolve_peers(custom)
+    }
+}
+
+/// 把「逗号分隔的自定义节点」解析成 EasyTier 的 `-p` 参数列表。
+///
+/// 空设置时回退到 [`DEFAULT_PEERS`]；自定义节点会追加在内置节点之后，
+/// 这样局域网里手填的地址也能用，同时保留公网兜底。
+pub fn resolve_peers(custom: &str) -> Vec<String> {
+    let mut out: Vec<String> = DEFAULT_PEERS.iter().map(|s| s.to_string()).collect();
+    for p in custom.split([',', '，', ';', '；', ' ', '\n', '\t']) {
+        let p = p.trim();
+        if !p.is_empty() && !out.iter().any(|x| x == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
 /// 联机角色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -707,5 +747,98 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("下载地址"), "实际：{err}");
+    }
+
+    #[test]
+    fn empty_custom_setting_still_has_public_peer() {
+        // 以前 link_peers 在空设置时返回 []，两端都不带 -p → 跨网段组不了网
+        let peers = resolve_peers("");
+        assert_eq!(peers, vec!["tcp://mc1.easytier.cn:55558".to_string()]);
+        // 自定义节点追加在后面，且不重复
+        let peers = resolve_peers("tcp://1.2.3.4:11010, tcp://mc1.easytier.cn:55558");
+        assert_eq!(peers.len(), 2);
+        assert!(peers.iter().any(|p| p == "tcp://1.2.3.4:11010"));
+    }
+
+    #[test]
+    fn host_invite_code_makes_client_use_same_discovery_node() {
+        // 房主用内置节点 ID 生成邀请码
+        let code = crate::invite::make_invite_code(25565, "AB12C", "XY98Z", DEFAULT_PEER_ID);
+        let parsed = crate::invite::parse(&code).unwrap();
+        assert_eq!(parsed.node_id, DEFAULT_PEER_ID as u32);
+        // 客户端据此选到同一个节点
+        let peers = peers_for_invite(parsed.node_id, "");
+        assert_eq!(peers, vec![DEFAULT_PEERS[0].to_string()]);
+        // 房主自己也用这个节点
+        assert_eq!(resolve_peers(""), vec![DEFAULT_PEERS[0].to_string()]);
+        // 未知 ID（v1 邀请码 / 自定义）→ 回退到全列表，不假装精确匹配
+        let fallback = peers_for_invite(0, "tcp://my.node:1234");
+        assert!(fallback.contains(&"tcp://my.node:1234".to_string()));
+    }
+
+    #[test]
+    fn host_and_client_configs_are_mutually_compatible() {
+        // 用同一份邀请码造出房主 / 客户端两侧，验证它们真的能配对
+        let code = crate::invite::make_invite_code(25565, "AB12C", "XY98Z", DEFAULT_PEER_ID);
+        let inv = crate::invite::parse(&code).unwrap();
+        let host_ports = LinkPorts {
+            client_port: 30001,
+            rpc_port: 30002,
+            listeners_port: 30003,
+        };
+        let client_ports = LinkPorts {
+            client_port: 40001,
+            rpc_port: 40002,
+            listeners_port: 40003,
+        };
+
+        let host = LinkConfig {
+            server_port: inv.port,
+            network_name: inv.network_name.clone(),
+            network_secret: inv.network_secret.clone(),
+            role: Role::Host,
+            peers: resolve_peers(""),
+            latency_first: false,
+            identify: "host-machine".into(),
+        };
+        let client = LinkConfig {
+            server_port: inv.port,
+            network_name: inv.network_name.clone(),
+            network_secret: inv.network_secret.clone(),
+            role: Role::Client,
+            peers: peers_for_invite(inv.node_id, ""),
+            latency_first: false,
+            identify: "client-machine".into(),
+        };
+
+        let ha = host.build_args(&host_ports).join(" ");
+        let ca = client.build_args(&client_ports).join(" ");
+        // 网络名 / 密码必须一致，否则 EasyTier 不会让两端加入同一网络
+        for needle in ["--network-name=AB12C", "--network-secret=XY98Z"] {
+            assert!(ha.contains(needle), "房主缺 {needle}");
+            assert!(ca.contains(needle), "客户端缺 {needle}");
+        }
+        // 房主声明虚拟 IP，客户端把本地端口转发到该 IP 的房主端口
+        assert!(ha.contains("-i 10.114.114.114"));
+        assert!(ca.contains(&format!(
+            "tcp://127.0.0.1:{}/10.114.114.114:25565",
+            client_ports.client_port
+        )));
+        assert!(ca.contains(&format!(
+            "udp://127.0.0.1:{}/10.114.114.114:25565",
+            client_ports.client_port
+        )));
+        // 房主只白名单 MC 端口；客户端不暴露任何端口
+        assert!(ha.contains("--tcp-whitelist=25565"));
+        assert!(ca.contains("--tcp-whitelist 0"));
+        // 两端连同一个发现节点
+        assert!(ha.contains("-p=tcp://mc1.easytier.cn:55558"));
+        assert!(ca.contains("-p=tcp://mc1.easytier.cn:55558"));
+        // 游戏地址：房主直连 MC 端口，客户端连本地转发端口
+        assert_eq!(host.game_address(&host_ports), "127.0.0.1:25565");
+        assert_eq!(
+            client.game_address(&client_ports),
+            format!("127.0.0.1:{}", client_ports.client_port)
+        );
     }
 }

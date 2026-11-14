@@ -120,6 +120,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     .color(p.text_faint),
             );
             ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "房主：先在游戏里点「对局域网开放」，把聊天栏显示的端口号填到下面\
+                     （不是 25565）。填错端口朋友会连不上。",
+                )
+                .size(11.5)
+                .color(p.warning),
+            );
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let mut port = app.settings.get_i64("LinkServerPort").clamp(1024, 65535);
                 ui.label(RichText::new("房主端口").size(12.0).color(p.text_dim));
