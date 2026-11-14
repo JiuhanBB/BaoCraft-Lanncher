@@ -171,24 +171,52 @@ pub fn free_port() -> Option<u16> {
     listener.local_addr().ok().map(|a| a.port())
 }
 
-/// 分配 3 个互不相同的空闲端口（并避开 `avoid`）。
+/// 尝试同时占用一段连续端口，成功时返回这些 listener。
+///
+/// 逐个 bind-then-release 会有 TOCTOU：刚检查完第一个，别的线程就可能
+/// 抢走它。这里把 5 个 listener **同时持有**，全成功才一起释放。
+fn bind_consecutive(base: u16, count: u16) -> Option<Vec<std::net::TcpListener>> {
+    let mut held = Vec::with_capacity(count as usize);
+    for port in base..base + count {
+        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(l) => held.push(l),
+            Err(_) => return None, // 已持有的会随 Vec drop 一起释放
+        }
+    }
+    Some(held)
+}
+
+/// 分配联机所需的端口（对齐 PCL `FindFreePorts(5, ServerPort)`）。
+///
+/// PCL `PageLinkMain.xaml.vb:519-522` 一次取 **5 个连续端口**：
+///   `[0]` 客户端转发端口、`[1]` RPC 端口、`[2]` EasyTier 监听端口，
+///   而 `--listeners` 会占用 `[2] [3] [4]` 共三个端口。
+///
+/// 之前这里只是随机取 3 个互不相同的端口，既没保证 listeners 的 +1/+2
+/// 空闲，也没避开其它已占用端口 —— EasyTier 启动后 bind 失败，
+/// 联机会静默挂掉。这里按 PCL 的语义一次找连续 5 个。
 pub fn free_ports(avoid: u16) -> Result<LinkPorts> {
-    let mut picked: Vec<u16> = Vec::new();
-    for _ in 0..64 {
-        let Some(p) = free_port() else { continue };
-        if p == avoid || picked.contains(&p) {
+    // 从随机起点开始扫，避免每次都拿到同一段端口。
+    // 再加一个原子递增偏移：同一毫秒内连续调用（例如快速开两个房间）
+    // 也不会拿到完全相同的一段。
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let shift = NEXT.fetch_add(7, std::sync::atomic::Ordering::Relaxed) % 1000;
+    let start = 12000 + (crate::util::now_ms() as u16 % 1000) + shift;
+    for base in start..=65000u16.saturating_sub(5) {
+        let range: Vec<u16> = (base..base + 5).collect();
+        if range.contains(&avoid) {
             continue;
         }
-        picked.push(p);
-        if picked.len() == 3 {
+        if let Some(_held) = bind_consecutive(base, 5) {
+            // _held 在这里 drop，5 个端口一起释放；EasyTier 随后自己 bind
             return Ok(LinkPorts {
-                client_port: picked[0],
-                rpc_port: picked[1],
-                listeners_port: picked[2],
+                client_port: range[0],
+                rpc_port: range[1],
+                listeners_port: range[2],
             });
         }
     }
-    anyhow::bail!("找不到足够的空闲端口，请关闭占用端口的程序后重试")
+    anyhow::bail!("未能找到可用的连续端口，请关闭占用端口的程序后重试")
 }
 
 /// EasyTier 二进制候选文件名（PCL 会把它们改名为「联机模块」）。
@@ -660,6 +688,32 @@ mod tests {
         assert_ne!(p.rpc_port, p.listeners_port);
         assert_ne!(p.client_port, 25565);
         assert!(p.client_port > 0 && p.rpc_port > 0 && p.listeners_port > 0);
+
+        // 对齐 PCL FindFreePorts(5, ServerPort)：一次 5 个**连续**端口，
+        // listeners 会占用 [2][3][4]，所以 +1/+2 也必须在同一段且可绑定
+        assert_eq!(p.rpc_port, p.client_port + 1);
+        assert_eq!(p.listeners_port, p.client_port + 2);
+        for extra in [3, 4] {
+            let port = p.client_port + extra;
+            assert_ne!(port, 25565);
+            assert!(
+                std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+                "listeners+{extra} ({port}) 应可绑定"
+            );
+        }
+    }
+
+    #[test]
+    fn free_ports_skips_occupied_range() {
+        // 占住某个连续段里的一个端口，分配结果必须整段避开它
+        let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = blocker.local_addr().unwrap().port();
+        let p = free_ports(25565).unwrap();
+        let range = p.client_port..p.client_port + 5;
+        assert!(
+            !range.contains(&busy),
+            "占用端口 {busy} 落在了 {range:?} 里"
+        );
     }
 
     #[test]
@@ -934,5 +988,13 @@ mod tests {
         assert_eq!(proc.recent_log(0), Vec::<String>::new());
         // 超过总量时返回全部，顺序不变
         assert_eq!(proc.recent_log(10).len(), 4);
+    }
+
+    #[test]
+    fn consecutive_free_port_calls_do_not_reuse_same_range() {
+        // 同一毫秒内连开两个房间时，不能拿到完全相同的一段
+        let a = free_ports(25565).unwrap();
+        let b = free_ports(25565).unwrap();
+        assert_ne!(a.client_port, b.client_port, "两次分配不能落在同一起点");
     }
 }
