@@ -2642,6 +2642,59 @@ impl App {
         });
     }
 
+    /// 导入离线账号的本地皮肤 PNG（设置页与拖入共用）。
+    pub fn set_local_skin(&mut self, path: std::path::PathBuf) {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.hint_error(format!("读取皮肤失败：{e}"));
+                return;
+            }
+        };
+        if !bcl_core::skin_server::is_minecraft_skin_png(&bytes) {
+            self.hint_error("皮肤需要是 64×64 或 128×128 的 Minecraft PNG");
+            return;
+        }
+        let dir = bcl_core::paths::PATHS.appdata.join("Skins");
+        if let Err(e) = bcl_core::util::create_dir_all(&dir) {
+            self.hint_error(format!("创建皮肤目录失败：{e}"));
+            return;
+        }
+        let store = dir.join("local-skin.png");
+        if let Err(e) = bcl_core::util::write_atomic(&store, &bytes) {
+            self.hint_error(format!("保存皮肤失败：{e}"));
+            return;
+        }
+        self.settings
+            .set("LaunchLocalSkin", store.display().to_string());
+        let _ = self.settings.save();
+        self.hint_success("已导入本地皮肤（离线账号游戏内可见）");
+        self.prepare_skin_injector();
+    }
+
+    /// 确保离线皮肤所需的 authlib-injector.jar 就绪（后台下载，失败只提示）。
+    fn prepare_skin_injector(&mut self) {
+        if bcl_core::skin_server::injector_ready() {
+            return;
+        }
+        let client = match self.http() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let tx = self.sender();
+        self.rt.spawn(async move {
+            let cancel = bcl_core::loader::CancelToken::new();
+            match bcl_core::skin_server::ensure_injector(&client, &cancel).await {
+                Ok(_) => {
+                    let _ = tx.send(Msg::Hint("离线皮肤组件已就绪".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Hint(format!("离线皮肤组件下载失败：{e}")));
+                }
+            }
+        });
+    }
+
     /// 处理拖进窗口的文件。
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         // PCL：拖入 authlib-injector:yggdrasil-server:<URL> 文本自动配置第三方登录
@@ -2674,6 +2727,7 @@ impl App {
         let mut mod_files: Vec<std::path::PathBuf> = Vec::new();
         let mut logs: Vec<std::path::PathBuf> = Vec::new();
         let mut other: Vec<std::path::PathBuf> = Vec::new();
+        let mut skins: Vec<std::path::PathBuf> = Vec::new();
         // PCL：浏览器下载栏拖入的 file:/// 文本要转成本地路径
         let extra_paths: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw
@@ -2698,7 +2752,9 @@ impl App {
                 .unwrap_or("")
                 .to_lowercase();
             let base = name.trim_end_matches(".disabled").trim_end_matches(".old");
-            if matches!(ext.as_str(), "zip" | "mrpack" | "rar") {
+            if ext == "png" {
+                skins.push(path);
+            } else if matches!(ext.as_str(), "zip" | "mrpack" | "rar") {
                 modpack = Some(path);
             } else if matches!(
                 std::path::Path::new(base)
@@ -2717,6 +2773,9 @@ impl App {
             }
         }
 
+        for path in skins {
+            self.set_local_skin(path);
+        }
         if let Some(path) = modpack {
             self.import_modpack(path);
         }
@@ -3285,6 +3344,39 @@ impl App {
         // 第三方登录的 javaagent / prefetched 参数（登录成功时才非空）
         if self.auth.user_type == "mojang" && !self.third_jvm_args.is_empty() {
             extra_jvm.extend(self.third_jvm_args.clone());
+        }
+        // 离线账号导入的本地皮肤：起本机 Yggdrasil 服务 + 注入 authlib-injector。
+        // 与第三方登录互斥（两者都要 -javaagent），避免互相覆盖。
+        if self.auth.user_type == "legacy" {
+            let local = self.settings.get_string("LaunchLocalSkin");
+            if !local.trim().is_empty() {
+                match std::fs::read(&local) {
+                    Ok(bytes) if !bytes.is_empty() => {
+                        let slim = bcl_core::auth::skin_model(&self.auth.uuid) == "Alex";
+                        match bcl_core::skin_server::set_skin(
+                            bytes,
+                            &self.auth.name,
+                            &self.auth.uuid,
+                            slim,
+                        ) {
+                            Ok(url) => {
+                                let jar = bcl_core::skin_server::injector_path();
+                                if bcl_core::skin_server::injector_ready() {
+                                    extra_jvm
+                                        .extend(bcl_core::skin_server::launch_args(&jar, &url));
+                                    self.log("已注入本地皮肤服务，游戏内将显示导入的皮肤");
+                                } else {
+                                    self.prepare_skin_injector();
+                                    self.hint("离线皮肤组件还在下载，本次启动游戏内是默认皮肤");
+                                }
+                            }
+                            Err(e) => self.log(format!("本地皮肤服务启动失败：{e}")),
+                        }
+                    }
+                    Ok(_) => self.log("本地皮肤文件为空，已跳过"),
+                    Err(e) => self.log(format!("读取本地皮肤失败：{e}")),
+                }
+            }
         }
         // 窗口标题（PCL 的 LaunchArgumentTitle；版本级覆盖优先）
         let title_text = {

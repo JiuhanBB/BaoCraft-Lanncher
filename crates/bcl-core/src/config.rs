@@ -312,6 +312,7 @@ pub static DEFS: Lazy<Vec<SettingDef>> = Lazy::new(|| {
             "微软登录 Client ID"
         ),
         // ---- 第三方登录（Nide8 / Authlib-Injector）----
+        def!("LaunchLocalSkin", json!(""), User, false, "离线账号导入的本地皮肤 PNG 路径"),
         def!("LoginThirdKind", json!(""), User, false, "第三方登录方式（Nide / Auth）"),
         def!("LoginThirdServer", json!(""), User, false, "第三方认证服务器地址"),
         def!("LoginThirdName", json!(""), User, true, "第三方登录账号"),

@@ -372,6 +372,7 @@ impl Downloader {
             let retry = self.options.retry;
             let threads = self.options.threads_per_file.max(1);
             let threshold = self.options.chunk_threshold;
+            let failed_copy = file.clone();
 
             join_set.spawn(async move {
                 let _permit = permit;
@@ -400,23 +401,27 @@ impl Downloader {
                 } else {
                     task_inner.set_progress(done as f64 / file_count.max(1) as f64);
                 }
-                result
+                (failed_copy, result)
             });
         }
 
         // 收集结果
         let mut first_err: Option<anyhow::Error> = None;
+        let mut failed_files: Vec<FileTask> = Vec::new();
         let mut failed = 0usize;
         let tolerate = self.options.tolerate_failures;
         while let Some(joined) = join_set.join_next().await {
             match joined {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => {
+                Ok((_, Ok(_))) => {}
+                Ok((file, Err(e))) => {
                     if tolerate {
                         log::warn!("跳过失败的文件：{}", crate::error::display_error(&e));
                         failed += 1;
-                    } else if first_err.is_none() {
-                        first_err = Some(e);
+                    } else {
+                        failed_files.push(file);
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
                     }
                 }
                 Err(e) => {
@@ -425,6 +430,46 @@ impl Downloader {
                     }
                 }
             }
+        }
+
+        // 失败文件单线程重试：主流程是并发 + 每文件多分片，慢网/限流下
+        // 容易连接堆叠导致个别文件超时。这里把失败的文件单独、串行地
+        // 再下一遍，避免一次网络抖动让整个安装失败（来自 ui-redesign 分支）。
+        if !failed_files.is_empty() && first_err.is_some() {
+            task.set_message(format!("重试 {} 个失败文件", failed_files.len()));
+            log::warn!("{} 个文件下载失败，改用单线程重试", failed_files.len());
+            let fetcher = self.clone_for_chunk();
+            let mut still_failed: Option<anyhow::Error> = None;
+            for file in &failed_files {
+                cancel.check()?;
+                let reuse = self.reuse_candidates(file);
+                let result = download_one(
+                    &fetcher,
+                    file,
+                    reuse,
+                    self.options.verify,
+                    self.options.retry.max(3),
+                    1, // 单线程
+                    u64::MAX,
+                    task,
+                    cancel,
+                    &downloaded_bytes,
+                )
+                .await;
+                match result {
+                    Ok(Outcome::Skipped) => {
+                        skipped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(Outcome::Downloaded) => {}
+                    Err(e) => {
+                        log::warn!("重试仍失败：{}", crate::error::display_error(&e));
+                        if still_failed.is_none() {
+                            still_failed = Some(e);
+                        }
+                    }
+                }
+            }
+            first_err = still_failed;
         }
 
         if let Some(e) = first_err {
@@ -572,6 +617,17 @@ async fn download_one(
     // 5. 校验
     if verify && !file.sha1.is_empty() && !util::verify_sha1(&file.local, &file.sha1) {
         let _ = std::fs::remove_file(&file.local);
+        // 镜像同步滞后时会给出错内容：换下一个源重下，而不是直接让
+        // 整个安装失败（来自 ui-redesign 分支）。
+        if file.urls.len() > 1 {
+            log::warn!("文件校验失败，换源重试：{}", file.local.display());
+            let mut next = file.clone();
+            next.urls = file.urls[1..].to_vec();
+            return Box::pin(download_one(
+                fetcher, &next, reuse, verify, retry, threads, threshold, task, cancel, counter,
+            ))
+            .await;
+        }
         anyhow::bail!(
             "文件校验失败：{}（期望 SHA1 {}）",
             file.local.display(),
@@ -614,7 +670,9 @@ impl ChunkFetcher {
         let _ = std::fs::remove_file(part_meta_path(&file.local));
 
         let mut offset = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        if size > 0 && offset > size {
+        // 分片下载失败后会留下预分配到完整长度的临时文件，长度恰好等于
+        // size 时也不能当成「已下完」，否则续传会从末尾开始直接 416。
+        if size > 0 && offset >= size {
             let _ = std::fs::remove_file(&part);
             offset = 0;
         }
@@ -625,7 +683,7 @@ impl ChunkFetcher {
             for url in &file.urls {
                 cancel.check()?;
                 match self
-                    .stream_to_file(url, &part, offset, cancel, counter)
+                    .stream_to_file(url, &part, offset, size, cancel, counter)
                     .await
                 {
                     Ok(()) => {
@@ -658,6 +716,7 @@ impl ChunkFetcher {
         url: &str,
         part: &Path,
         offset: u64,
+        size: u64,
         cancel: &CancelToken,
         counter: &Arc<AtomicU64>,
     ) -> Result<()> {
@@ -697,6 +756,13 @@ impl ChunkFetcher {
             }
         }
         file.flush().await?;
+        // 连接被提前关闭时流会正常结束，这里核对长度，避免把截断文件当成功
+        if size > 0 {
+            let written = file.metadata().await?.len();
+            if written != size {
+                anyhow::bail!("下载不完整：{url}（{written}/{size} 字节）");
+            }
+        }
         Ok(())
     }
 
@@ -931,6 +997,10 @@ async fn fetch_range_once(
         offset += chunk.len() as u64;
         counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         crate::stats::DOWNLOAD.add_bytes(chunk.len() as u64);
+    }
+    // 分片流被提前关闭时不会报错，必须核对区间是否拉满
+    if offset != end {
+        anyhow::bail!("分片不完整：{url}（{}/{end}）", offset.min(end));
     }
     Ok(())
 }

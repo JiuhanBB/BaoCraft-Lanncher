@@ -52,6 +52,7 @@ pub mod privacy;
 pub mod resources;
 pub mod server;
 pub mod skin;
+pub mod skin_server;
 pub mod stats;
 pub mod translate;
 pub mod util;

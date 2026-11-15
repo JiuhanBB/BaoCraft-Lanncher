@@ -10,5 +10,6 @@ pub mod app;
 pub mod pages;
 pub mod theme;
 pub mod widgets;
+pub mod widgets_fx;
 
 pub use app::App;

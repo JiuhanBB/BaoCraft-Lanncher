@@ -310,6 +310,41 @@ fn launch_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         });
         ui.add_space(8.0);
+        // 离线账号的本地皮肤：拖入 PNG 或手填路径，由 skin_server 起本机
+        // Yggdrasil 服务让游戏内也能显示导入的皮肤。
+        ui.label(
+            RichText::new("离线账号本地皮肤（64×64 / 128×128 PNG）")
+                .size(12.5)
+                .color(p.text_dim),
+        );
+        let mut local_skin = app.settings.get_string("LaunchLocalSkin");
+        if widgets::text_input(
+            ui,
+            p,
+            &mut local_skin,
+            "皮肤 PNG 路径（或把 PNG 拖进窗口）",
+            320.0,
+        )
+        .changed()
+        {
+            if local_skin.trim().is_empty() {
+                app.settings.set("LaunchLocalSkin", String::new());
+                let _ = app.settings.save();
+            } else {
+                app.set_local_skin(std::path::PathBuf::from(&local_skin));
+            }
+        }
+        if !local_skin.is_empty() && widgets::ghost_button(ui, p, "清除本地皮肤").clicked() {
+            app.settings.set("LaunchLocalSkin", String::new());
+            let _ = app.settings.save();
+            app.hint("已清除本地皮肤");
+        }
+        ui.label(
+            RichText::new("首次使用会自动下载 authlib-injector 组件；与第三方登录互斥")
+                .size(11.0)
+                .color(p.text_faint),
+        );
+        ui.add_space(8.0);
         if widgets::primary_button(ui, p, "登录并切换账号").clicked() {
             app.login_third();
         }

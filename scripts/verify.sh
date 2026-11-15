@@ -93,7 +93,7 @@ if [[ $ALL -eq 1 ]]; then
 elif [[ $NET -eq 1 ]]; then
     for ex in smoke resource_install java_detect java_pick natives_probe \
               classpath_dupes asset_mode_check loader_extra modpack_optifine \
-              bcl_pack_chain mod_updates optifine_installer optifine_modern; do
+              bcl_pack_chain mod_updates optifine_installer optifine_modern skin_server; do
         step_net "example(net): $ex" "./target/release/examples/$ex"
     done
 else

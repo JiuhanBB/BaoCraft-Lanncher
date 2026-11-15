@@ -19,93 +19,26 @@ use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Sense,
 /// 比普通 90° 圆弧过渡更柔和。
 #[allow(dead_code)]
 pub fn squircle_points(rect: Rect, radius: f32) -> Vec<Pos2> {
-    let r = radius
-        .min(rect.width() / 2.0)
-        .min(rect.height() / 2.0)
-        .max(0.0);
-    if r <= 0.5 {
-        return vec![
-            rect.left_top(),
-            rect.right_top(),
-            rect.right_bottom(),
-            rect.left_bottom(),
-        ];
-    }
-
-    // 超椭圆指数 n = 4；参数式里指数是 2/n
-    const EXP: f32 = 0.5;
-    const SEG: usize = 10;
-    let pi = std::f32::consts::PI;
-
-    // 四个角的圆心 + 角度区间（屏幕坐标，y 向下，顺时针）
-    let corners = [
-        (rect.left() + r, rect.top() + r, pi, 1.5 * pi), // 左上
-        (rect.right() - r, rect.top() + r, 1.5 * pi, 2.0 * pi), // 右上
-        (rect.right() - r, rect.bottom() - r, 0.0, 0.5 * pi), // 右下
-        (rect.left() + r, rect.bottom() - r, 0.5 * pi, pi), // 左下
-    ];
-
-    let mut pts = Vec::with_capacity(4 * (SEG + 1));
-    for (cx, cy, a0, a1) in corners {
-        for i in 0..=SEG {
-            let a = a0 + (a1 - a0) * (i as f32 / SEG as f32);
-            let c = a.cos();
-            let s = a.sin();
-            let x = cx + r * c.abs().powf(EXP) * c.signum();
-            let y = cy + r * s.abs().powf(EXP) * s.signum();
-            pts.push(Pos2::new(x, y));
-        }
-    }
-    pts
+    crate::widgets_fx::squircle_points(rect, radius)
 }
 
-/// 把半径换算成 egui 的圆角。
-fn radius_u8(rect: Rect, radius: f32) -> CornerRadius {
-    let r = radius
-        .min(rect.height() / 2.0)
-        .min(rect.width() / 2.0)
-        .max(0.0);
-    CornerRadius::same(r.round().clamp(0.0, 255.0) as u8)
-}
-
-/// 构造圆角矩形**形状**（不绘制），用于"先占位、后补背景"。
-pub fn squircle_shape(rect: Rect, radius: f32, fill: Color32) -> egui::Shape {
-    egui::Shape::Rect(egui::epaint::RectShape::filled(
-        rect,
-        radius_u8(rect, radius),
-        fill,
-    ))
-}
-
-/// 画一个圆角矩形。
+/// 构造**真正的超椭圆**填充形状（来自 ui-redesign 的显式 Mesh 三角化）。
 ///
-/// 说明：这里用的是 egui 的圆角矩形，而不是真正的超椭圆（squircle）。
-/// [`squircle_points`] 生成的点集在数学上是对的（面积/边界都有单测覆盖），
-/// 但 egui 的路径填充在部分尺寸下会把填充区算成补集、出现大块异常楔形；
-/// 反转绕向又会让三角化直接卡死。为了渲染稳定，先用圆角矩形 ——
-/// 在 9~28px 的半径下，两者肉眼差异很小。
-pub fn squircle(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32) {
-    if fill.a() == 0 {
-        return;
-    }
-    painter.rect_filled(rect, radius_u8(rect, radius), fill);
+/// 之前这里退化成 `Shape::Rect` 圆角矩形，因为 egui 对自拼多边形
+/// 的路径填充在部分尺寸下会算出补集楔形。`widgets_fx` 改用「中心 +
+/// 内圈实色 + 外圈透明顶点」的显式三角化，既拿到连续曲率又不会楔形。
+pub fn squircle_shape(rect: Rect, radius: f32, fill: Color32) -> egui::Shape {
+    crate::widgets_fx::squircle_shape(rect, radius, fill)
 }
 
-/// 柔和投影（用多层半透明 squircle 近似高斯模糊）。
+/// 画一个连续曲率的 squircle（显式 Mesh，带 0.75px 羽化抗锯齿）。
+pub fn squircle(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32) {
+    crate::widgets_fx::squircle(painter, rect, radius, fill);
+}
+
+/// 柔和投影：连续衰减的阴影网格，不再是固定 4 层硬边叠加。
 pub fn soft_shadow(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32, spread: f32) {
-    let layers = 4;
-    for i in 0..layers {
-        let t = (i + 1) as f32 / layers as f32;
-        let grow = spread * t;
-        let alpha = (color.a() as f32 * (1.0 - t) / layers as f32 * 1.6) as u8;
-        squircle(
-            painter,
-            rect.expand(grow * 0.6)
-                .translate(Vec2::new(0.0, grow * 0.35)),
-            radius + grow,
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
-        );
-    }
+    crate::widgets_fx::soft_shadow(painter, rect, radius, color, spread);
 }
 
 // ---------------------------------------------------------------------------
