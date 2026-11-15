@@ -719,28 +719,52 @@ fn try_headless_optifine(
     }
 
     task.set_message("运行 OptiFine 安装器");
-    let out = std::process::Command::new(java)
+    // 官方 Installer 在极少数环境里会尝试弹 Swing 并永久等待，
+    // 不能让启动器/验证脚本被它挂死：60 秒后 kill 并回退到手动提示。
+    let mut child = match std::process::Command::new(java)
         .arg(format!("-Duser.home={}", home.display()))
         .args(["-cp", &jar.to_string_lossy(), "optifine.Installer"])
         .current_dir(crate::paths::PATHS.game.as_path())
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output();
-    let _ = std::fs::remove_dir_all(&home);
-
-    let out = match out {
-        Ok(o) => o,
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
         Err(e) => {
             log::warn!("运行 OptiFine 安装器失败：{e}");
+            let _ = std::fs::remove_dir_all(&home);
             return Ok(None);
         }
     };
-    if !out.status.success() {
-        log::warn!("OptiFine 安装器退出码 {:?}", out.status.code());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    log::warn!("OptiFine 安装器超时，已终止；回退到手动安装");
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => {
+                log::warn!("等待 OptiFine 安装器失败：{e}");
+                let _ = child.kill();
+                break None;
+            }
+        }
+    };
+    let _ = std::fs::remove_dir_all(&home);
+    let Some(status) = status else {
+        return Ok(None);
+    };
+    if !status.success() {
+        log::warn!("OptiFine 安装器退出码 {:?}", status.code());
         return Ok(None);
     }
-
     // 产物验证：版本 JSON 必须存在且引用了 optifine 库
     let dir = PATHS.version_dir(&expected_id);
     let json_path = dir.join(format!("{expected_id}.json"));
