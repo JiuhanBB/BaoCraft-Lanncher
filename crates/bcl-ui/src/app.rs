@@ -2372,6 +2372,11 @@ impl App {
     pub fn pick_local_skin(&mut self) {
         let dir = PATHS.appdata.join("skins");
         let _ = std::fs::create_dir_all(&dir);
+        if !crate::filedialog::pick_png_available() {
+            // 没有系统文件选择框（精简 Linux / 容器）时，仍可通过拖入 PNG 导入
+            self.hint("当前系统没有文件选择框，请把皮肤 PNG 直接拖进窗口");
+            return;
+        }
         if let Some(path) = crate::filedialog::pick_png(Some(&dir)) {
             self.import_local_skin(path);
         }
@@ -3582,7 +3587,7 @@ impl App {
         for (i, (direction, rect, cursor)) in zones.into_iter().enumerate() {
             let resp = ui.interact(
                 rect,
-                ui.id().with(("edge_resize", i)),
+                ui.scope_id().with(("edge_resize", i)),
                 Sense::click_and_drag(),
             );
             if resp.hovered() {

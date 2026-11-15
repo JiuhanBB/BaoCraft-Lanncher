@@ -347,6 +347,7 @@ pub fn card_shadow(ui: &egui::Ui, rect: Rect, radius: f32, p: Palette) {
 /// 卡片 / 面板一旦撑满父容器的可用宽度，阴影的上下左右四边都落在裁剪线外，
 /// 会被整条裁掉 —— 这就是"圆角有了、阴影却看不见"的结构性原因。
 /// 阴影只比卡片大十几像素，放宽后的范围仍在窗口内部，不会画到别的控件上。
+#[allow(clippy::too_many_arguments)]
 fn paint_shadow(
     ui: &egui::Ui,
     idx: egui::layers::ShapeIdx,

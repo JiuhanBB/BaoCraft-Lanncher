@@ -728,7 +728,7 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         if !java_range.trim().is_empty() {
             match bcl_core::javarange::VersionRange::parse(&java_range) {
                 Ok(r) => widgets::status_line(ui, p, true, &r.describe()),
-                Err(e) => widgets::status_line(ui, p, false, &format!("{e}")),
+                Err(e) => widgets::status_line(ui, p, false, &e.to_string()),
             };
         }
         ui.add_space(8.0);

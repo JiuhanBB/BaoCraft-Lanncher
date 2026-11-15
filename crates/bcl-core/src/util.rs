@@ -318,7 +318,9 @@ pub fn file_url_to_path(text: &str) -> Option<std::path::PathBuf> {
         bytes.push(raw[i]);
         i += 1;
     }
-    let mut path = String::from_utf8_lossy(&bytes).to_string();
+    // Windows 分支会原地改这个字符串，非 Windows 不需要 mut
+    #[allow(unused_mut)]
+    let mut path = String::from_utf8_lossy(&bytes).into_owned();
     // Windows 的 `file:///C:/x` 补完斜杠会变成 `/C:/x`，路径非法，要把盘符前的斜杠去掉
     #[cfg(windows)]
     {
