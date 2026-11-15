@@ -17,21 +17,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         custom_home(app, ui, p, &page);
         return;
     }
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_min_height(full_h);
-            greeting(app, ui, p);
-            widgets::v_gap(ui);
-            hero(app, ui, p);
-            widgets::v_gap(ui);
-            stats(app, ui, p);
-            widgets::v_gap(ui);
-            live(app, ui, p);
-            widgets::v_gap(ui);
-            quick_actions(app, ui, p);
-            ui.add_space(20.0);
-        });
+    let page_bg = app.page_bg(p);
+    widgets::page_scroll(ui, page_bg, |ui| {
+        ui.set_min_height(full_h);
+        greeting(app, ui, p);
+        widgets::v_gap(ui);
+        hero(app, ui, p);
+        widgets::v_gap(ui);
+        stats(app, ui, p);
+        widgets::v_gap(ui);
+        live(app, ui, p);
+        widgets::v_gap(ui);
+        quick_actions(app, ui, p);
+        ui.add_space(20.0);
+    });
 }
 
 /// G6：数据驱动的自定义主页（PCL 的 XAML 主页在 egui 下的等价物）。
@@ -49,33 +48,32 @@ fn custom_home(app: &mut App, ui: &mut egui::Ui, p: Palette, page: &bcl_core::ho
         });
     });
     widgets::v_gap(ui);
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let mut event: Option<(bcl_core::homepage::HomeEvent, bool)> = None;
-            for card in &page.cards {
-                widgets::card_titled(ui, p, &card.title, |ui| {
-                    for line in card.body.lines() {
-                        ui.label(RichText::new(line).size(12.5).color(p.text_dim));
-                    }
-                    if let Some(action) = &card.action {
-                        ui.add_space(8.0);
-                        if widgets::ghost_button(ui, p, &action.label).clicked() {
-                            event = Some((action.event.clone(), action.confirm));
-                        }
-                    }
-                });
-                ui.add_space(8.0);
-            }
-            if let Some((ev, confirm)) = event {
-                let dangerous = confirm && !app.home_confirm_exempt;
-                if dangerous {
-                    app.show_message("确认执行", "该主页操作可能修改系统状态，确定继续吗？");
-                } else {
-                    app.run_home_event(ev);
+    let page_bg = app.page_bg(p);
+    widgets::page_scroll(ui, page_bg, |ui| {
+        let mut event: Option<(bcl_core::homepage::HomeEvent, bool)> = None;
+        for card in &page.cards {
+            widgets::card_titled(ui, p, &card.title, |ui| {
+                for line in card.body.lines() {
+                    ui.label(RichText::new(line).size(12.5).color(p.text_dim));
                 }
+                if let Some(action) = &card.action {
+                    ui.add_space(8.0);
+                    if widgets::ghost_button(ui, p, &action.label).clicked() {
+                        event = Some((action.event.clone(), action.confirm));
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+        if let Some((ev, confirm)) = event {
+            let dangerous = confirm && !app.home_confirm_exempt;
+            if dangerous {
+                app.show_message("确认执行", "该主页操作可能修改系统状态，确定继续吗？");
+            } else {
+                app.run_home_event(ev);
             }
-        });
+        }
+    });
 }
 
 fn greeting(app: &mut App, ui: &mut egui::Ui, p: Palette) {
@@ -159,7 +157,8 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         rect.shrink(0.5),
         radius - 0.5,
         1.0,
-        Color32::from_white_alpha(if p.dark { 10 } else { 20 }),
+        Color32::from_white_alpha(if p.dark { 10 } else { 20 })
+            .gamma_multiply(widgets::edge_alpha(rect)),
     );
 
     let inst = app.current_instance().cloned();

@@ -13,6 +13,10 @@ use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Sense,
 pub const CARD_PAD: f32 = 14.0;
 /// 同上，egui 的 Frame 内边距要求 i8。
 const CARD_PAD_I8: i8 = 14;
+/// 卡片投影的外扩半径。
+const CARD_SHADOW_SPREAD: f32 = 12.0;
+/// 卡片投影的纵向偏移。
+const CARD_SHADOW_OFFSET: f32 = 2.0;
 
 // ---------------------------------------------------------------------------
 // 连续圆角
@@ -299,16 +303,40 @@ pub fn shadow_shape(
 /// 有些卡片是 `allocate_exact_size` + `squircle` 手绘的（统计磁贴、主页主卡），
 /// 不走 `surface`，需要自己补一层阴影；裁剪同样要放宽，否则靠边的卡片
 /// 会把阴影裁掉。
+/// 卡片 / 面板 / 描边在页面级滚动区边缘处的透明度系数。
+///
+/// 页面级滚动区靠"把内容淡出到自身底色"制造边缘过渡，底色能对上，
+/// 但卡片的**阴影和描边**画在底色之外，淡出盖不住它们，卡片轮廓就一直露着。
+/// 所以随着卡片接近可视区上下边缘，把它的阴影 / 描边一起淡到 0 ——
+/// 这与渐隐用同一条 20pt 的带子、同一个衰减曲线，两者就兼容了。
+pub fn edge_alpha(rect: Rect) -> f32 {
+    let Some((viewport, size, top_active, bottom_active)) = PAGE_VIEWPORT.with(|v| *v.borrow())
+    else {
+        return 1.0;
+    };
+    if size <= 0.0 {
+        return 1.0;
+    }
+    let mut alpha = 1.0_f32;
+    // 只有该侧真的在渐隐时才淡出，否则未滚动的页面首卡会莫名其妙少半层阴影
+    if top_active {
+        alpha = alpha.min(((rect.top() - viewport.top()) / size).clamp(0.0, 1.0));
+    }
+    if bottom_active {
+        alpha = alpha.min(((viewport.bottom() - rect.bottom()) / size).clamp(0.0, 1.0));
+    }
+    alpha
+}
+
 pub fn card_shadow(ui: &egui::Ui, rect: Rect, radius: f32, p: Palette) {
-    const SPREAD: f32 = 14.0;
     let mut painter = ui.painter().clone();
-    painter.set_clip_rect(ui.clip_rect().expand(SPREAD + 6.0));
+    painter.set_clip_rect(ui.clip_rect().expand(CARD_SHADOW_SPREAD + 6.0));
     painter.add(shadow_shape(
         rect,
         radius,
-        card_shadow_color(p),
-        SPREAD,
-        2.5,
+        card_shadow_color(p).gamma_multiply(edge_alpha(rect)),
+        CARD_SHADOW_SPREAD,
+        CARD_SHADOW_OFFSET,
         16,
     ));
 }
@@ -333,7 +361,14 @@ fn paint_shadow(
     painter.set_clip_rect(ui.clip_rect().expand(spread + 6.0));
     painter.set(
         idx,
-        shadow_shape(rect, radius, color, spread, offset_y, layers),
+        shadow_shape(
+            rect,
+            radius,
+            color.gamma_multiply(edge_alpha(rect)),
+            spread,
+            offset_y,
+            layers,
+        ),
     );
 }
 
@@ -394,15 +429,141 @@ fn level_color(p: Palette, level: Level) -> Color32 {
     }
 }
 
-/// 卡片 / 面板投影颜色（深色主题更重，浅色主题也保留一层能看出来的托底）。
+/// 卡片 / 面板投影颜色。
 ///
-/// 阴影的形状没有硬边（见 [`shadow_shape`]），所以贴边处可以直接用足 alpha：
-/// 浅色 46/255 在浅灰页面上约压暗 13%，既能看出层次又不会发灰。
+/// 阴影只是"托底"，不需要抢戏：浅色压暗约 8%、深色约 18%，
+/// 贴在卡片边缘能看出层次，扫一眼又不会觉得卡片被一圈黑边包住。
 fn card_shadow_color(p: Palette) -> Color32 {
     if p.dark {
-        Color32::from_black_alpha(80)
-    } else {
         Color32::from_black_alpha(46)
+    } else {
+        Color32::from_black_alpha(22)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 页面级滚动区的边缘渐隐
+// ---------------------------------------------------------------------------
+
+use std::cell::RefCell;
+
+thread_local! {
+    /// 正在绘制的页面级滚动区：可视区矩形、渐隐带高度、上下两侧是否在渐隐。
+    ///
+    /// 阴影和描边据此在边缘淡出（见 [`edge_alpha`]）。
+    /// `None` 表示不在页面级滚动区里（弹窗、卡片内部的嵌套滚动区等）。
+    /// 后两项用上一帧的结果：布局前还拿不到本帧的滚动偏移，一帧延迟看不出来。
+    static PAGE_VIEWPORT: RefCell<Option<(Rect, f32, bool, bool)>> = const { RefCell::new(None) };
+
+    /// 上一帧页面级滚动区两侧是否在渐隐。
+    static PAGE_EDGES: RefCell<(bool, bool)> = const { RefCell::new((false, false)) };
+}
+
+/// 页面级滚动区：滚动本身不变，上下边缘做一条淡出到页面底色的过渡。
+///
+/// 内容（文字、卡片底色、列表行）都会溶进页面底色 —— 这就是"翻页模糊过渡"的观感。
+/// egui 自带的渐隐只有一个颜色且是线性衰减，线性过渡在卡片上会留下色带；
+/// 这里自己画 smoothstep 曲线，并配合 [`edge_alpha`] 让阴影 / 描边同步淡出，
+/// 卡片被裁断的地方不会再留下轮廓。
+pub fn page_scroll<R>(
+    ui: &mut egui::Ui,
+    fallback: Color32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let fade = ui.spacing().scroll.fade;
+    let (prev_top, prev_bottom) = PAGE_EDGES.with(|v| *v.borrow());
+
+    // 只关掉这一个滚动区的自带渐隐；闭包里恢复，卡片内部嵌套的滚动区
+    // 仍用 egui 的实现（它们的底色本来就是卡片色，不存在色差）。
+    ui.spacing_mut().scroll.fade.strength = 0.0;
+    let out = egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().scroll.fade = fade;
+            // 让阴影 / 描边知道自己在哪个可视区里、边缘渐隐多高
+            let prev = PAGE_VIEWPORT
+                .with(|v| v.replace(Some((ui.clip_rect(), fade.size, prev_top, prev_bottom))));
+            let inner = add(ui);
+            PAGE_VIEWPORT.with(|v| v.replace(prev));
+            inner
+        });
+    ui.spacing_mut().scroll.fade = fade;
+
+    let viewport = out.inner_rect;
+    let overflow = (out.content_size - viewport.size()).max(Vec2::ZERO);
+    let offset = out.state.clamped_offset();
+    let distance_from_bottom = (overflow.y - offset.y).max(0.0);
+    // 下一帧的阴影淡出范围跟这一帧实际的渐隐一致
+    PAGE_EDGES.with(|v| *v.borrow_mut() = (offset.y > 0.0, distance_from_bottom > 0.0));
+
+    let size = fade.size.min(viewport.height() * 0.5);
+    if size > 0.0 && fade.strength > 0.0 {
+        if offset.y > 0.0 {
+            let t = (offset.y / size).clamp(0.0, 1.0) * fade.strength;
+            paint_edge_fade(ui, viewport, fallback, size, t, true);
+        }
+        if distance_from_bottom > 0.0 {
+            let t = (distance_from_bottom / size).clamp(0.0, 1.0) * fade.strength;
+            paint_edge_fade(ui, viewport, fallback, size, t, false);
+        }
+    }
+
+    out.inner
+}
+
+/// 在滚动区的上 / 下边缘画一条淡出到页面底色的过渡。
+///
+/// 曲线的两端导数为 0（smoothstep），比线性更接近真实的模糊边缘：
+/// 贴着边缘那一段几乎全是底色，再平滑地露出内容，中间不会出现"色带感"。
+/// 分段画是为了让相邻两段的 alpha 严格衔接，避免多层叠加产生额外的暗化。
+fn paint_edge_fade(
+    ui: &egui::Ui,
+    viewport: Rect,
+    color: Color32,
+    size: f32,
+    strength: f32,
+    top: bool,
+) {
+    const STEPS: usize = 8;
+    let band = if top {
+        Rect::from_min_max(
+            Pos2::new(viewport.left(), viewport.top()),
+            Pos2::new(viewport.right(), viewport.top() + size),
+        )
+    } else {
+        Rect::from_min_max(
+            Pos2::new(viewport.left(), viewport.bottom() - size),
+            Pos2::new(viewport.right(), viewport.bottom()),
+        )
+    };
+
+    // d = 归一化的"离边缘距离"（0 在边缘，1 在带的内侧端点）
+    let alpha_at = |d: f32| {
+        let s = (1.0 - d).clamp(0.0, 1.0);
+        strength * s * s * (3.0 - 2.0 * s)
+    };
+
+    for i in 0..STEPS {
+        let d0 = i as f32 / STEPS as f32;
+        let d1 = (i + 1) as f32 / STEPS as f32;
+        let (y0, y1) = if top {
+            (band.top() + d0 * size, band.top() + d1 * size)
+        } else {
+            (band.bottom() - d0 * size, band.bottom() - d1 * size)
+        };
+        let (a0, a1) = (alpha_at(d0), alpha_at(d1));
+        let rect = Rect::from_min_max(
+            Pos2::new(band.left(), y0.min(y1)),
+            Pos2::new(band.right(), y0.max(y1)),
+        );
+        ui.painter().add(egui::Shape::gradient_rect(
+            rect,
+            egui::Direction::TopDown,
+            [
+                color.gamma_multiply(if y1 < y0 { a0 } else { a1 }),
+                color.gamma_multiply(if y1 < y0 { a1 } else { a0 }),
+            ],
+        ));
     }
 }
 
@@ -433,8 +594,8 @@ pub fn surface<R>(
         rect,
         theme::SQUIRCLE_CARD,
         card_shadow_color(p),
-        14.0,
-        2.5,
+        CARD_SHADOW_SPREAD,
+        CARD_SHADOW_OFFSET,
         16,
     );
     ui.painter().set(
@@ -468,8 +629,8 @@ pub fn pane<R>(
         rect,
         theme::SQUIRCLE_CARD,
         card_shadow_color(p),
-        14.0,
-        2.5,
+        CARD_SHADOW_SPREAD,
+        CARD_SHADOW_OFFSET,
         16,
     );
     ui.painter()
@@ -483,7 +644,14 @@ pub fn pane<R>(
 /// 描边收进 0.5px 后完全落在面板内部，不会碰到页面裁剪边界，
 /// 因此右侧和底部也能完整显示；形状与填充一样走超椭圆。
 pub fn outline(ui: &egui::Ui, rect: egui::Rect, radius: f32, color: Color32) {
-    squircle_stroke(ui.painter(), rect.shrink(0.5), radius - 0.5, 1.0, color);
+    // 贴近滚动区边缘时描边一起淡出，否则卡片被裁断处会留下一条硬轮廓
+    squircle_stroke(
+        ui.painter(),
+        rect.shrink(0.5),
+        radius - 0.5,
+        1.0,
+        color.gamma_multiply(edge_alpha(rect)),
+    );
 }
 
 /// 卡片（兼容旧签名）。
@@ -1510,16 +1678,14 @@ pub fn text_input(
     let height = 36.0;
     let (rect, bg_resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
 
-    squircle(
-        ui.painter(),
-        rect,
-        theme::SQUIRCLE_ITEM,
-        if bg_resp.hovered() {
-            p.surface_highest
-        } else {
-            p.surface_high
-        },
-    );
+    let fill = if bg_resp.hovered() {
+        p.surface_highest
+    } else {
+        p.surface_high
+    };
+    let idx_bg = ui.painter().add(egui::Shape::Noop);
+    ui.painter()
+        .set(idx_bg, squircle_shape(rect, theme::SQUIRCLE_ITEM, fill));
 
     let inner = rect.shrink2(Vec2::new(12.0, 7.0));
     let resp = ui.put(
@@ -1688,7 +1854,6 @@ pub fn stat_tile(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 86.0), Sense::hover());
     card_shadow(ui, rect, theme::SQUIRCLE_CARD, p);
     squircle(ui.painter(), rect, theme::SQUIRCLE_CARD, p.surface_high);
-
     ui.painter().text(
         Pos2::new(rect.left() + 16.0, rect.top() + 18.0),
         egui::Align2::LEFT_TOP,

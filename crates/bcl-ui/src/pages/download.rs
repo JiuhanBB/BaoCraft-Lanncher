@@ -75,14 +75,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         DownloadTab::Game => game_tab(app, ui, p),
         // 加载器 / 模组页内容会超出可视区，套一层滚动
         DownloadTab::Loader | DownloadTab::Mods | DownloadTab::Resources => {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| match app.download_tab {
-                    DownloadTab::Loader => loader_tab(app, ui, p),
-                    DownloadTab::Mods => mods_tab(app, ui, p),
-                    DownloadTab::Resources => resources_tab(app, ui, p),
-                    DownloadTab::Game => {}
-                });
+            let page_bg = app.page_bg(p);
+            widgets::page_scroll(ui, page_bg, |ui| match app.download_tab {
+                DownloadTab::Loader => loader_tab(app, ui, p),
+                DownloadTab::Mods => mods_tab(app, ui, p),
+                DownloadTab::Resources => resources_tab(app, ui, p),
+                DownloadTab::Game => {}
+            });
         }
     }
 }
@@ -398,62 +397,59 @@ fn game_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         num(&b.0).cmp(&num(&a.0))
     });
 
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for (group, items) in &groups {
-                ui.label(RichText::new(group).size(12.5).strong().color(p.primary));
-                ui.add_space(4.0);
-                for (id, vtype, date) in items {
-                    widgets::row(
-                        ui,
-                        theme::SQUIRCLE_ITEM,
-                        p.card,
-                        theme::hairline(&p),
-                        egui::Margin::symmetric(12, 8),
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(id).size(13.5).color(p.text));
-                                widgets::chip(
+    let page_bg = app.page_bg(p);
+    widgets::page_scroll(ui, page_bg, |ui| {
+        for (group, items) in &groups {
+            ui.label(RichText::new(group).size(12.5).strong().color(p.primary));
+            ui.add_space(4.0);
+            for (id, vtype, date) in items {
+                widgets::row(
+                    ui,
+                    theme::SQUIRCLE_ITEM,
+                    p.card,
+                    theme::hairline(&p),
+                    egui::Margin::symmetric(12, 8),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(id).size(13.5).color(p.text));
+                            widgets::chip(
+                                ui,
+                                p,
+                                version_badge(vtype),
+                                if vtype == "release" {
+                                    p.success
+                                } else if vtype.starts_with("old_") {
+                                    p.text_dim
+                                } else {
+                                    p.warning
+                                },
+                            );
+                            ui.label(RichText::new(date).size(11.0).color(p.text_faint));
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let installed = app.instances.iter().any(|i| &i.id == id);
+                                if installed {
+                                    ui.label(RichText::new("已安装").size(11.5).color(p.success));
+                                } else if widgets::solid_button(
                                     ui,
                                     p,
-                                    version_badge(vtype),
-                                    if vtype == "release" {
-                                        p.success
-                                    } else if vtype.starts_with("old_") {
-                                        p.text_dim
-                                    } else {
-                                        p.warning
-                                    },
-                                );
-                                ui.label(RichText::new(date).size(11.0).color(p.text_faint));
-
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let installed = app.instances.iter().any(|i| &i.id == id);
-                                    if installed {
-                                        ui.label(
-                                            RichText::new("已安装").size(11.5).color(p.success),
-                                        );
-                                    } else if widgets::solid_button(
-                                        ui,
-                                        p,
-                                        "安装",
-                                        Vec2::new(52.0, 24.0),
-                                        12.0,
-                                    )
-                                    .clicked()
-                                    {
-                                        to_install = Some(id.clone());
-                                    }
-                                });
+                                    "安装",
+                                    Vec2::new(52.0, 24.0),
+                                    12.0,
+                                )
+                                .clicked()
+                                {
+                                    to_install = Some(id.clone());
+                                }
                             });
-                        },
-                    );
-                    ui.add_space(5.0);
-                }
-                ui.add_space(8.0);
+                        });
+                    },
+                );
+                ui.add_space(5.0);
             }
-        });
+            ui.add_space(8.0);
+        }
+    });
 
     if let Some(id) = to_install {
         app.hint(format!("开始安装 {id}"));

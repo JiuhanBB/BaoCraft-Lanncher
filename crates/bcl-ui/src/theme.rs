@@ -545,9 +545,10 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         scroll.dormant_background_opacity = 0.0;
         scroll.active_background_opacity = 0.0;
         scroll.interact_background_opacity = 0.0;
-        // 滚动区上下边缘渐隐（egui 内置）：顶部/底部有剩余内容时，
-        // 内容会溶进所在面板的底色，而不是被硬裁断。
-        scroll.fade.strength = 0.9;
+        // 滚动区上下边缘渐隐：顶部/底部有剩余内容时，
+        // 内容会溶进所在表面的底色，而不是被硬裁断。
+        // 强度 1.0：贴边那一行完全不透明，卡片被裁断的轮廓不会露出来。
+        scroll.fade.strength = 1.0;
         scroll.fade.size = 20.0;
         style.spacing.scroll = scroll;
 

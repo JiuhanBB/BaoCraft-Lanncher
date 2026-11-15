@@ -31,14 +31,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     });
     widgets::v_gap(ui);
 
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| match app.setup_tab {
-            SetupTab::Launch => launch_tab(app, ui, p),
-            SetupTab::Download => download_tab(app, ui, p),
-            SetupTab::Interface => interface_tab(app, ui, p),
-            SetupTab::System => system_tab(app, ui, p),
-        });
+    let page_bg = app.page_bg(p);
+    widgets::page_scroll(ui, page_bg, |ui| match app.setup_tab {
+        SetupTab::Launch => launch_tab(app, ui, p),
+        SetupTab::Download => download_tab(app, ui, p),
+        SetupTab::Interface => interface_tab(app, ui, p),
+        SetupTab::System => system_tab(app, ui, p),
+    });
 }
 
 /// PCL `ToolDownloadSpeed` 的非线性档位 → KB/s。
