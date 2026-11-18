@@ -1,11 +1,17 @@
 //! 版本页 —— 对应 PCL 的 `PageInstanceLeft` / `PageInstanceOverall` / `PageInstanceMod`。
 
-use crate::app::{App, InstanceTab};
-use crate::theme::Palette;
+use crate::app::{App, DownloadSection, InstanceTab};
+use crate::theme::{self, Palette};
 use crate::widgets;
 use bcl_core::instance::InstanceState;
+use bcl_core::resources::ResourceKind;
 use bcl_core::util;
 use egui::{Align, Layout, RichText, Vec2};
+
+/// 输入框宽度：跟随内容区收缩，避免小窗下超出卡片右边缘。
+fn input_w(ui: &egui::Ui, cap: f32) -> f32 {
+    ui.available_width().min(cap).max(120.0)
+}
 
 pub fn state_text(state: InstanceState) -> &'static str {
     match state {
@@ -17,7 +23,12 @@ pub fn state_text(state: InstanceState) -> &'static str {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("版本管理").size(24.0).strong().color(p.text));
+        ui.label(
+            RichText::new("版本管理")
+                .size(theme::FONT_TITLE)
+                .strong()
+                .color(p.text),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::ghost_button(ui, p, "刷新").clicked() {
                 app.refresh_instances();
@@ -30,33 +41,33 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         });
     });
-    ui.add_space(2.0);
+    ui.add_space(theme::SPACE_4);
     ui.label(
         RichText::new(format!(
             "共 {} 个版本 · {}",
             app.instances.len(),
             bcl_core::paths::PATHS.versions().display()
         ))
-        .size(12.5)
+        .size(theme::FONT_BODY)
         .color(p.text_dim),
     );
     // 整合包导入面板
     if app.modpack_open {
-        ui.add_space(10.0);
+        widgets::v_gap(ui);
         widgets::card(ui, p, |ui| {
             ui.label(
                 RichText::new("把 .zip 整合包拖进窗口即可导入，也可以直接填路径")
-                    .size(12.5)
+                    .size(theme::FONT_BODY)
                     .color(p.text_dim),
             );
-            ui.add_space(8.0);
+            ui.add_space(theme::SPACE_8);
             ui.horizontal(|ui| {
                 let resp = widgets::text_input(
                     ui,
                     p,
                     &mut app.modpack_path,
-                    "/home/user/Downloads/整合包.zip 或 .mrpack",
-                    460.0,
+                    "/home/user/Downloads/整合包.zip",
+                    (ui.available_width() - 90.0).clamp(160.0, 460.0),
                 );
                 let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if widgets::primary_button(ui, p, "导入").clicked() || submit {
@@ -69,158 +80,104 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(theme::SPACE_4);
             ui.label(
-                RichText::new(
-                    "支持 CurseForge / Modrinth(.mrpack) / HMCL / MCBBS / MultiMC / 通用压缩包",
-                )
-                .size(11.0)
-                .color(p.text_faint),
+                RichText::new("支持 CurseForge / Modrinth / MultiMC / 通用压缩包")
+                    .size(theme::FONT_CAPTION)
+                    .color(p.text_faint),
             );
         });
     }
 
-    ui.add_space(14.0);
+    widgets::v_gap(ui);
 
     let total_h = ui.available_height();
-    let left_w = 260.0;
+    // 小窗下把宽度让给右侧详情：列表固定 260 会把详情挤到需要横向滚动，
+    // 按钮也会贴着卡片右边缘被裁掉。
+    let left_w = (ui.available_width() * 0.32).clamp(190.0, 260.0);
 
     ui.horizontal_top(|ui| {
+        // 两栏之间用显式间距，去掉默认 item_spacing
+        ui.spacing_mut().item_spacing.x = 0.0;
         // ---- 左：版本列表 ----
         ui.allocate_ui_with_layout(
             Vec2::new(left_w, total_h),
             Layout::top_down(Align::Min),
             |ui| {
-                egui::Frame::NONE
-                    .fill(p.card)
-                    .corner_radius(crate::theme::RADIUS_CARD)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        // N8：排序 / 筛选（PCL VersionSort / VersionFilter）
-                        let mut sort = app.settings.get_string("VersionSort");
-                        if sort.is_empty() {
-                            sort = "name".into();
-                        }
-                        let mut filter = app.settings.get_string("VersionFilter");
-                        if filter.is_empty() {
-                            filter = "all".into();
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("排序").size(11.0).color(p.text_faint));
-                            for (v, label) in [("name", "名称"), ("time", "时间")] {
-                                if ui
-                                    .selectable_label(sort == v, RichText::new(label).size(11.0))
-                                    .clicked()
-                                {
-                                    sort = v.to_string();
-                                    app.settings.set("VersionSort", sort.clone());
-                                    let _ = app.settings.save();
+                // 父布局列间距为 0，子栏要恢复默认间距
+                ui.spacing_mut().item_spacing = Vec2::splat(theme::SPACE_8);
+                widgets::pane(ui, p, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("instance-list")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if app.instances.is_empty() {
+                                widgets::empty_state_icon(
+                                    ui,
+                                    p,
+                                    theme::Icon::Layers,
+                                    "还没有安装任何版本",
+                                );
+                            }
+                            let mut picked = None;
+                            let hidden = app.version_hidden.clone();
+                            let show_hidden = app.temp_show_hidden_versions;
+                            let favorites = app.version_favorites.clone();
+                            // 收藏的排前面（PCL 收藏夹）
+                            let mut order: Vec<usize> = (0..app.instances.len())
+                                .filter(|&i| show_hidden || !hidden.contains(&app.instances[i].id))
+                                .collect();
+                            order.sort_by_key(|&i| {
+                                (
+                                    if favorites.contains(&app.instances[i].id) {
+                                        0
+                                    } else {
+                                        1
+                                    },
+                                    i,
+                                )
+                            });
+                            for idx in order {
+                                let inst = &app.instances[idx];
+                                let selected = app.selected == idx;
+                                let resp = instance_row(
+                                    ui,
+                                    p,
+                                    inst,
+                                    selected,
+                                    favorites.contains(&inst.id),
+                                );
+                                if resp.clicked() {
+                                    picked = Some(idx);
                                 }
                             }
-                            ui.add_space(6.0);
-                            ui.label(RichText::new("筛选").size(11.0).color(p.text_faint));
-                            for (v, label) in [("all", "全部"), ("favorite", "收藏")] {
-                                if ui
-                                    .selectable_label(filter == v, RichText::new(label).size(11.0))
-                                    .clicked()
-                                {
-                                    filter = v.to_string();
-                                    app.settings.set("VersionFilter", filter.clone());
-                                    let _ = app.settings.save();
-                                }
+                            if let Some(idx) = picked {
+                                app.selected = idx;
+                                app.refresh_mods();
                             }
                         });
-                        ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if app.instances.is_empty() {
-                                    widgets::empty_state(ui, p, "还没有安装任何版本");
-                                }
-                                let mut picked = None;
-                                let hidden = app.version_hidden.clone();
-                                let show_hidden = app.temp_show_hidden_versions;
-                                let favorites = app.version_favorites.clone();
-                                // 收藏的排前面（PCL 收藏夹）
-                                let mut order: Vec<usize> = (0..app.instances.len())
-                                    .filter(|&i| {
-                                        show_hidden || !hidden.contains(&app.instances[i].id)
-                                    })
-                                    .filter(|&i| {
-                                        filter != "favorite"
-                                            || favorites.contains(&app.instances[i].id)
-                                    })
-                                    .collect();
-                                // 收藏永远置顶；再按所选方式排序
-                                match sort.as_str() {
-                                    // 按版本发布时间倒序（没有 releaseTime 的排后面）
-                                    "time" => order.sort_by_key(|&i| {
-                                        let inst = &app.instances[i];
-                                        let when = inst
-                                            .json
-                                            .as_ref()
-                                            .and_then(|j| j.release_time.clone())
-                                            .unwrap_or_default();
-                                        (
-                                            if favorites.contains(&inst.id) { 0 } else { 1 },
-                                            std::cmp::Reverse(when),
-                                        )
-                                    }),
-                                    _ => order.sort_by_key(|&i| {
-                                        (
-                                            if favorites.contains(&app.instances[i].id) {
-                                                0
-                                            } else {
-                                                1
-                                            },
-                                            app.instances[i].id.to_lowercase(),
-                                        )
-                                    }),
-                                }
-                                for &idx in &order {
-                                    let inst = &app.instances[idx];
-                                    let selected = app.selected == idx;
-                                    let resp = instance_row(
-                                        ui,
-                                        p,
-                                        inst,
-                                        selected,
-                                        favorites.contains(&inst.id),
-                                    );
-                                    if resp.clicked() {
-                                        picked = Some(idx);
-                                    }
-                                }
-                                if let Some(idx) = picked {
-                                    app.selected = idx;
-                                    app.refresh_mods();
-                                } else if let Some(idx) =
-                                    clamp_visible_selection(&order, app.selected)
-                                {
-                                    // 当前选中的版本被「收藏」筛选或隐藏掉了：
-                                    // 跳到第一个可见项，避免右侧显示一个列表里没有的版本
-                                    app.selected = idx;
-                                    app.refresh_mods();
-                                }
-                            });
-                    });
+                });
             },
         );
 
-        ui.add_space(12.0);
+        ui.add_space(crate::theme::PAGE_GAP);
 
         // ---- 右：详情 ----
-        // 减去一点宽度，给滚动条留位置，避免卡片右边框被裁掉
+        // 和左侧一样是一块大圆角布局，滚动条在卡片内部而不是页面边缘，
+        // 这样版本页看起来是「两个布局各自翻页」，而不是整页在滚。
         ui.allocate_ui_with_layout(
-            Vec2::new((ui.available_width() - 10.0).max(0.0), total_h),
+            Vec2::new(ui.available_width(), total_h),
             Layout::top_down(Align::Min),
             |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        detail(app, ui, p);
-                    });
+                ui.spacing_mut().item_spacing = Vec2::splat(theme::SPACE_8);
+                widgets::pane(ui, p, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("instance-detail")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            detail(app, ui, p);
+                        });
+                });
             },
         );
     });
@@ -244,16 +201,24 @@ fn instance_row(
         egui::Color32::TRANSPARENT
     };
     if bg != egui::Color32::TRANSPARENT {
-        ui.painter()
-            .rect_filled(rect, crate::theme::RADIUS_ITEM, bg);
+        widgets::squircle(ui.painter(), rect, crate::theme::SQUIRCLE_ITEM, bg);
     }
 
     let text_color = if selected { p.primary } else { p.text };
-    ui.painter().text(
-        egui::pos2(rect.left() + 10.0, rect.center().y - 7.0),
-        egui::Align2::LEFT_CENTER,
-        util::truncate(&inst.display_name(), 22),
-        egui::FontId::proportional(13.0),
+    // 自绘文本按实际像素宽度截断，避免长中文名顶出卡片
+    let name = widgets::truncated_galley(
+        ui,
+        &inst.display_name(),
+        egui::FontId::proportional(theme::FONT_BODY),
+        text_color,
+        rect.width() - 54.0,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + 10.0,
+            rect.center().y - 7.0 - name.size().y / 2.0,
+        ),
+        name,
         text_color,
     );
 
@@ -270,7 +235,7 @@ fn instance_row(
             state_text(inst.state),
             util::format_bytes(inst.size)
         ),
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional(theme::FONT_CAPTION),
         if selected {
             p.primary.gamma_multiply(0.8)
         } else {
@@ -280,11 +245,14 @@ fn instance_row(
 
     // 收藏星标 + 状态小圆点
     if favorite {
-        ui.painter().text(
-            egui::pos2(rect.right() - 26.0, rect.center().y - 7.0),
-            egui::Align2::CENTER_CENTER,
-            "★",
-            egui::FontId::proportional(12.0),
+        // 用矢量星标代替 "★"：Windows 上该字符经常缺字形变成方块
+        theme::draw_icon(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(rect.right() - 26.0, rect.center().y - 6.0),
+                Vec2::splat(13.0),
+            ),
+            theme::Icon::Star,
             p.warning,
         );
     }
@@ -300,25 +268,31 @@ fn instance_row(
 fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     let Some(inst) = app.current_instance().cloned() else {
         let height = ui.available_height();
-        widgets::card(ui, p, |ui| {
+        widgets::card_flat(ui, p, |ui| {
             ui.set_min_height((height - 30.0).max(0.0));
-            widgets::empty_state(ui, p, "左侧选择一个版本");
+            widgets::empty_state_icon(ui, p, theme::Icon::Layers, "左侧选择一个版本");
         });
         return;
     };
 
     // 标题卡
-    widgets::card(ui, p, |ui| {
+    widgets::card_flat(ui, p, |ui| {
         ui.horizontal(|ui| {
+            // 给右侧「启动」按钮预留宽度；标题强制单行省略，避免换行后压到按钮
+            let info_w = (ui.available_width() - 76.0).max(120.0);
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(inst.display_name())
-                        .size(19.0)
-                        .strong()
-                        .color(p.text),
+                ui.set_max_width(info_w);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(inst.display_name())
+                            .size(theme::FONT_SECTION)
+                            .strong()
+                            .color(p.text),
+                    )
+                    .truncate(),
                 );
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
+                ui.add_space(theme::SPACE_4);
+                ui.horizontal_wrapped(|ui| {
                     widgets::chip(ui, p, inst.loader.name(), p.primary);
                     widgets::chip(
                         ui,
@@ -346,27 +320,20 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             });
         });
 
-        // 版本描述（若有）
-        let desc = app
-            .settings
-            .get("VersionDescription")
-            .as_object()
-            .and_then(|m| m.get(&inst.id))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if !desc.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new(desc).size(12.0).color(p.text_dim));
-        }
-
         if !inst.info.is_empty() {
-            ui.add_space(8.0);
-            ui.label(RichText::new(&inst.info).size(12.0).color(p.warning));
+            ui.add_space(theme::SPACE_8);
+            ui.label(
+                RichText::new(&inst.info)
+                    .size(theme::FONT_BODY)
+                    .color(p.warning),
+            );
         }
 
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        ui.add_space(theme::SPACE_12);
+        // 按钮较多：窄窗口下换行，避免最后一个按钮被卡片裁掉。
+        // 按钮之间保留统一的控件间隔，之前父布局把 item_spacing 设成 0，全部贴在一起。
+        ui.spacing_mut().item_spacing = Vec2::splat(theme::SPACE_8);
+        ui.horizontal_wrapped(|ui| {
             if widgets::ghost_button(ui, p, "补全文件").clicked() {
                 app.selected = app
                     .instances
@@ -433,17 +400,26 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
     // 重命名 / 复制 的输入框
     if let Some(action) = app.instance_action.clone() {
-        ui.add_space(8.0);
-        widgets::card(ui, p, |ui| {
+        ui.add_space(theme::SPACE_8);
+        widgets::card_flat(ui, p, |ui| {
             let label = match action {
                 crate::app::InstanceAction::Rename(_) => "重命名为",
                 crate::app::InstanceAction::Duplicate(_) => "复制为新版本，名字为",
             };
-            ui.label(RichText::new(label).size(12.5).color(p.text_dim));
-            ui.add_space(4.0);
+            ui.label(
+                RichText::new(label)
+                    .size(theme::FONT_BODY)
+                    .color(p.text_dim),
+            );
+            ui.add_space(theme::SPACE_4);
             ui.horizontal(|ui| {
-                let resp =
-                    widgets::text_input(ui, p, &mut app.instance_action_text, "新名字", 320.0);
+                let resp = widgets::text_input(
+                    ui,
+                    p,
+                    &mut app.instance_action_text,
+                    "新名字",
+                    (ui.available_width() - 150.0).clamp(140.0, 320.0),
+                );
                 let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if widgets::primary_button(ui, p, "确定").clicked() || submit {
                     app.run_instance_action();
@@ -456,7 +432,7 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         });
     }
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     // 标签切换（D3：PCL 版本设置 6 子页里的 5 个）
     ui.horizontal_wrapped(|ui| {
@@ -468,17 +444,7 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             (InstanceTab::Export, "导出"),
         ] {
             let selected = app.instance_tab == tab;
-            let color = if selected { p.primary } else { p.text_dim };
-            let resp = ui.add(
-                egui::Button::new(RichText::new(label).size(13.5).color(color))
-                    .fill(if selected {
-                        p.primary_bg
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    })
-                    .corner_radius(crate::theme::RADIUS_BUTTON)
-                    .min_size(Vec2::new(64.0, 28.0)),
-            );
+            let resp = widgets::seg_button(ui, p, label, selected);
             if resp.clicked() && !selected {
                 app.instance_tab = tab;
                 if tab == InstanceTab::Mods {
@@ -488,7 +454,7 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         }
     });
 
-    ui.add_space(8.0);
+    widgets::v_gap(ui);
 
     match app.instance_tab {
         InstanceTab::Overview => overview(app, ui, p, &inst),
@@ -501,42 +467,46 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
 /// D3：版本设置子页（把原来概览里的独立设置搬过来，并补常用项）。
 fn settings_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
-    widgets::card_titled(ui, p, "启动选项", |ui| {
+    widgets::card_titled_flat(ui, p, "启动选项", |ui| {
         let mut settings = inst.load_settings();
         widgets::kv_row(ui, p, "版本 ID", &inst.id);
         widgets::kv_row(ui, p, "游戏版本", &inst.mc_version);
         widgets::kv_row(ui, p, "加载器", inst.loader.name());
         widgets::kv_row(ui, p, "所需 Java", &format!("Java {}", inst.java_major));
-        ui.add_space(8.0);
+        ui.add_space(theme::SPACE_8);
         let mut ram = settings.get_i64("VersionRam", 0);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("内存（MB，0=跟随全局）")
-                    .size(12.5)
+                    .size(theme::FONT_BODY)
                     .color(p.text_dim),
             );
             ui.add(egui::Slider::new(&mut ram, 0..=32768).clamping(egui::SliderClamping::Always));
         });
         let mut server = settings.get_string("VersionServerEnter");
-        widgets::text_input(ui, p, &mut server, "启动后自动进入服务器", 320.0);
+        widgets::text_input(
+            ui,
+            p,
+            &mut server,
+            "启动后自动进入服务器",
+            input_w(ui, 320.0),
+        );
         let mut title = settings.get_string("VersionArgumentTitle");
-        // 版本描述存在全局设置里（id → 文本），PCL 的 VersionDescription
-        let mut descriptions: std::collections::HashMap<String, String> = app
-            .settings
-            .get("VersionDescription")
-            .as_object()
-            .map(|m| {
-                m.iter()
-                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut desc = descriptions.get(&inst.id).cloned().unwrap_or_default();
-        widgets::text_input(ui, p, &mut title, "窗口标题（支持 {version} 标记）", 320.0);
+        widgets::text_input(
+            ui,
+            p,
+            &mut title,
+            "窗口标题（支持 {version} 标记）",
+            input_w(ui, 320.0),
+        );
         let mut login = settings.get_i64("VersionServerLogin", 0).clamp(0, 4);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("登录方式").size(12.5).color(p.text_dim));
-            egui::ComboBox::from_id_salt("settings-login")
+            ui.label(
+                RichText::new("登录方式")
+                    .size(theme::FONT_BODY)
+                    .color(p.text_dim),
+            );
+            widgets::combo(p, "settings-login")
                 .selected_text(
                     RichText::new(match login {
                         1 => "仅正版",
@@ -545,7 +515,7 @@ fn settings_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::i
                         4 => "第三方认证",
                         _ => "正版或离线",
                     })
-                    .size(12.5),
+                    .size(theme::FONT_BODY),
                 )
                 .show_ui(ui, |ui| {
                     for (v, label) in [
@@ -555,29 +525,14 @@ fn settings_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::i
                         (3, "统一通行证"),
                         (4, "第三方认证"),
                     ] {
-                        ui.selectable_value(&mut login, v, label);
+                        if widgets::combo_item(ui, p, login == v, label).clicked() {
+                            login = v;
+                        }
                     }
                 });
         });
-        ui.add_space(10.0);
-        let mut demo = settings.get_bool("VersionLaunchDemo", false);
-        if widgets::toggle(ui, p, &mut demo, "以试玩模式启动（--demo）").changed() {
-            settings.set("VersionLaunchDemo", demo);
-        }
-        ui.add_space(6.0);
-        ui.label(RichText::new("版本描述").size(12.5).color(p.text_dim));
-        widgets::text_input(ui, p, &mut desc, "给这个版本写一句备注", 400.0);
+        ui.add_space(theme::SPACE_8);
         if widgets::primary_button(ui, p, "保存设置").clicked() {
-            if desc.trim().is_empty() {
-                descriptions.remove(&inst.id);
-            } else {
-                descriptions.insert(inst.id.clone(), desc.clone());
-            }
-            app.settings.set(
-                "VersionDescription",
-                serde_json::to_value(&descriptions).unwrap_or_default(),
-            );
-            let _ = app.settings.save();
             settings.set("VersionRam", ram);
             settings.set("VersionServerEnter", server);
             settings.set("VersionArgumentTitle", title);
@@ -589,7 +544,7 @@ fn settings_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::i
         }
         ui.label(
             RichText::new("更完整的 Java 区间 / GC / JVM 参数 / 版本隔离在「概览」页")
-                .size(11.0)
+                .size(theme::FONT_CAPTION)
                 .color(p.text_faint),
         );
     });
@@ -597,13 +552,13 @@ fn settings_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::i
 
 /// D3：版本修改子页（补全 / 重装 / 换加载器）。
 fn modify_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
-    widgets::card_titled(ui, p, "版本修改", |ui| {
+    widgets::card_titled_flat(ui, p, "版本修改", |ui| {
         ui.label(
             RichText::new("这里的操作会改动本地文件，请先确认版本不再需要旧数据")
-                .size(12.0)
+                .size(theme::FONT_BODY)
                 .color(p.warning),
         );
-        ui.add_space(10.0);
+        ui.add_space(theme::SPACE_8);
         ui.horizontal(|ui| {
             if widgets::primary_button(ui, p, "补全文件").clicked() {
                 app.repair_instance();
@@ -615,7 +570,7 @@ fn modify_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::ins
                 app.change_loader(&inst.id);
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(theme::SPACE_8);
         widgets::kv_row(
             ui,
             p,
@@ -640,13 +595,13 @@ fn modify_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::ins
 
 /// D3：导出子页。
 fn export_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
-    widgets::card_titled(ui, p, "导出整合包", |ui| {
+    widgets::card_titled_flat(ui, p, "导出整合包", |ui| {
         ui.label(
             RichText::new("按勾选规则打包，或直接导出完整版本目录")
-                .size(12.0)
+                .size(theme::FONT_BODY)
                 .color(p.text_dim),
         );
-        ui.add_space(10.0);
+        ui.add_space(theme::SPACE_8);
         ui.horizontal(|ui| {
             if widgets::primary_button(ui, p, "配置并导出").clicked() {
                 app.open_export_config();
@@ -658,28 +613,18 @@ fn export_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::ins
                 app.export_launch_script(inst);
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(theme::SPACE_8);
         widgets::kv_row(ui, p, "占用", &bcl_core::util::format_bytes(inst.size));
         ui.label(
             RichText::new("导出配置保存在版本目录的 bcl-export.json")
-                .size(11.0)
+                .size(theme::FONT_CAPTION)
                 .color(p.text_faint),
         );
     });
 }
 
-/// 选中的下标不在可见集合里时，返回应该改选的下标（第一个可见项）。
-///
-/// 用在「收藏」筛选或隐藏版本之后：否则右侧详情会显示一个列表里看不到的版本。
-pub fn clamp_visible_selection(order: &[usize], selected: usize) -> Option<usize> {
-    if order.contains(&selected) {
-        return None;
-    }
-    order.first().copied()
-}
-
 fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
-    widgets::card_titled(ui, p, "版本信息", |ui| {
+    widgets::card_titled_flat(ui, p, "版本信息", |ui| {
         widgets::kv_row(ui, p, "ID", &inst.id);
         widgets::kv_row(ui, p, "游戏版本", &inst.mc_version);
         widgets::kv_row(ui, p, "加载器", inst.loader.name());
@@ -695,17 +640,16 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         }
     });
 
-    ui.add_space(12.0);
+    widgets::v_gap(ui);
 
     // 独立设置
-    widgets::card_titled(ui, p, "版本独立设置", |ui| {
+    widgets::card_titled_flat(ui, p, "版本独立设置", |ui| {
         let mut settings = inst.load_settings();
         let mut ram = settings.get_i64("VersionRam", app.launch_ram as i64) as u32;
         let mut java = settings.get_string("LaunchArgumentJavaSelect");
         let mut jvm = settings.get_string("VersionAdvanceJvm");
         let mut game = settings.get_string("VersionAdvanceGame");
         let mut before = settings.get_string("VersionAdvanceRun");
-        let mut before_wait = settings.get_bool("VersionAdvanceRunWait", true);
         let mut gc = settings.get_i64("VersionAdvanceGC", 0);
         let mut java_range = settings.get_string("VersionArgumentJavaRange");
         let mut server_enter = settings.get_string("VersionServerEnter");
@@ -719,31 +663,35 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
         let mut login_mode = settings.get_i64("VersionServerLogin", 0).clamp(0, 4);
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("内存").size(13.0).color(p.text_dim));
+            ui.label(
+                RichText::new("内存")
+                    .size(theme::FONT_BODY)
+                    .color(p.text_dim),
+            );
             ui.add(egui::Slider::new(&mut ram, 512..=32768).suffix(" MB"));
         });
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Java").size(13.0).color(p.text_dim));
+            ui.label(
+                RichText::new("Java")
+                    .size(theme::FONT_BODY)
+                    .color(p.text_dim),
+            );
             let current = if java.is_empty() {
                 "（跟随全局）".to_string()
             } else {
                 java.clone()
             };
-            egui::ComboBox::from_id_salt("inst-java")
-                .selected_text(RichText::new(current).size(12.5))
-                .width(320.0)
+            widgets::combo(p, "inst-java")
+                .selected_text(RichText::new(current).size(theme::FONT_BODY))
+                .width(input_w(ui, 320.0))
                 .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(java.is_empty(), "（跟随全局）")
-                        .clicked()
-                    {
+                    if widgets::combo_item(ui, p, java.is_empty(), "（跟随全局）").clicked() {
                         java.clear();
                     }
                     for j in &app.java_list {
                         let label = format!("{} — {}", j.display(), j.path.display());
-                        if ui
-                            .selectable_label(java == j.path.to_string_lossy(), label)
+                        if widgets::combo_item(ui, p, java == j.path.to_string_lossy(), label)
                             .clicked()
                         {
                             java = j.path.to_string_lossy().to_string();
@@ -752,15 +700,20 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                 });
         });
 
-        ui.add_space(10.0);
-        ui.label(RichText::new("GC 调优").size(12.5).color(p.text_dim));
+        ui.add_space(theme::SPACE_8);
+        ui.label(
+            RichText::new("GC 调优")
+                .size(theme::FONT_BODY)
+                .color(p.text_dim),
+        );
         ui.horizontal(|ui| {
             for (value, label) in [(0i64, "跟随全局"), (1, "关闭"), (2, "开启")] {
                 if ui
                     .add(egui::RadioButton::new(
                         gc == value,
-                        RichText::new(label).size(12.0).color(p.text),
+                        RichText::new(label).size(theme::FONT_BODY).color(p.text),
                     ))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     gc = value;
@@ -768,79 +721,90 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             }
         });
 
-        ui.add_space(8.0);
+        ui.add_space(theme::SPACE_8);
         ui.label(
             RichText::new("额外 JVM 参数（追加在全局参数之后）")
-                .size(12.5)
+                .size(theme::FONT_BODY)
                 .color(p.text_dim),
         );
-        widgets::text_input(ui, p, &mut jvm, "-XX:+UseZGC …", 460.0);
-        ui.add_space(6.0);
+        widgets::text_input(ui, p, &mut jvm, "-XX:+UseZGC …", input_w(ui, 460.0));
+        ui.add_space(theme::SPACE_8);
         ui.label(
             RichText::new("额外游戏参数（追加在全局参数之后）")
-                .size(12.5)
+                .size(theme::FONT_BODY)
                 .color(p.text_dim),
         );
-        widgets::text_input(ui, p, &mut game, "--demo …", 460.0);
-        ui.add_space(6.0);
+        widgets::text_input(ui, p, &mut game, "--demo …", input_w(ui, 460.0));
+        ui.add_space(theme::SPACE_8);
         ui.label(
             RichText::new("启动前命令（在全局命令之后执行）")
-                .size(12.5)
+                .size(theme::FONT_BODY)
                 .color(p.text_dim),
         );
-        widgets::text_input(ui, p, &mut before, "留空则不执行", 460.0);
-        if widgets::toggle(ui, p, &mut before_wait, "等待本版本的启动前命令执行完毕").changed()
-        {
-            // 立即写回，避免用户忘了点「保存版本设置」
-            settings.set("VersionAdvanceRunWait", before_wait);
-            let _ = inst.save_settings(&settings);
-        }
-        ui.add_space(6.0);
+        widgets::text_input(ui, p, &mut before, "留空则不执行", input_w(ui, 460.0));
+        ui.add_space(theme::SPACE_8);
         ui.label(
             RichText::new("Java 版本范围（留空 = 按游戏版本自动判断）")
-                .size(12.5)
+                .size(theme::FONT_BODY)
                 .color(p.text_dim),
         );
-        widgets::text_input(ui, p, &mut java_range, "[21.0, ) 或 [17.0.1, 25.0)", 320.0);
+        widgets::text_input(
+            ui,
+            p,
+            &mut java_range,
+            "[21.0, ) 或 [17.0.1, 25.0)",
+            input_w(ui, 320.0),
+        );
         if !java_range.trim().is_empty() {
             match bcl_core::javarange::VersionRange::parse(&java_range) {
-                Ok(r) => ui.label(
-                    RichText::new(format!("✓ {}", r.describe()))
-                        .size(11.0)
-                        .color(p.success),
-                ),
-                Err(e) => ui.label(RichText::new(format!("✗ {e}")).size(11.0).color(p.danger)),
+                Ok(r) => widgets::status_line(ui, p, true, &r.describe()),
+                Err(e) => widgets::status_line(ui, p, false, &e.to_string()),
             };
         }
-        ui.add_space(6.0);
+        ui.add_space(theme::SPACE_8);
         ui.label(
             RichText::new("启动后自动进入服务器（IP:端口，留空跟随启动页）")
-                .size(12.5)
+                .size(theme::FONT_BODY)
                 .color(p.text_dim),
         );
-        widgets::text_input(ui, p, &mut server_enter, "mc.hypixel.net", 320.0);
-        ui.add_space(6.0);
+        widgets::text_input(
+            ui,
+            p,
+            &mut server_enter,
+            "mc.hypixel.net",
+            input_w(ui, 320.0),
+        );
+        ui.add_space(theme::SPACE_8);
         ui.label(
             RichText::new("游戏窗口标题（留空跟随全局）")
-                .size(12.5)
+                .size(theme::FONT_BODY)
                 .color(p.text_dim),
         );
-        widgets::text_input(ui, p, &mut title, "我的世界 {version}", 320.0);
-        ui.add_space(6.0);
-        ui.label(RichText::new("版本隔离").size(12.5).color(p.text_dim));
+        widgets::text_input(ui, p, &mut title, "我的世界 {version}", input_w(ui, 320.0));
+        ui.add_space(theme::SPACE_8);
+        ui.label(
+            RichText::new("版本隔离")
+                .size(theme::FONT_BODY)
+                .color(p.text_dim),
+        );
         ui.horizontal(|ui| {
             for (v, label) in [(-1i64, "跟随全局"), (1, "隔离"), (0, "共享")] {
                 if ui
-                    .radio_value(&mut indie, v, RichText::new(label).size(12.0))
+                    .radio_value(&mut indie, v, RichText::new(label).size(theme::FONT_BODY))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .changed()
                 {
                     // 值在保存时写入
                 }
             }
         });
-        ui.add_space(6.0);
-        ui.label(RichText::new("Java 选择模式").size(12.5).color(p.text_dim));
-        egui::ComboBox::from_id_salt("inst-java-mode")
+        ui.add_space(theme::SPACE_8);
+        ui.label(
+            RichText::new("Java 选择模式")
+                .size(theme::FONT_BODY)
+                .color(p.text_dim),
+        );
+        widgets::combo(p, "inst-java-mode")
             .selected_text(
                 RichText::new(match java_mode {
                     1 => "按版本区间",
@@ -848,9 +812,9 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                     3 => "指定路径",
                     _ => "自动（跟随全局）",
                 })
-                .size(12.5),
+                .size(theme::FONT_BODY),
             )
-            .width(260.0)
+            .width(input_w(ui, 260.0))
             .show_ui(ui, |ui| {
                 for (v, label) in [
                     (0i64, "自动（跟随全局）"),
@@ -858,17 +822,18 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                     (2, "版本文件夹内 Java"),
                     (3, "指定路径"),
                 ] {
-                    if ui
-                        .selectable_label(java_mode == v, RichText::new(label).size(12.5))
-                        .clicked()
-                    {
+                    if widgets::combo_item(ui, p, java_mode == v, label).clicked() {
                         java_mode = v;
                     }
                 }
             });
-        ui.add_space(6.0);
-        ui.label(RichText::new("登录方式限制").size(12.5).color(p.text_dim));
-        egui::ComboBox::from_id_salt("inst-login-mode")
+        ui.add_space(theme::SPACE_8);
+        ui.label(
+            RichText::new("登录方式限制")
+                .size(theme::FONT_BODY)
+                .color(p.text_dim),
+        );
+        widgets::combo(p, "inst-login-mode")
             .selected_text(
                 RichText::new(match login_mode {
                     1 => "仅正版",
@@ -877,9 +842,9 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                     4 => "第三方认证",
                     _ => "正版或离线",
                 })
-                .size(12.5),
+                .size(theme::FONT_BODY),
             )
-            .width(260.0)
+            .width(input_w(ui, 260.0))
             .show_ui(ui, |ui| {
                 for (v, label) in [
                     (0i64, "正版或离线"),
@@ -888,29 +853,25 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                     (3, "统一通行证"),
                     (4, "第三方认证"),
                 ] {
-                    if ui
-                        .selectable_label(login_mode == v, RichText::new(label).size(12.5))
-                        .clicked()
-                    {
+                    if widgets::combo_item(ui, p, login_mode == v, label).clicked() {
                         login_mode = v;
                     }
                 }
             });
-        ui.add_space(6.0);
+        ui.add_space(theme::SPACE_8);
         ui.label(
             RichText::new("留空 = 跟随全局设置；这些设置只对本版本生效，支持 {version} 等标记")
-                .size(11.0)
+                .size(theme::FONT_CAPTION)
                 .color(p.text_faint),
         );
 
-        ui.add_space(10.0);
+        ui.add_space(theme::SPACE_8);
         if widgets::primary_button(ui, p, "保存版本设置").clicked() {
             settings.set("VersionRam", ram as i64);
             settings.set("LaunchArgumentJavaSelect", java.clone());
             settings.set("VersionAdvanceJvm", jvm.clone());
             settings.set("VersionAdvanceGame", game.clone());
             settings.set("VersionAdvanceRun", before.clone());
-            settings.set("VersionAdvanceRunWait", before_wait);
             settings.set("VersionAdvanceGC", gc);
             settings.set("VersionArgumentJavaRange", java_range.clone());
             settings.set("VersionServerEnter", server_enter.clone());
@@ -935,7 +896,7 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
 
 fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::instance::Instance) {
     if !inst.modable() {
-        widgets::card(ui, p, |ui| {
+        widgets::card_flat(ui, p, |ui| {
             widgets::empty_state(ui, p, "该版本不支持模组（原版 / OptiFine）");
         });
         return;
@@ -944,13 +905,12 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(format!("{} 个模组", app.mods.len()))
-                .size(13.0)
+                .size(theme::FONT_BODY)
                 .color(p.text_dim),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::ghost_button(ui, p, "打开目录").clicked() {
-                let mode = app.settings.get_i64("LaunchArgumentIndieV2");
-                let dir = inst.mods_dir_for(mode);
+                let dir = inst.mods_dir();
                 std::fs::create_dir_all(&dir).ok();
                 let _ = util::open_folder(&dir);
             }
@@ -965,15 +925,15 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             }
         });
     });
-    ui.add_space(8.0);
+    widgets::v_gap(ui);
 
     // ---- 可更新的 Mod ----
     if !app.mod_updates.is_empty() {
-        widgets::card(ui, p, |ui| {
+        widgets::card_flat(ui, p, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("{} 个 Mod 有更新", app.mod_updates.len()))
-                        .size(13.5)
+                        .size(theme::FONT_BODY)
                         .strong()
                         .color(p.warning),
                 );
@@ -983,7 +943,7 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                     }
                 });
             });
-            ui.add_space(6.0);
+            ui.add_space(theme::SPACE_8);
             for u in app.mod_updates.iter().take(8) {
                 ui.label(
                     RichText::new(format!(
@@ -992,104 +952,53 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                         u.new_version,
                         u.new_file
                     ))
-                    .size(11.5)
+                    .size(theme::FONT_CAPTION)
                     .color(p.text_dim),
                 );
             }
             if app.mod_updates.len() > 8 {
                 ui.label(
                     RichText::new(format!("… 还有 {} 个", app.mod_updates.len() - 8))
-                        .size(11.5)
+                        .size(theme::FONT_CAPTION)
                         .color(p.text_faint),
                 );
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(theme::SPACE_8);
     }
 
-    // ---- Modrinth 搜索 ----
-    widgets::card(ui, p, |ui| {
+    // ---- 安装新模组：统一走下载页 ----
+    widgets::card_flat(ui, p, |ui| {
         ui.horizontal(|ui| {
-            let resp = widgets::text_input(ui, p, &mut app.mod_search, "在 Modrinth 搜索…", 300.0);
-            let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if widgets::primary_button(ui, p, "搜索").clicked() || submit {
-                app.search_mods();
-            }
-            if app.mod_searching {
-                ui.spinner();
-            }
-            if !app.mod_results.is_empty()
-                && ui
-                    .add(
-                        egui::Button::new(RichText::new("清空结果").size(11.5).color(p.text_dim))
-                            .fill(egui::Color32::TRANSPARENT)
-                            .corner_radius(crate::theme::RADIUS_SMALL),
-                    )
-                    .clicked()
-            {
-                app.mod_results.clear();
-            }
+            ui.label(
+                RichText::new("安装新模组")
+                    .size(theme::FONT_BODY)
+                    .color(p.text),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::primary_button(ui, p, "打开下载页").clicked() {
+                    app.goto_download(DownloadSection::Resources(ResourceKind::Mod));
+                }
+            });
         });
-
-        if !app.mod_results.is_empty() {
-            ui.add_space(8.0);
-            widgets::separator(ui, p);
-            ui.add_space(6.0);
-
-            let mut to_install: Option<(String, String)> = None;
-            for hit in &app.mod_results {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(util::truncate(&hit.title, 34))
-                                .size(13.0)
-                                .color(p.text),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {} 次下载",
-                                util::truncate(&hit.description, 56),
-                                hit.downloads
-                            ))
-                            .size(11.0)
-                            .color(p.text_faint),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("安装").size(11.5).color(egui::Color32::WHITE),
-                                )
-                                .fill(p.primary)
-                                .corner_radius(crate::theme::RADIUS_SMALL)
-                                .min_size(Vec2::new(52.0, 24.0)),
-                            )
-                            .clicked()
-                        {
-                            to_install = Some((hit.project_id.clone(), hit.title.clone()));
-                        }
-                    });
-                });
-                ui.add_space(2.0);
-            }
-            if let Some((id, title)) = to_install {
-                app.hint(format!("开始安装 {title}"));
-                app.install_mod(id);
-            }
-        }
+        ui.add_space(theme::SPACE_4);
+        ui.label(
+            RichText::new("搜索、查看详情和安装都在「下载 · 模组」完成")
+                .size(theme::FONT_CAPTION)
+                .color(p.text_faint),
+        );
     });
 
-    ui.add_space(10.0);
+    widgets::v_gap(ui);
 
     if app.mods.is_empty() {
-        widgets::card(ui, p, |ui| {
+        widgets::card_flat(ui, p, |ui| {
             widgets::empty_state(ui, p, "mods 目录里还没有模组");
         });
     }
 
     // ---- 本地 Mod 搜索与批量操作（PCL Mod 管理页）----
-    widgets::card(ui, p, |ui| {
+    widgets::card_flat(ui, p, |ui| {
         ui.horizontal(|ui| {
             widgets::text_input(ui, p, &mut app.mod_local_search, "模糊搜索本地模组…", 260.0);
             if widgets::ghost_button(ui, p, "全选").clicked() {
@@ -1101,13 +1010,13 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             if !app.mod_selected.is_empty() {
                 ui.label(
                     RichText::new(format!("已选 {}", app.mod_selected.len()))
-                        .size(11.5)
+                        .size(theme::FONT_CAPTION)
                         .color(p.primary),
                 );
             }
         });
         if !app.mod_selected.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(theme::SPACE_8);
             ui.horizontal(|ui| {
                 let picked: Vec<bcl_core::mods::ModInfo> = app
                     .mods
@@ -1145,15 +1054,15 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                 }
             });
         }
-        ui.add_space(4.0);
+        ui.add_space(theme::SPACE_4);
         ui.label(
             RichText::new("也可把 .jar / .zip / .litemod 文件拖进窗口安装")
-                .size(11.0)
+                .size(theme::FONT_CAPTION)
                 .color(p.text_faint),
         );
     });
 
-    ui.add_space(10.0);
+    widgets::v_gap(ui);
 
     // 加权模糊筛选（PCL 阈值 0.35）
     let visible: Vec<bcl_core::mods::ModInfo> =
@@ -1162,7 +1071,7 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             .cloned()
             .collect();
     if visible.is_empty() {
-        widgets::card(ui, p, |ui| {
+        widgets::card_flat(ui, p, |ui| {
             widgets::empty_state(ui, p, "没有匹配的模组");
         });
         return;
@@ -1173,102 +1082,84 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
             visible.len(),
             app.mods.len()
         ))
-        .size(11.5)
+        .size(theme::FONT_CAPTION)
         .color(p.text_faint),
     );
-    ui.add_space(6.0);
+    ui.add_space(theme::SPACE_8);
 
     let mut toggled: Option<(usize, bool)> = None;
     let mut deleted: Option<usize> = None;
 
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for (idx, m) in visible.iter().enumerate() {
-                egui::Frame::NONE
-                    .fill(p.card)
-                    .corner_radius(crate::theme::RADIUS_ITEM)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .inner_margin(egui::Margin::symmetric(12, 10))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let mut selected = app.mod_selected.contains(&m.path);
-                            if ui.checkbox(&mut selected, "").changed() {
-                                if selected {
-                                    app.mod_selected.insert(m.path.clone());
-                                } else {
-                                    app.mod_selected.remove(&m.path);
-                                }
-                            }
-                            ui.vertical(|ui| {
-                                // C6：PCL ToolModLocalNameStyle（译名优先 / 文件名优先）
-                                let style = app.settings.get_i64("ToolModLocalNameStyle");
-                                let (title, detail) =
-                                    bcl_core::resources::mod_display(&m.name, &m.file_name, style);
-                                ui.label(
-                                    RichText::new(util::truncate(&title, 40))
-                                        .size(13.5)
-                                        .color(if m.enabled { p.text } else { p.text_faint }),
-                                );
-                                let sub = if m.version.is_empty() {
-                                    format!("{} · {}", m.source, util::format_bytes(m.size))
-                                } else {
-                                    format!(
-                                        "{} · {} · {}",
-                                        m.version,
-                                        m.source,
-                                        util::format_bytes(m.size)
-                                    )
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} · {}",
-                                        util::truncate(&detail, 30),
-                                        sub
-                                    ))
-                                    .size(11.0)
-                                    .color(p.text_faint),
-                                );
-                            });
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("删除").size(11.5).color(p.danger),
-                                        )
-                                        .fill(egui::Color32::TRANSPARENT)
-                                        .corner_radius(crate::theme::RADIUS_SMALL),
-                                    )
-                                    .clicked()
-                                {
-                                    deleted = Some(idx);
-                                }
-                                let label = if m.enabled { "禁用" } else { "启用" };
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(label).size(11.5).color(p.primary),
-                                        )
-                                        .fill(p.primary_bg)
-                                        .corner_radius(crate::theme::RADIUS_SMALL),
-                                    )
-                                    .clicked()
-                                {
-                                    toggled = Some((idx, !m.enabled));
-                                }
-                                widgets::chip(
-                                    ui,
-                                    p,
-                                    if m.enabled { "已启用" } else { "已禁用" },
-                                    if m.enabled { p.success } else { p.text_faint },
-                                );
-                            });
-                        });
+    // 模组列表不再单独套 ScrollArea：外层（右侧详情列）已经负责滚动，
+    // 嵌套滚动会让「翻动」变成两层同时动，手感很差。
+    for (idx, m) in visible.iter().enumerate() {
+        widgets::row(
+            ui,
+            theme::SQUIRCLE_ITEM,
+            p.card,
+            theme::hairline(&p),
+            egui::Margin::symmetric(12, 10),
+            |ui| {
+                ui.horizontal(|ui| {
+                    let mut selected = app.mod_selected.contains(&m.path);
+                    if ui
+                        .checkbox(&mut selected, "")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .changed()
+                    {
+                        if selected {
+                            app.mod_selected.insert(m.path.clone());
+                        } else {
+                            app.mod_selected.remove(&m.path);
+                        }
+                    }
+                    ui.vertical(|ui| {
+                        // C6：PCL ToolModLocalNameStyle（译名优先 / 文件名优先）
+                        let style = app.settings.get_i64("ToolModLocalNameStyle");
+                        let (title, detail) =
+                            bcl_core::resources::mod_display(&m.name, &m.file_name, style);
+                        ui.label(
+                            RichText::new(util::truncate(&title, 40))
+                                .size(theme::FONT_BODY)
+                                .color(if m.enabled { p.text } else { p.text_faint }),
+                        );
+                        let sub = if m.version.is_empty() {
+                            format!("{} · {}", m.source, util::format_bytes(m.size))
+                        } else {
+                            format!(
+                                "{} · {} · {}",
+                                m.version,
+                                m.source,
+                                util::format_bytes(m.size)
+                            )
+                        };
+                        ui.label(
+                            RichText::new(format!("{} · {}", util::truncate(&detail, 30), sub))
+                                .size(theme::FONT_CAPTION)
+                                .color(p.text_faint),
+                        );
                     });
-                ui.add_space(6.0);
-            }
-        });
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::small_button(ui, p, "删除", p.danger, 24.0).clicked() {
+                            deleted = Some(idx);
+                        }
+                        let label = if m.enabled { "禁用" } else { "启用" };
+                        if widgets::small_button(ui, p, label, p.primary, 24.0).clicked() {
+                            toggled = Some((idx, !m.enabled));
+                        }
+                        widgets::chip(
+                            ui,
+                            p,
+                            if m.enabled { "已启用" } else { "已禁用" },
+                            if m.enabled { p.success } else { p.text_faint },
+                        );
+                    });
+                });
+            },
+        );
+        ui.add_space(theme::SPACE_8);
+    }
 
     if let Some((idx, enabled)) = toggled {
         if let Some(m) = visible.get(idx).cloned() {
@@ -1296,20 +1187,5 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_core::insta
                 Err(e) => app.hint_error(format!("删除失败：{e}")),
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clamp_picks_first_visible_when_selected_hidden() {
-        // 选中项在可见集合里 → 不改
-        assert_eq!(clamp_visible_selection(&[2, 0, 5], 0), None);
-        // 选中项被筛掉 → 跳到第一个可见项
-        assert_eq!(clamp_visible_selection(&[2, 0, 5], 3), Some(2));
-        // 列表为空 → 不改（调用方保持原下标）
-        assert_eq!(clamp_visible_selection(&[], 1), None);
     }
 }

@@ -1,14 +1,21 @@
 //! BCL 入口。
 //!
 //! 对应 PCL 的 `Application.xaml.vb`：初始化日志、目录、主题，然后拉起主窗口。
+//!
+//! 启动器是 GUI 程序：Windows 下始终隐藏控制台窗口，避免它浮在主界面之上
+//! 形成"第二个窗口"。日志同时写入 `<appdata>/logs/`，排查不受影响。
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use bcl_core::paths::PATHS;
 use eframe::egui;
+use std::io::Write as _;
 
 fn main() -> eframe::Result {
     // 目录（日志目录要先建出来）
     if let Err(e) = PATHS.ensure() {
-        eprintln!("创建目录失败：{e}");
+        // GUI 子系统下 stderr 可能无效，`eprintln!` 会 panic
+        let _ = writeln!(std::io::stderr(), "创建目录失败：{e}");
     }
 
     // 日志：stderr + <appdata>/logs/bcl-YYYY-MM-DD.log
@@ -37,8 +44,9 @@ fn main() -> eframe::Result {
             .with_inner_size([w, h])
             .with_maximized(maximized)
             .with_min_inner_size([860.0, 540.0])
+            // 不用系统标题栏：窗口透明，圆角由 egui 自绘背景裁出（跨平台）
             .with_decorations(false)
-            .with_transparent(false)
+            .with_transparent(true)
             .with_title(format!(
                 "{} — {}",
                 bcl_core::APP_NAME,

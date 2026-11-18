@@ -21,8 +21,52 @@ pub const SQUIRCLE_CARD: f32 = 20.0;
 pub const SQUIRCLE_ITEM: f32 = 14.0;
 /// 按钮圆角。
 pub const SQUIRCLE_BUTTON: f32 = 13.0;
-/// 底部面板顶部圆角。
-pub const SQUIRCLE_SHEET: f32 = 28.0;
+/// 小控件（窗口按钮等）圆角。
+pub const SQUIRCLE_SMALL: f32 = 9.0;
+/// 窗口 / 顶栏 / 侧栏 / 底部面板统一的圆角。
+///
+/// 窗口边缘和这几块大表面使用同一曲率，圆角看起来是"一套"的。
+pub const SQUIRCLE_WINDOW: f32 = 24.0;
+
+/// 页面内容四周、以及大卡片之间的统一间隔。
+pub const PAGE_GAP: f32 = 12.0;
+/// 卡片内部小组件之间的间隔（输入框 / 按钮 / 文本之间）。
+pub const GAP_MD: f32 = 12.0;
+/// 标签与它所标注的控件之间的间隔。
+pub const GAP_SM: f32 = 8.0;
+/// 底部面板顶部圆角（与窗口保持一致）。
+pub const SQUIRCLE_SHEET: f32 = SQUIRCLE_WINDOW;
+
+// ---------------------------------------------------------------------------
+// 排版 / 间距令牌（模块化字号 + 8dp 节奏）
+//
+// 来源：ui-ux-pro-max「Minimalism & Swiss Style」+ UX「Font Size Scale」：
+// 统一有节制的字号阶梯，避免任意字号造成层级噪声；间距以 4/8 为基数。
+// ---------------------------------------------------------------------------
+
+/// 应用名 / 大号展示文本（仅用于品牌展示区）。
+pub const FONT_DISPLAY: f32 = 28.0;
+/// 页面标题（所有一级页面统一）。
+pub const FONT_TITLE: f32 = 22.0;
+/// 区块标题 / 卡片主标题。
+pub const FONT_SECTION: f32 = 16.0;
+/// 正文 / 按钮 / 输入框。
+pub const FONT_BODY: f32 = 14.0;
+/// 说明文字 / 时间戳 / 版本号。
+pub const FONT_CAPTION: f32 = 12.0;
+
+/// 4dp 基准间距（紧凑图标与标签）。
+pub const SPACE_4: f32 = 4.0;
+/// 8dp 标准控件间隔。
+pub const SPACE_8: f32 = 8.0;
+/// 12dp 卡片内部间隔。
+pub const SPACE_12: f32 = 12.0;
+/// 16dp 区段间隔。
+pub const SPACE_16: f32 = 16.0;
+/// 24dp 大区块间隔。
+pub const SPACE_24: f32 = 24.0;
+/// 32dp 强调型控件高度（如带标签的圆点切换）。
+pub const SPACE_32: f32 = 32.0;
 
 /// 保留给 egui 内置控件用。
 pub const RADIUS_CARD: CornerRadius = CornerRadius::same(20);
@@ -34,6 +78,45 @@ pub const RADIUS_SMALL: CornerRadius = CornerRadius::same(9);
 pub const MOTION_FAST: f32 = 0.10;
 /// 常规动效（展开 / 切换）。
 pub const MOTION_BASE: f32 = 0.22;
+
+/// 加载器版本抽屉的最大可视高度（约 280px，内部滚动），
+/// 保证加载器再多也能在卡片内逐条查看，不会把底部按钮顶出窗口。
+pub const LOADER_DRAWER_MAX_H: f32 = 280.0;
+/// 加载骨架单行的高度（与版本行同节奏）。
+pub const SKELETON_ROW_H: f32 = 40.0;
+/// 抽屉骨架占位行数（在版本尚未到达时给出稳定的加载区域）。
+pub const SKELETON_ROWS: usize = 4;
+/// 安装配置页底部粘性操作条预留高度（含上下留白）。
+///
+/// 620px 高的窗口里，标题 + 顶部栏目 + 列表滚动区 + 本操作条都能完整显示，
+/// 「开始下载」不再被窗口下沿裁切。
+pub const STICKY_ACTION_H: f32 = 76.0;
+/// 粘性操作条与窗口底边之间的安全留白。
+pub const STICKY_ACTION_BOTTOM_GAP: f32 = 12.0;
+
+/// 列表卡片的标准内边距（8dp 节奏）。
+///
+/// 通用 `widgets::card` 仍使用更紧凑的 14px 以兼容既有页面；
+/// 下载页这种以行卡片为主的页面改用本令牌，获得更均匀的呼吸感。
+pub const CARD_PAD: f32 = SPACE_16;
+
+/// 选中卡片的高亮底色（带主题自适应透明度）。
+pub fn selected_fill(p: &Palette) -> Color32 {
+    if p.dark {
+        p.primary_container.gamma_multiply(0.55)
+    } else {
+        p.primary_bg
+    }
+}
+
+/// 选中卡片的强调描边（浅色稍淡、深色更亮，保证两种主题下都能辨识）。
+pub fn selected_stroke(p: &Palette) -> Color32 {
+    if p.dark {
+        p.primary_light.gamma_multiply(0.85)
+    } else {
+        p.primary
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 色彩引擎：sRGB ↔ Oklab ↔ OKLCH
@@ -147,9 +230,16 @@ fn tone(hue: f64, chroma_peak: f64, peak_tone: f64, t: f64) -> Color32 {
     let bell = (1.0 - d * d).max(0.0);
     let chroma = chroma_peak * bell;
 
-    // OKLab 的 L 和感知亮度近似线性，tonal 直接映射
-    let l = (t / 100.0).clamp(0.0, 1.0);
-    from_oklch(l, chroma, hue)
+    // Material 的 tone 是 CIELAB 的 L*（0~100），不能直接当 OKLab 的 L 用：
+    // 直接映射会把深色压成纯黑（tone 6 → RGB 1），黑色投影就没有可见的落脚点。
+    // 先 L* → 线性亮度 Y，再转 OKLab L（中性色下 L = Y^(1/3)）。
+    let l_star = t.clamp(0.0, 100.0);
+    let y = if l_star > 8.0 {
+        ((l_star + 16.0) / 116.0).powi(3)
+    } else {
+        l_star / 903.3
+    };
+    from_oklch(y.cbrt(), chroma, hue)
 }
 
 /// 解析 `#RRGGBB` / `RRGGBB`。
@@ -210,6 +300,19 @@ pub struct Palette {
     /// 主色的柔和光晕。
     pub glow: Color32,
     pub dark: bool,
+}
+
+/// 卡片细描边（PCL 式白卡边界）。
+///
+/// 浅色下用文字的极低透明度做一条灰线，深色下用很淡的白色，
+/// 比引入一套新的中性色阶更省事，也不破坏 Material 的明度分层。
+pub fn hairline(p: &Palette) -> Color32 {
+    if p.dark {
+        Color32::from_white_alpha(12)
+    } else {
+        let t = p.text_faint;
+        Color32::from_rgba_unmultiplied(t.r(), t.g(), t.b(), 30)
+    }
 }
 
 /// 内置种子（Material You 动态来源）。
@@ -293,7 +396,8 @@ fn build(dark: bool, hue: f64, chroma_primary: f64) -> Palette {
             primary_bg: pr(26.0),
             text: n(92.0),
             text_dim: n(76.0),
-            text_faint: n(60.0),
+            // 小号说明文字仍需 >=4.5:1；从 60 提到 70，避免暗色卡片上发糊。
+            text_faint: n(70.0),
             success: ok(80.0),
             warning: warn(82.0),
             danger: err(80.0),
@@ -326,7 +430,8 @@ fn build(dark: bool, hue: f64, chroma_primary: f64) -> Palette {
             primary_bg: pr(93.0),
             text: n(12.0),
             text_dim: n(38.0),
-            text_faint: n(58.0),
+            // 浅色下 n(58) 对白卡约 3:1，不满足 12px 正文 4.5:1；提到 n(45)。
+            text_faint: n(45.0),
             success: ok(40.0),
             warning: warn(46.0),
             danger: err(46.0),
@@ -389,10 +494,10 @@ pub fn load_cjk_font() -> Option<(String, Vec<u8>)> {
     None
 }
 
-/// 安装字体与全局样式。
+/// 安装字体与全局样式。只在启动时调用一次。
 pub fn install(ctx: &egui::Context, dark: bool) {
     install_fonts(ctx);
-    apply_style(ctx, dark);
+    apply_theme(ctx, dark);
 }
 
 fn install_fonts(ctx: &egui::Context) {
@@ -421,7 +526,11 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn apply_style(ctx: &egui::Context, dark: bool) {
+/// 只应用配色与样式，不重新加载字体。
+///
+/// 主题开关、主题色切换都走这里：重复读取字体文件并重建字体图集
+/// 会让界面卡顿并闪一下，而且对换色没有任何帮助。
+pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     let p = palette(dark);
 
     ctx.set_theme(if dark {
@@ -470,38 +579,59 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
         style.visuals.selection.stroke = Stroke::new(1.0, p.primary);
         style.visuals.hyperlink_color = p.primary;
         style.visuals.override_text_color = Some(p.text);
+        // 可点击控件统一显示手型光标（自绘控件在 hover_press 里单独设置）
+        style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         style.visuals.window_corner_radius = RADIUS_CARD;
         style.visuals.menu_corner_radius = RADIUS_ITEM;
 
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.item_spacing = egui::vec2(SPACE_8, SPACE_8);
         style.spacing.button_padding = egui::vec2(14.0, 7.0);
         style.spacing.window_margin = egui::Margin::same(14);
         style.spacing.menu_margin = egui::Margin::same(8);
-        style.spacing.interact_size.y = 30.0;
+        // 触控/点击目标最小高度（桌面 28，移动端由平台规范另行保证）。
+        style.spacing.interact_size.y = 28.0;
         style.spacing.slider_width = 200.0;
 
         // 滚动条：浮动胶囊，淡灰半透明（默认的 fg_stroke 会被染成纯黑）
         let mut scroll = egui::style::ScrollStyle::floating();
         scroll.foreground_color = false;
-        scroll.bar_width = 7.0;
-        scroll.floating_width = 4.0;
+        scroll.bar_width = 4.0;
+        scroll.floating_width = 2.5;
         scroll.handle_min_length = 28.0;
         scroll.bar_inner_margin = 4.0;
+        // 滚动条通道：左右都不额外留白。
+        // 卡片的右边距交给页面外层统一控制（与服务器页等无滚动页面保持一致），
+        // 浮动滚动条直接叠在卡片右内边距里，不再把内容整体往里挤。
+        scroll.content_margin = egui::Margin {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
+        };
         scroll.floating_allocated_width = 0.0;
+        scroll.bar_outer_margin = 4.0;
+        // 静止时完全隐藏，滚动或悬停时才浮现，
+        // 否则会在大圆角卡片右缘内侧留下一条细线
         scroll.dormant_handle_opacity = 0.0;
         scroll.active_handle_opacity = 0.35;
         scroll.interact_handle_opacity = 0.7;
         scroll.dormant_background_opacity = 0.0;
         scroll.active_background_opacity = 0.0;
         scroll.interact_background_opacity = 0.0;
+        // 滚动区上下边缘渐隐：顶部/底部有剩余内容时，
+        // 内容会溶进所在表面的底色，而不是被硬裁断。
+        // 强度 1.0：贴边那一行完全不透明，卡片被裁断的轮廓不会露出来。
+        scroll.fade.strength = 1.0;
+        scroll.fade.size = 20.0;
         style.spacing.scroll = scroll;
 
+        // 模块化字号阶梯：标题 / 正文 / 按钮 / 说明 / 等宽，禁止页面各自造字号。
         style.text_styles = [
-            (TextStyle::Heading, FontId::proportional(22.0)),
-            (TextStyle::Body, FontId::proportional(14.5)),
-            (TextStyle::Button, FontId::proportional(14.0)),
-            (TextStyle::Small, FontId::proportional(12.0)),
-            (TextStyle::Monospace, FontId::monospace(12.0)),
+            (TextStyle::Heading, FontId::proportional(FONT_TITLE)),
+            (TextStyle::Body, FontId::proportional(FONT_BODY)),
+            (TextStyle::Button, FontId::proportional(FONT_BODY)),
+            (TextStyle::Small, FontId::proportional(FONT_CAPTION)),
+            (TextStyle::Monospace, FontId::monospace(FONT_CAPTION)),
         ]
         .into();
     });
@@ -554,40 +684,58 @@ pub enum Icon {
     Play,
     Layers,
     Download,
+    /// 下载任务清单。
+    Tasks,
     Link,
     Sliders,
     Info,
     Search,
+    /// 收藏星标。
+    Star,
+    /// 成功 / 就绪。
+    Check,
+    /// 失败 / 冲突。
+    Cross,
+    /// 暂停（音乐播放器）。
+    Pause,
+    /// 音乐。
+    Music,
+    /// 浅色模式（太阳）。
+    Sun,
+    /// 深色模式（月牙）。
+    Moon,
 }
 
 /// 用 painter 画矢量小图标（不依赖字体符号，跨平台稳定）。
 pub fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: Color32) {
     let s = rect.width().min(rect.height());
     let c = rect.center();
-    let stroke = Stroke::new(1.7, color);
+    // 全组图标统一 1.6px 描边、统一"线框"语言：
+    // 早先实心方块 / 实心三角和其余描边图标混在一起，视觉重量不齐。
+    let stroke = Stroke::new(1.6, color);
 
     match icon {
         Icon::Dashboard => {
-            // 四个小方块（仪表盘）
-            let gap = s * 0.06;
-            let size = (s * 0.30 - gap).max(1.0);
+            // 2×2 圆角方块网格（线框版）
+            let cell = s * 0.28;
+            let off = (cell + s * 0.08) / 2.0;
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let center =
-                    egui::pos2(c.x + dx * (size / 2.0 + gap), c.y + dy * (size / 2.0 + gap));
-                let r = egui::Rect::from_center_size(center, egui::Vec2::splat(size));
-                painter.rect_filled(r, CornerRadius::same(2), color.gamma_multiply(0.9));
+                let center = egui::pos2(c.x + dx * off, c.y + dy * off);
+                let r = egui::Rect::from_center_size(center, egui::Vec2::splat(cell));
+                painter.rect_stroke(r, CornerRadius::same(3), stroke, egui::StrokeKind::Middle);
             }
         }
         Icon::Play => {
-            let r = s * 0.32;
+            // 线框三角（圆角靠 miter 收在 1.6px，和其余图标同重量）
+            let r = s * 0.30;
             painter.add(egui::Shape::convex_polygon(
                 vec![
-                    egui::pos2(c.x - r * 0.75, c.y - r),
-                    egui::pos2(c.x - r * 0.75, c.y + r),
-                    egui::pos2(c.x + r, c.y),
+                    egui::pos2(c.x - r * 0.62, c.y - r),
+                    egui::pos2(c.x - r * 0.62, c.y + r),
+                    egui::pos2(c.x + r * 0.88, c.y),
                 ],
-                color,
-                Stroke::NONE,
+                Color32::TRANSPARENT,
+                stroke,
             ));
         }
         Icon::Layers => {
@@ -597,45 +745,80 @@ pub fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: C
                 painter.rect_stroke(
                     r,
                     CornerRadius::same(3),
-                    Stroke::new(1.3, color.gamma_multiply(1.0 - i as f32 * 0.22)),
+                    Stroke::new(1.6, color.gamma_multiply(1.0 - i as f32 * 0.25)),
                     egui::StrokeKind::Middle,
                 );
             }
         }
         Icon::Download => {
+            // 竖线 + 折角箭头 + 托盘，全描边，避免实心箭头压在细线上
             painter.line_segment(
                 [
-                    egui::pos2(c.x, c.y - s * 0.32),
-                    egui::pos2(c.x, c.y + s * 0.14),
+                    egui::pos2(c.x, c.y - s * 0.30),
+                    egui::pos2(c.x, c.y + s * 0.12),
                 ],
                 stroke,
             );
-            painter.add(egui::Shape::convex_polygon(
+            painter.add(egui::Shape::line(
                 vec![
-                    egui::pos2(c.x - s * 0.18, c.y + s * 0.04),
-                    egui::pos2(c.x + s * 0.18, c.y + s * 0.04),
-                    egui::pos2(c.x, c.y + s * 0.26),
+                    egui::pos2(c.x - s * 0.16, c.y - s * 0.03),
+                    egui::pos2(c.x, c.y + s * 0.14),
+                    egui::pos2(c.x + s * 0.16, c.y - s * 0.03),
                 ],
-                color,
-                Stroke::NONE,
+                stroke,
             ));
             painter.line_segment(
                 [
-                    egui::pos2(c.x - s * 0.30, c.y + s * 0.32),
-                    egui::pos2(c.x + s * 0.30, c.y + s * 0.32),
+                    egui::pos2(c.x - s * 0.30, c.y + s * 0.30),
+                    egui::pos2(c.x + s * 0.30, c.y + s * 0.30),
                 ],
                 stroke,
             );
         }
+        Icon::Tasks => {
+            // 清单：圆角卡片 + 三行条目（首行带对勾圆点）
+            let r = egui::Rect::from_center_size(c, egui::vec2(s * 0.62, s * 0.72));
+            painter.rect_stroke(r, CornerRadius::same(3), stroke, egui::StrokeKind::Middle);
+            for (i, dy) in [-0.18_f32, 0.02, 0.22].iter().enumerate() {
+                let y = c.y + dy * s;
+                let dot = egui::pos2(r.left() + s * 0.14, y);
+                painter.circle_stroke(
+                    dot,
+                    s * 0.045,
+                    Stroke::new(
+                        1.4,
+                        if i == 0 {
+                            color
+                        } else {
+                            color.gamma_multiply(0.7)
+                        },
+                    ),
+                );
+                painter.line_segment(
+                    [
+                        egui::pos2(r.left() + s * 0.24, y),
+                        egui::pos2(r.right() - s * 0.08, y),
+                    ],
+                    Stroke::new(
+                        1.4,
+                        if i == 0 {
+                            color
+                        } else {
+                            color.gamma_multiply(0.7)
+                        },
+                    ),
+                );
+            }
+        }
         Icon::Link => {
-            painter.circle_filled(egui::pos2(c.x - s * 0.22, c.y), s * 0.12, color);
-            painter.circle_filled(egui::pos2(c.x + s * 0.22, c.y), s * 0.12, color);
+            painter.circle_stroke(egui::pos2(c.x - s * 0.21, c.y), s * 0.14, stroke);
+            painter.circle_stroke(egui::pos2(c.x + s * 0.21, c.y), s * 0.14, stroke);
             painter.line_segment(
                 [
-                    egui::pos2(c.x - s * 0.10, c.y),
-                    egui::pos2(c.x + s * 0.10, c.y),
+                    egui::pos2(c.x - s * 0.07, c.y),
+                    egui::pos2(c.x + s * 0.07, c.y),
                 ],
-                Stroke::new(1.6, color),
+                stroke,
             );
         }
         Icon::Sliders => {
@@ -643,7 +826,7 @@ pub fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: C
                 let y = c.y + y * s;
                 painter.line_segment(
                     [egui::pos2(c.x - s * 0.32, y), egui::pos2(c.x + s * 0.32, y)],
-                    Stroke::new(1.4, color),
+                    stroke,
                 );
                 let knob_x = c.x + s * if i % 2 == 0 { -0.12 } else { 0.12 };
                 painter.circle_filled(egui::pos2(knob_x, y), s * 0.075, color);
@@ -661,18 +844,115 @@ pub fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: C
             );
         }
         Icon::Search => {
-            painter.circle_stroke(
-                egui::pos2(c.x - s * 0.06, c.y - s * 0.06),
-                s * 0.22,
-                Stroke::new(1.7, color),
-            );
+            painter.circle_stroke(egui::pos2(c.x - s * 0.06, c.y - s * 0.06), s * 0.22, stroke);
             painter.line_segment(
                 [
                     egui::pos2(c.x + s * 0.10, c.y + s * 0.10),
                     egui::pos2(c.x + s * 0.28, c.y + s * 0.28),
                 ],
-                Stroke::new(1.9, color),
+                stroke,
             );
+        }
+        Icon::Star => {
+            // 五角星用闭合折线描边：凹多边形填充在部分后端会糊成一块
+            let r = s * 0.34;
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..10 {
+                let rad = if i % 2 == 0 { r } else { r * 0.45 };
+                let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                pts.push(egui::pos2(c.x + rad * a.cos(), c.y + rad * a.sin()));
+            }
+            painter.add(egui::Shape::closed_line(pts, Stroke::new(1.4, color)));
+        }
+        Icon::Check => {
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(c.x - s * 0.30, c.y + s * 0.02),
+                    egui::pos2(c.x - s * 0.08, c.y + s * 0.24),
+                    egui::pos2(c.x + s * 0.30, c.y - s * 0.22),
+                ],
+                Stroke::new(1.8, color),
+            ));
+        }
+        Icon::Cross => {
+            let r = s * 0.26;
+            painter.add(egui::Shape::line(
+                vec![egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)],
+                Stroke::new(1.8, color),
+            ));
+            painter.add(egui::Shape::line(
+                vec![egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)],
+                Stroke::new(1.8, color),
+            ));
+        }
+        Icon::Pause => {
+            for dx in [-0.13f32, 0.13] {
+                let x = c.x + s * dx;
+                painter.line_segment(
+                    [egui::pos2(x, c.y - s * 0.22), egui::pos2(x, c.y + s * 0.22)],
+                    Stroke::new(2.0, color),
+                );
+            }
+        }
+        Icon::Music => {
+            // 八分音符：符头 + 符干 + 符尾
+            painter.circle_filled(egui::pos2(c.x - s * 0.14, c.y + s * 0.22), s * 0.11, color);
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - s * 0.05, c.y + s * 0.20),
+                    egui::pos2(c.x - s * 0.05, c.y - s * 0.28),
+                ],
+                stroke,
+            );
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(c.x - s * 0.05, c.y - s * 0.28),
+                    egui::pos2(c.x + s * 0.18, c.y - s * 0.18),
+                    egui::pos2(c.x + s * 0.18, c.y + s * 0.06),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Sun => {
+            // 圆心 + 八道短射线。顶栏按钮只有 14px，射线必须离圆足够远、
+            // 描边再细一档，否则会糊成一个"齿轮"。
+            let thin = Stroke::new(1.4, color);
+            painter.circle_stroke(c, s * 0.16, thin);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let (dx, dy) = (a.cos(), a.sin());
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + dx * s * 0.35, c.y + dy * s * 0.35),
+                        egui::pos2(c.x + dx * s * 0.48, c.y + dy * s * 0.48),
+                    ],
+                    thin,
+                );
+            }
+        }
+        Icon::Moon => {
+            // 月牙 = 外圆减去右移的内圆。描出两段弧的轮廓：
+            // 外弧绕左侧走 250°，内弧沿内圆左侧返回，形成缺口。
+            let thin = Stroke::new(1.4, color);
+            let pi = std::f32::consts::PI;
+            let (r1, r2, d) = (s * 0.34, s * 0.28, s * 0.26);
+            // 两圆交点：相对外圆圆心的 (ax, ±ay)
+            let ax = (d * d + r1 * r1 - r2 * r2) / (2.0 * d);
+            let ay = (r1 * r1 - ax * ax).max(0.0).sqrt();
+            let half = ay.atan2(ax);
+            let mut pts = Vec::with_capacity(40);
+            for i in 0..=16 {
+                let a = half + (2.0 * pi - 2.0 * half) * (i as f32 / 16.0);
+                pts.push(egui::pos2(c.x + r1 * a.cos(), c.y + r1 * a.sin()));
+            }
+            // 内弧：交点在以 (c.x + d, c.y) 为心的圆上的角度
+            let phi = ay.atan2(d - ax);
+            let inner = egui::pos2(c.x + d, c.y);
+            for i in 1..16 {
+                let a = (pi + phi) - 2.0 * phi * (i as f32 / 16.0);
+                pts.push(egui::pos2(inner.x + r2 * a.cos(), inner.y + r2 * a.sin()));
+            }
+            painter.add(egui::Shape::closed_line(pts, thin));
         }
     }
 }

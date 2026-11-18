@@ -7,9 +7,10 @@
 //! * [`pages`] —— 各个功能页面
 
 pub mod app;
+pub mod filedialog;
 pub mod pages;
 pub mod theme;
 pub mod widgets;
-pub mod widgets_fx;
+pub mod window_effects;
 
 pub use app::App;
