@@ -868,8 +868,11 @@ fn component_card(
     desc: &str,
 ) {
     let selected = app.flow_loader_kind == kind;
-    // 抽屉打开条件只看"是否被选中的加载器"，与版本数据是否到达无关。
-    let drawer_open = selected && kind.is_some();
+    // 每个加载器卡片记住自己的抽屉开合；未选中时不参与。
+    let expanded_id = ui.scope_id().with(("loader-drawer-expanded", title));
+    let expanded = selected && ui.data(|d| d.get_temp::<bool>(expanded_id).unwrap_or(true));
+    // 抽屉打开条件：已选中 + 用户未手动收起，与版本数据是否到达无关。
+    let drawer_open = selected && kind.is_some() && expanded;
     let icon_key = match kind {
         Some(LoaderKind::Fabric) => Some("loader-fabric"),
         Some(LoaderKind::Quilt) => Some("loader-quilt"),
@@ -975,12 +978,17 @@ fn component_card(
         p.text_dim,
     );
 
-    // 整卡单击即可选中；重新点击已选中的加载器也再次预取（幂等，不会重复请求）。
+    // 整卡单击即可选中；已选中的加载器再次点击则收起/展开抽屉，选中态保持不变。
     if resp.clicked() {
         if !selected {
             app.set_flow_loader(kind);
+            ui.data_mut(|d| d.insert_temp(expanded_id, true));
         } else if kind.is_some() {
-            app.prefetch_flow_loader_versions();
+            let next = !expanded;
+            ui.data_mut(|d| d.insert_temp(expanded_id, next));
+            if next {
+                app.prefetch_flow_loader_versions();
+            }
         }
         ui.ctx().request_repaint();
     }
