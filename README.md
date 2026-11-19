@@ -26,7 +26,7 @@
 项目大量参考了以下优秀启动器的设计与实现：
 
 | 参考项目 |
-|---|---|
+|---|
 | [PCL（Plain Craft Launcher）](https://github.com/Meloong-Git/PCL) |
 | [FoldCraftLauncher](https://github.com/FCL-Team/FoldCraftLauncher) |
 | [Amethyst-iOS](https://github.com/AngelAuraMC/Amethyst-iOS) |
