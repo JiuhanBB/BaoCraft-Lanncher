@@ -894,14 +894,18 @@ fn component_card(
     );
     let header_h = theme::SPACE_32 + theme::SPACE_32; // 64
                                                       // 展开高度：加载/空态用固定骨架高度，有数据时按抽屉上限展开，内部 ScrollArea 负责滚动。
-    let loading =
-        drawer_open && (app.flow_loader_versions_loading || app.flow_loader_versions.is_empty());
+    let loading = app.flow_loader_versions_loading || app.flow_loader_versions.is_empty();
     let skeleton_h =
         theme::SKELETON_ROWS as f32 * (VERSION_DRAWER_ROW_H + theme::SPACE_8) + theme::SPACE_16;
-    let body_h = if loading {
+    // 收起时 drawer 仍 >0，body_h 必须保持上一帧的目标高度，
+    // 否则 h 会立刻变成纯 header，看到的就是“瞬间消失”而不是动画收起。
+    let body_target_h = if loading {
         skeleton_h
-    } else if drawer_open {
+    } else {
         theme::LOADER_DRAWER_MAX_H + theme::SPACE_16
+    };
+    let body_h = if drawer_open || drawer > 0.01 {
+        body_target_h
     } else {
         0.0
     };
@@ -995,8 +999,8 @@ fn component_card(
         ui.ctx().request_repaint();
     }
 
-    if drawer > 0.01 && drawer_open {
-        // 抽屉展开动画通过高度与强调线同步呈现，避免只是硬跳。
+    if drawer > 0.01 {
+        // 展开和收起都渲染内容；收起时由 list_rect 高度 + clip 做平滑裁切。
         let list_top = draw.top() + header_h;
         let list_rect = egui::Rect::from_min_size(
             egui::pos2(draw.left() + theme::SPACE_16, list_top + theme::SPACE_8),
@@ -1013,6 +1017,7 @@ fn component_card(
                 .layout(Layout::top_down(Align::Min)),
             |ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(theme::SPACE_8);
+                ui.set_clip_rect(list_rect);
                 if loading {
                     // 数据未到达：三点脉冲 + 骨架行，说明"正在加载版本"而不是空白。
                     ui.horizontal(|ui| {
