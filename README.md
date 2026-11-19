@@ -25,25 +25,22 @@
 
 项目大量参考了以下优秀启动器的设计与实现：
 
-| 参考项目 | 平台 | 说明 |
-|---|---|---|
-| [PCL（Plain Craft Launcher）](https://github.com/Meloong-Git/PCL) | Windows | 界面设计、交互逻辑、模块化架构的主要参考 |
-| [FoldCraftLauncher](https://github.com/FCL-Team/FoldCraftLauncher) | Android | 移动端启动器架构与 Java 运行时方案的参考 |
-| [Amethyst-iOS](https://github.com/AngelAuraMC/Amethyst-iOS) | iOS / iPadOS | iOS 平台启动思路与运行环境的参考 |
+| 参考项目 |
+|---|---|
+| [PCL（Plain Craft Launcher）](https://github.com/Meloong-Git/PCL) |
+| [FoldCraftLauncher](https://github.com/FCL-Team/FoldCraftLauncher) |
+| [Amethyst-iOS](https://github.com/AngelAuraMC/Amethyst-iOS) |
 
-本项目由 [DeepSeek](https://www.deepseek.com/) 与 OpenAI GPT 辅助制作（见上方徽章）。
 
 ## 平台支持
 
-| 平台 | 状态 | 说明 |
-|---|---|---|
-| Windows | ✅ 支持构建 | 有 `#[cfg(windows)]` 分支；完整构建与真机验证仍待进行 |
-| Linux | ✅ 可用 | 当前开发与验证平台，编译、下载、安装、启动均已验证 |
-| macOS | ⚠️ 未验证 | 有代码分支，但未在 macOS 设备上编译或运行验证 |
-| Android | 🚧 未实现 | 仅保留内核抽象与 UI 空壳，待接入 NDK、JRE 与移动端界面 |
-| iOS | 🚧 未实现 | 仅保留内核抽象与 UI 空壳；App Store 政策与 JIT 限制待评估 |
-
-> Android 平板与 iPad 均归类为「移动端」，与手机共用移动 UI 骨架。
+| 平台 | 状态 |
+|---|---|
+| Windows | ✅ 支持 |
+| Linux | ✅ 支持 |
+| macOS | ⚠️ 未验证 |
+| Android | 🚧 未实现 |
+| iOS | 🚧 未实现 |
 
 ## 架构
 
