@@ -110,12 +110,13 @@ if [[ $ALL -eq 1 ]]; then
     printf '\033[1m== 全量例子（--all）==\033[0m\n'
     # 按源码枚举（而不是扫二进制目录）：这样删掉的例子不会残留、
     # cargo 生成的哈希副本也不会被当成两个例子跑。
-    for src in crates/bcl-core/examples/*.rs crates/bcl-ui/examples/*.rs; do
+    for src in crates/bcl-kernel/examples/*.rs crates/bcl-ui-pc/examples/*.rs crates/bcl-ui-mobile/examples/*.rs; do
         [[ -f "$src" ]] || continue
         name=$(basename "$src" .rs)
         exe="target/release/examples/$name"
         if [[ ! -x "$exe" ]]; then
-            printf '\033[33m跳过 %s（没有构建产物）\033[0m\n' "$name"
+            printf '\033[31m失败：例子 %s 有源码但没有构建产物 %s\033[0m\n' "$name" "$exe"
+            fail=$((fail + 1))
             continue
         fi
         step_net "example(all): $name" "$exe"
