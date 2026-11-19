@@ -74,10 +74,10 @@ pub const RADIUS_ITEM: CornerRadius = CornerRadius::same(14);
 pub const RADIUS_BUTTON: CornerRadius = CornerRadius::same(13);
 pub const RADIUS_SMALL: CornerRadius = CornerRadius::same(9);
 
-/// 快速动效（悬停反馈）。
-pub const MOTION_FAST: f32 = 0.10;
-/// 常规动效（展开 / 切换）。
-pub const MOTION_BASE: f32 = 0.22;
+/// 快速动效（悬停反馈）：150ms，肉眼可感知但仍利落。
+pub const MOTION_FAST: f32 = 0.15;
+/// 常规动效（展开 / 切换）：320ms，比原来 220ms 更明显。
+pub const MOTION_BASE: f32 = 0.32;
 
 /// 加载器版本抽屉的最大可视高度（约 280px，内部滚动），
 /// 保证加载器再多也能在卡片内逐条查看，不会把底部按钮顶出窗口。

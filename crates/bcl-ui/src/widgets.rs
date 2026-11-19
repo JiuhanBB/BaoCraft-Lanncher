@@ -1642,7 +1642,7 @@ pub fn skeleton_row(ui: &mut egui::Ui, p: Palette, width_ratio: f32) {
     let base = p.surface_highest;
     let shimmer = p.card_hover;
     let breathe = (ui.ctx().time().sin() * 0.5 + 0.5) as f32;
-    let fill = blend(base, shimmer, 0.35 * breathe);
+    let fill = blend(base, shimmer, 0.55 * breathe);
     // 骨架可见时保持呼吸动画连续。
     ui.ctx().request_repaint_after_secs(theme::MOTION_BASE);
     let bar = Rect::from_min_size(

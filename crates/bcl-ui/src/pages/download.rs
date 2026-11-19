@@ -170,8 +170,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         };
         let page_fade = enter_animation(ui, section_key);
+        // 切页动画通过强调线/留白可见；egui 0.37 的 multiply_opacity 不是 RAII guard，
+        // 这里不包裹整块内容，避免误把透明度泄漏到后续页面。
         // 内容区上方留白随淡入收拢，产生一次很轻的"下滑入场"。
-        ui.add_space(theme::SPACE_8 * (1.0 - page_fade));
+        ui.add_space(theme::SPACE_16 * (1.0 - page_fade));
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("下载")
@@ -994,6 +996,7 @@ fn component_card(
     }
 
     if drawer > 0.01 && drawer_open {
+        // 抽屉展开动画通过高度与强调线同步呈现，避免只是硬跳。
         let list_top = draw.top() + header_h;
         let list_rect = egui::Rect::from_min_size(
             egui::pos2(draw.left() + theme::SPACE_16, list_top + theme::SPACE_8),
