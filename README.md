@@ -22,30 +22,10 @@
 ## 简介
 
 **BCL（BaoCraft Lanncher）** 是一个用 Rust 编写的跨平台 Minecraft 启动器，目标是在五个平台上提供统一的核心功能：Windows、Linux、macOS、Android、iOS。
-
-项目大量参考了以下优秀启动器的设计与实现：
-
-| 参考项目 |
-|---|
-| [PCL（Plain Craft Launcher）](https://github.com/Meloong-Git/PCL) |
-| [FoldCraftLauncher](https://github.com/FCL-Team/FoldCraftLauncher) |
-| [Amethyst-iOS](https://github.com/AngelAuraMC/Amethyst-iOS) |
-
-
-## 平台支持
-
-| 平台 | 状态 |
-|---|---|
-| Windows | ✅ 支持 |
-| Linux | ✅ 支持 |
-| macOS | ⚠️ 未验证 |
-| Android | 🚧 未实现 |
-| iOS | 🚧 未实现 |
-
 ## 架构
 
 项目按「一个内核 + 两套 UI」组织：
-
+台 Mine
 ```
 crates/
   bcl-kernel/       内核：所有功能逻辑，跨平台共用（零 UI 依赖）
@@ -74,6 +54,25 @@ cargo test --workspace
 ```
 
 PC 端产物路径：`target/release/bcl`。
+项目大量参考了以下优秀启动器的设计与实现：
+
+| 参考项目 |
+|---|
+| [PCL（Plain Craft Launcher）](https://github.com/Meloong-Git/PCL) |
+| [FoldCraftLauncher](https://github.com/FCL-Team/FoldCraftLauncher) |
+| [Amethyst-iOS](https://github.com/AngelAuraMC/Amethyst-iOS) |
+
+
+## 平台支持
+
+| 平台 | 状态 |
+|---|---|
+| Windows | ✅ 支持 |
+| Linux | ✅ 支持 |
+| macOS | ⚠️ 未验证 |
+| Android | 🚧 未实现 |
+| iOS | 🚧 未实现 |
+
 
 ## 许可
 
