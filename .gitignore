@@ -3,6 +3,7 @@
 *.log
 .idea/
 .openidea/
+.qoder/
 .cargo/config.toml
 .DS_Store
 /.minecraft
