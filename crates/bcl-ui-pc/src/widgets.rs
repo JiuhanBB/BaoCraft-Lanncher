@@ -464,35 +464,28 @@ thread_local! {
     static PAGE_EDGES: RefCell<(bool, bool)> = const { RefCell::new((false, false)) };
 }
 
-/// 页面级滚动区：滚动本身不变，上下边缘做一条淡出到页面底色的过渡。
+/// 页面级滚动区。
 ///
-/// 内容（文字、卡片底色、列表行）都会溶进页面底色 —— 这就是"翻页模糊过渡"的观感。
-/// egui 自带的渐隐只有一个颜色且是线性衰减，线性过渡在卡片上会留下色带；
-/// 这里自己画 smoothstep 曲线，并配合 [`edge_alpha`] 让阴影 / 描边同步淡出，
-/// 卡片被裁断的地方不会再留下轮廓。
+/// 上下边缘的渐隐直接交给 egui 原生 fade（全局 `scroll.fade`，strength=1.0 / size=20），
+/// 它取 `ui.stack().bg_color()` 作为淡出底色 —— 与启动页卡片内滚动区的效果完全一致：
+/// 渐隐色带与所在区域的真实背景同色，不会在卡片边缘留下色带。
 pub fn page_scroll<R>(
     ui: &mut egui::Ui,
-    fallback: Color32,
+    _fallback: Color32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let fade = ui.spacing().scroll.fade;
     let (prev_top, prev_bottom) = PAGE_EDGES.with(|v| *v.borrow());
-
-    // 只关掉这一个滚动区的自带渐隐；闭包里恢复，卡片内部嵌套的滚动区
-    // 仍用 egui 的实现（它们的底色本来就是卡片色，不存在色差）。
-    ui.spacing_mut().scroll.fade.strength = 0.0;
+    let fade_size = ui.spacing().scroll.fade.size;
     let out = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().scroll.fade = fade;
-            // 让阴影 / 描边知道自己在哪个可视区里、边缘渐隐多高
+            // 让阴影 / 描边知道自己在哪个可视区里、边缘淡出多高
             let prev = PAGE_VIEWPORT
-                .with(|v| v.replace(Some((ui.clip_rect(), fade.size, prev_top, prev_bottom))));
+                .with(|v| v.replace(Some((ui.clip_rect(), fade_size, prev_top, prev_bottom))));
             let inner = add(ui);
             PAGE_VIEWPORT.with(|v| v.replace(prev));
             inner
         });
-    ui.spacing_mut().scroll.fade = fade;
 
     let viewport = out.inner_rect;
     let overflow = (out.content_size - viewport.size()).max(Vec2::ZERO);
@@ -501,75 +494,7 @@ pub fn page_scroll<R>(
     // 下一帧的阴影淡出范围跟这一帧实际的渐隐一致
     PAGE_EDGES.with(|v| *v.borrow_mut() = (offset.y > 0.0, distance_from_bottom > 0.0));
 
-    let size = fade.size.min(viewport.height() * 0.5);
-    if size > 0.0 && fade.strength > 0.0 {
-        if offset.y > 0.0 {
-            let t = (offset.y / size).clamp(0.0, 1.0) * fade.strength;
-            paint_edge_fade(ui, viewport, fallback, size, t, true);
-        }
-        if distance_from_bottom > 0.0 {
-            let t = (distance_from_bottom / size).clamp(0.0, 1.0) * fade.strength;
-            paint_edge_fade(ui, viewport, fallback, size, t, false);
-        }
-    }
-
     out.inner
-}
-
-/// 在滚动区的上 / 下边缘画一条淡出到页面底色的过渡。
-///
-/// 曲线的两端导数为 0（smoothstep），比线性更接近真实的模糊边缘：
-/// 贴着边缘那一段几乎全是底色，再平滑地露出内容，中间不会出现"色带感"。
-/// 分段画是为了让相邻两段的 alpha 严格衔接，避免多层叠加产生额外的暗化。
-fn paint_edge_fade(
-    ui: &egui::Ui,
-    viewport: Rect,
-    color: Color32,
-    size: f32,
-    strength: f32,
-    top: bool,
-) {
-    const STEPS: usize = 8;
-    let band = if top {
-        Rect::from_min_max(
-            Pos2::new(viewport.left(), viewport.top()),
-            Pos2::new(viewport.right(), viewport.top() + size),
-        )
-    } else {
-        Rect::from_min_max(
-            Pos2::new(viewport.left(), viewport.bottom() - size),
-            Pos2::new(viewport.right(), viewport.bottom()),
-        )
-    };
-
-    // d = 归一化的"离边缘距离"（0 在边缘，1 在带的内侧端点）
-    let alpha_at = |d: f32| {
-        let s = (1.0 - d).clamp(0.0, 1.0);
-        strength * s * s * (3.0 - 2.0 * s)
-    };
-
-    for i in 0..STEPS {
-        let d0 = i as f32 / STEPS as f32;
-        let d1 = (i + 1) as f32 / STEPS as f32;
-        let (y0, y1) = if top {
-            (band.top() + d0 * size, band.top() + d1 * size)
-        } else {
-            (band.bottom() - d0 * size, band.bottom() - d1 * size)
-        };
-        let (a0, a1) = (alpha_at(d0), alpha_at(d1));
-        let rect = Rect::from_min_max(
-            Pos2::new(band.left(), y0.min(y1)),
-            Pos2::new(band.right(), y0.max(y1)),
-        );
-        ui.painter().add(egui::Shape::gradient_rect(
-            rect,
-            egui::Direction::TopDown,
-            [
-                color.gamma_multiply(if y1 < y0 { a0 } else { a1 }),
-                color.gamma_multiply(if y1 < y0 { a1 } else { a0 }),
-            ],
-        ));
-    }
 }
 
 /// 一块表面（连续圆角 + 无描边）。

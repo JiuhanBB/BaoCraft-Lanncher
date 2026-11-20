@@ -4727,7 +4727,15 @@ impl App {
                     let mut list_ui = ui.new_child(
                         egui::UiBuilder::new()
                             .max_rect(list_rect)
-                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                            .layout(egui::Layout::top_down(egui::Align::LEFT))
+                            // 玻璃是事后自绘的，Frame 链上没有不透明 fill：
+                            // 给子 UI 声明等效不透明底色（glass_solid），
+                            // 侧栏滚动区原生渐隐的 bg_color 才能取到正确颜色。
+                            .ui_stack_info(
+                                egui::UiStackInfo::new(egui::UiKind::Frame).with_frame(
+                                    egui::Frame::NONE.fill(p.glass_solid),
+                                ),
+                            ),
                     );
                     // 子 UI 自带裁剪矩形：内容超出也只能在自己区域内滚
                     list_ui.set_clip_rect(list_rect);

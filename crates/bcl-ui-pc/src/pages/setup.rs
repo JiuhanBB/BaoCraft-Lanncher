@@ -37,11 +37,27 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     widgets::v_gap(ui);
 
     let page_bg = app.page_bg(p);
-    widgets::page_scroll(ui, page_bg, |ui| match app.setup_tab {
-        SetupTab::Launch => launch_tab(app, ui, p),
-        SetupTab::Download => download_tab(app, ui, p),
-        SetupTab::Interface => interface_tab(app, ui, p),
-        SetupTab::System => system_tab(app, ui, p),
+    let tab_key = match app.setup_tab {
+        SetupTab::Launch => "launch",
+        SetupTab::Download => "download",
+        SetupTab::Interface => "interface",
+        SetupTab::System => "system",
+    };
+    widgets::page_scroll(ui, page_bg, |ui| {
+        // 子标签切换：内容从 12px 留白处收拢入场，与下载页的页面转场同一手感。
+        let enter = widgets::motion_value(
+            ui,
+            ui.scope_id().with(("setup-tab-enter", tab_key)),
+            true,
+            false,
+        );
+        ui.add_space(theme::SPACE_12 * (1.0 - enter));
+        match app.setup_tab {
+            SetupTab::Launch => launch_tab(app, ui, p),
+            SetupTab::Download => download_tab(app, ui, p),
+            SetupTab::Interface => interface_tab(app, ui, p),
+            SetupTab::System => system_tab(app, ui, p),
+        }
     });
 }
 

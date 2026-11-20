@@ -55,6 +55,13 @@ fn help_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         // 帮助正文可能很长，放进滚动区（边缘渐隐按卡片底色淡出）
         let page_bg = app.page_bg(p);
         widgets::page_scroll(ui, page_bg, |ui| {
+            let enter = widgets::motion_value(
+                ui,
+                ui.scope_id().with(("other-tab-enter", "help-detail")),
+                true,
+                false,
+            );
+            ui.add_space(theme::SPACE_12 * (1.0 - enter));
             widgets::card_titled(ui, p, &entry.title, |ui| {
                 ui.label(
                     RichText::new(&entry.description)
@@ -117,6 +124,14 @@ fn help_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     let mut to_open: Option<bcl_kernel::help::HelpEntry> = None;
     let page_bg = app.page_bg(p);
     widgets::page_scroll(ui, page_bg, |ui| {
+        // 子标签切换：内容从 12px 留白处收拢入场，与下载页的页面转场同一手感。
+        let enter = widgets::motion_value(
+            ui,
+            ui.scope_id().with(("other-tab-enter", "help-list")),
+            true,
+            false,
+        );
+        ui.add_space(theme::SPACE_12 * (1.0 - enter));
         if hits.is_empty() {
             widgets::card(ui, p, |ui| {
                 widgets::empty_state(ui, p, "没有匹配的帮助条目");
@@ -173,6 +188,13 @@ fn help_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 fn about_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     let page_bg = app.page_bg(p);
     widgets::page_scroll(ui, page_bg, |ui| {
+        let enter = widgets::motion_value(
+            ui,
+            ui.scope_id().with(("other-tab-enter", "about")),
+            true,
+            false,
+        );
+        ui.add_space(theme::SPACE_12 * (1.0 - enter));
         widgets::card_titled(ui, p, "关于", |ui| {
             ui.horizontal(|ui| {
                 ui.label(
