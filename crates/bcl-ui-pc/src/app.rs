@@ -2484,7 +2484,11 @@ impl App {
             return;
         };
 
-        let report = bcl_kernel::crash::collect_and_analyze(&dir, &self.log);
+        let report = bcl_kernel::crash::collect_and_analyze(
+            &dir,
+            &self.log,
+            Some(&bcl_kernel::paths::PATHS.logs),
+        );
         if !report.is_crash {
             // 日志里没有崩溃特征时不要弹窗 —— 以前会弹一个几乎空白的窗口
             self.hint("游戏异常退出，但日志里没有崩溃特征，已写入运行日志");

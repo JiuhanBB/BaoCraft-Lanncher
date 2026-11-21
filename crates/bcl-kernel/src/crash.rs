@@ -84,6 +84,8 @@ pub enum CrashKind {
     ForgeJavaTooNew,
     /// 版本 Json 中存在多个 Forge
     MultipleForge,
+    /// 版本 Json 的 libraries 里有重复条目（模块路径重复）
+    DuplicateLibrary,
     /// Mod 过多导致超出 ID 限制
     TooManyMods,
     /// NightConfig 的 Bug
@@ -149,6 +151,7 @@ impl CrashKind {
             CrashKind::ForgeError => "Forge 报错",
             CrashKind::ForgeJavaTooNew => "低版本 Forge 与高版本 Java 不兼容",
             CrashKind::MultipleForge => "版本 JSON 里存在多个 Forge",
+            CrashKind::DuplicateLibrary => "启动库重复（版本 JSON 的 libraries 有重复项）",
             CrashKind::TooManyMods => "Mod 过多，超出 ID 限制",
             CrashKind::NightConfigBug => "NightConfig 的 Bug",
             CrashKind::ShadersModConflict => "ShadersMod 与 OptiFine 同时安装",
@@ -205,6 +208,7 @@ impl CrashKind {
             CrashKind::ForgeError => "重装 Forge 或更新到匹配版本。",
             CrashKind::ForgeJavaTooNew => "给这个 Forge 版本配更低版本的 Java。",
             CrashKind::MultipleForge => "删除版本 JSON 里重复的 Forge 条目，或重装版本。",
+            CrashKind::DuplicateLibrary => "删除版本 JSON 里 libraries 数组中的重复条目（日志里会写出重复的 jar），或让启动器重新生成该版本 JSON。",
             CrashKind::TooManyMods => "减少 Mod 数量，或安装 JEID/类似修复 Mod。",
             CrashKind::NightConfigBug => "更新该 Mod 的 NightConfig 依赖。",
             CrashKind::ShadersModConflict => "OptiFine 自带光影，删掉 ShadersMod。",
@@ -495,6 +499,10 @@ const RULES: &[Rule] = &[
         "java.lang.NoSuchMethodError: 'void sun.security.util.ManifestEntryVerifier",
     ] },
     Rule { kind: CrashKind::MultipleForge, patterns: &["Found multiple arguments for option fml.forgeVersion, but you asked for only one"] },
+    Rule { kind: CrashKind::DuplicateLibrary, patterns: &[
+        "java.lang.IllegalStateException: Duplicate key ",
+        "cpw.mods.niofs.union.UnionFileSystem",
+    ] },
     Rule { kind: CrashKind::IncompleteForge, patterns: &[
         "Cannot find launch target fmlclient, unable to launch",
         "Invalid paths argument, contained no existing paths",
@@ -523,6 +531,8 @@ const RULES: &[Rule] = &[
         "Missing or unsupported mandatory dependencies:",
         "has mods that were not found",
         "requires any version of",
+        // NeoForge wording: "Mod X requires Y 1.2.3 or above" / "Currently, Y is not installed"
+        " or above",
     ] },
     Rule { kind: CrashKind::FabricSolution, patterns: &[
         "A potential solution has been determined:",
@@ -560,7 +570,7 @@ const RULES: &[Rule] = &[
         "Failed to create display",
         "GLFW error",
         "Pixel format not accelerated",
-        "OpenGL 3.2",
+        "OpenGL 3.2 is not supported",
     ] },
     Rule { kind: CrashKind::ResourcePack, patterns: &[
         "Unable to load resource pack",
@@ -823,6 +833,7 @@ pub fn looks_like_crash(text: &str) -> bool {
         "net.minecraftforge.fml.LoadingFailedException",
         "LoadingFailedException",
         "java.lang.UnsupportedClassVersionError",
+        "java.lang.IllegalStateException: Duplicate key ",
         "Missing or unsupported mandatory dependencies:",
         "DuplicateModsFoundException",
         // JVM 原生崩溃（hs_err 文件里必有这句）
@@ -1134,8 +1145,35 @@ fn is_word_byte(b: Option<u8>) -> bool {
         .unwrap_or(false)
 }
 
-/// 从实例目录收集日志并分析。
+/// 把可能是 GBK/GB18030 的日志字节解码成字符串（优先 UTF-8）。
 ///
+/// 中文 Windows 上 Java 默认用 GBK 输出，直接 `from_utf8_lossy` 会把中文烧成乱码，
+/// 并可能让 `lines()` / 关键字匹配失效。这里复用 launch 模块的解码器。
+fn decode_log_bytes(bytes: &[u8]) -> String {
+    crate::launch::decode_line(bytes)
+}
+
+/// 找启动器自己的运行日志（`PATHS.logs` 下的 `bcl-YYYY-MM-DD.log`）。
+///
+/// 游戏还没写出 `latest.log` 就失败时（例如模块路径重复、Java 路径错误），
+/// 致命错误只出现在这里，所以崩溃收集也必须覆盖它。
+fn find_launcher_logs(logs_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(logs_dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("log"))
+        .filter_map(|p| {
+            let modified = std::fs::metadata(&p).ok()?.modified().ok()?;
+            Some((modified, p))
+        })
+        .collect();
+    found.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
 /// 找出实例目录下的 `hs_err_pid*.log`，最新的排在前面。
 ///
 /// 这些文件由 JVM 在原生崩溃时直接写到游戏目录（或 `crash-reports/`），
@@ -1171,71 +1209,92 @@ pub fn find_hs_err_logs(instance_dir: &std::path::Path) -> Vec<std::path::PathBu
     found.into_iter().map(|(_, p)| p).collect()
 }
 
-/// 优先看 `crash-reports/` 里最新的报告，其次 `logs/latest.log`，
-/// 最后才用 PCL 捕获的实时输出（通常信息最少）。
+/// 收集并分析崩溃。
+///
+/// - `instance_dir`：游戏实例目录（含 `crash-reports/`、`logs/`）
+/// - `recent_output`：启动器内存中的最近输出（兜底）
+/// - `launcher_log_dir`：启动器写日志的目录（`PATHS.logs`），其中的
+///   `bcl-*.log` 会被纳入候选；游戏还没写日志就失败时全靠它。
 pub fn collect_and_analyze(
     instance_dir: &std::path::Path,
     recent_output: &[String],
+    launcher_log_dir: Option<&std::path::Path>,
 ) -> CrashReport {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    // 收集所有候选，并带上修改时间统一排序。
+    // 关键：启动器日志（模块路径重复等「游戏还没写日志就失败」的错误）可能与旧
+    // crash-report 并存，必须按时间比较，不能把某一类固定排在前面然后 break。
+    let mut candidates: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    let mut push = |p: std::path::PathBuf| {
+        let mtime = std::fs::metadata(&p)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        candidates.push((mtime, p));
+    };
 
-    // 1. 崩溃报告（最新优先）
+    // 1. crash-reports/ 里的所有 txt
     let crash_dir = instance_dir.join("crash-reports");
     if let Ok(entries) = std::fs::read_dir(&crash_dir) {
-        let mut reports: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("txt"))
-            .filter_map(|p| {
-                let modified = std::fs::metadata(&p).ok()?.modified().ok()?;
-                Some((modified, p))
-            })
-            .collect();
-        reports.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-        candidates.extend(reports.into_iter().map(|(_, p)| p));
-    }
-
-    // 2. hs_err_pid*.log —— JVM 原生崩溃（显卡驱动、内存越界）只写这里，
-    //    crash-reports/ 与 latest.log 都不会有这些内容。之前完全没读，
-    //    导致「驱动导致 EXCEPTION_ACCESS_VIOLATION」这类判断永远不可能命中。
-    candidates.extend(find_hs_err_logs(instance_dir));
-
-    // 3. latest.log，然后是 debug.log（后者信息更全，常在 latest 被刷掉时救命）
-    for name in ["latest.log", "debug.log"] {
-        let p = instance_dir.join("logs").join(name);
-        if p.is_file() {
-            candidates.push(p);
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.extension().and_then(|e| e.to_str()) == Some("txt") {
+                push(path);
+            }
         }
     }
 
-    // 多个文件都像崩溃时，选「结论最具体」的那份：
-    // latest.log 常常只有一句 OutOfMemory，而 crash-report 里才有完整调用栈。
-    let mut best: Option<(usize, CrashReport)> = None;
-    for path in candidates {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+    // 2. hs_err_pid*.log —— JVM 原生崩溃（显卡驱动、内存越界）只写这里。
+    for path in find_hs_err_logs(instance_dir) {
+        push(path);
+    }
+
+    // 3. 启动器日志（logs/bcl-*.log）：游戏尚未写出 latest.log 就失败时
+    //    （模块路径重复、Java 路径错误），致命错误只在这里。
+    if let Some(dir) = launcher_log_dir {
+        for path in find_launcher_logs(dir).into_iter().take(3) {
+            push(path);
+        }
+    }
+
+    // 4. latest.log / debug.log
+    for name in ["latest.log", "debug.log"] {
+        let p = instance_dir.join("logs").join(name);
+        if p.is_file() {
+            push(p);
+        }
+    }
+
+    // 新→旧排序。选「最近一次成功识别出原因」的候选：
+    // - 成功游玩会话的 latest.log/debug.log 里常有 WARN 级 mixin/反射告警，
+    //   虽然 analyze 能匹配出几条，但它不是崩溃，不该压过真正失败的启动日志。
+    // - 历史残留的 crash-report 也可能比本次失败更"具体"，同样不能采用。
+    // 因此按时间从新到旧，第一个拿到具体结论的就是本次失败的原因。
+    candidates.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+
+    let mut best: Option<CrashReport> = None;
+    for (_, path) in candidates {
+        // 中文 Windows 上日志可能是 GBK/GB18030，不能直接 read_to_string。
+        let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
+        let text = decode_log_bytes(&bytes);
         if !looks_like_crash(&text) {
             continue;
         }
         log::info!("分析崩溃日志：{}", path.display());
         let report = analyze(&text);
-        // 有具体结论（非 Unknown）的优先，其次结论条数多的
-        let score = report
+        let has_specific = report
             .findings
             .iter()
-            .filter(|f| f.kind != CrashKind::Unknown)
-            .count();
-        match &best {
-            Some((best_score, _)) if *best_score >= score => {}
-            _ => best = Some((score, report)),
-        }
-        if score > 0 {
-            // 已经拿到具体原因，不用再看后面的文件
+            .any(|f| f.kind != CrashKind::Unknown);
+        if has_specific {
+            best = Some(report);
             break;
         }
+        // 只有 Unknown 结论的也留作兜底，但继续找更新的具体结论
+        if best.is_none() {
+            best = Some(report);
+        }
     }
-    if let Some((_, report)) = best {
+    if let Some(report) = best {
         return report;
     }
 
@@ -1383,7 +1442,7 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
         )
         .unwrap();
 
-        let report = collect_and_analyze(&dir, &[]);
+        let report = collect_and_analyze(&dir, &[], None);
         assert!(report.is_crash);
         assert_eq!(report.primary().unwrap().kind, CrashKind::OutOfMemory);
     }
@@ -1392,7 +1451,7 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
     fn falls_back_to_recent_output() {
         let dir = std::env::temp_dir().join("bcl-crash-empty");
         let _ = std::fs::create_dir_all(&dir);
-        let report = collect_and_analyze(&dir, &["java.lang.OutOfMemoryError".to_string()]);
+        let report = collect_and_analyze(&dir, &["java.lang.OutOfMemoryError".to_string()], None);
         assert!(report.is_crash);
     }
 
@@ -1403,6 +1462,114 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
         assert!(text.contains("内存不足"));
         assert!(text.contains("建议"));
     }
+
+    #[test]
+    fn detects_duplicate_library_from_launcher_log() {
+        // 用户实际日志：游戏还没写 latest.log，JVM 就在建联合文件系统时
+        // 因为 libraries 里同一个 gson jar 出现两次而退出。
+        let log = "准备启动 1.21.1-NeoForge_21.1.265
+进程已启动，PID 12544
+Exception in thread \"main\" java.lang.IllegalStateException: Duplicate key D:\\pcl\\.minecraft\\libraries\\com\\google\\code\\gson\\gson\\2.10.1\\gson-2.10.1.jar (attempted merging values EmbeddedFileSystemMetadata[path=..., fs=...])
+\tat cpw.mods.securejarhandler/cpw.mods.niofs.union.UnionFileSystem.<init>(UnionFileSystem.java:134)
+\tat cpw.mods.bootstraplauncher.BootstrapLauncher.main(BootstrapLauncher.java:69)
+游戏进程结束：exit code: 1
+";
+        let r = analyze(log);
+        assert!(r.is_crash, "Duplicate key 必须算崩溃");
+        assert_eq!(
+            r.primary().map(|f| f.kind),
+            Some(CrashKind::DuplicateLibrary),
+            "实际结论：{:?}",
+            r.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
+        );
+        let text = r.to_text();
+        assert!(text.contains("libraries"), "建议里要指出版本 JSON 的 libraries：{text}");
+    }
+
+    #[test]
+    fn collects_from_launcher_log_in_gbk() {
+        // 场景：实例目录里没有任何崩溃报告/游戏日志，致命错误只落在
+        // 启动器的 logs/bcl-*.log，且中文 Windows 上是 GBK 编码。
+        let dir = std::env::temp_dir().join(format!("bcl-launcher-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("instance")).unwrap();
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let (gbk, _, _) = encoding_rs::GB18030.encode(
+            "准备启动 1.21.1-NeoForge_21.1.265\nException in thread \"main\" java.lang.IllegalStateException: Duplicate key gson-2.10.1.jar\n",
+        );
+        std::fs::write(dir.join("logs/bcl-2026-11-17.log"), gbk).unwrap();
+
+        let report = collect_and_analyze(&dir.join("instance"), &[], Some(&dir.join("logs")));
+        assert!(report.is_crash);
+        assert_eq!(
+            report.primary().map(|f| f.kind),
+            Some(CrashKind::DuplicateLibrary),
+            "应从 GBK 启动器日志里识别出库重复：{:?}",
+            report.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newest_failure_beats_old_reports_and_successful_session_logs() {
+        // 用户真实场景：成功游玩会话的 debug.log 里有 WARN 级 mixin 告警
+        // （能匹配出几条结论），旧 crash-report 也有结论，但它们都比最后一次
+        // 失败启动（库重复，只在 launcher.log）更早。必须选最新的那份。
+        let dir = std::env::temp_dir().join(format!("bcl-newest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("instance/crash-reports")).unwrap();
+        std::fs::create_dir_all(dir.join("instance/logs")).unwrap();
+        std::fs::create_dir_all(dir.join("launcher-logs")).unwrap();
+
+        // 旧崩溃报告（15:33）：内存不足
+        let old = dir.join("instance/crash-reports/crash-old.txt");
+        std::fs::write(
+            &old,
+            "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError: Java heap space\n",
+        )
+        .unwrap();
+        // 成功会话的 debug.log（19:10，但只写 WARN，正常退出）
+        let debug = dir.join("instance/logs/debug.log");
+        std::fs::write(
+            &debug,
+            "[19:00:00] [WARN] [mixin/]: Mixin apply failed for mod foo\n[19:10:00] [INFO]: Stopping!\n",
+        )
+        .unwrap();
+        // 最新的失败启动（19:43）：Duplicate key，只在启动器日志
+        let launcher = dir.join("launcher-logs/bcl-latest.log");
+        std::fs::write(
+            &launcher,
+            "Exception in thread \"main\" java.lang.IllegalStateException: Duplicate key gson.jar\n",
+        )
+        .unwrap();
+
+        let set_time = |p: &std::path::Path, secs: u64| {
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(t))
+                .unwrap();
+        };
+        set_time(&old, 1_700_000_000);
+        set_time(&debug, 1_700_000_500);
+        set_time(&launcher, 1_700_001_000);
+
+        let report = collect_and_analyze(
+            &dir.join("instance"),
+            &[],
+            Some(&dir.join("launcher-logs")),
+        );
+        assert_eq!(
+            report.primary().map(|f| f.kind),
+            Some(CrashKind::DuplicateLibrary),
+            "应采用最新启动日志的结论：{:?}",
+            report.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 表驱动：PCL `ModCrash.vb` 里每一类代表模式都应被识别成对应结论。
     #[test]
     fn detects_pcl_categories() {
@@ -1529,7 +1696,7 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
              # C  [nvoglv64.dll+0x9f1234]\n",
         )
         .unwrap();
-        let report = collect_and_analyze(&dir, &[]);
+        let report = collect_and_analyze(&dir, &[], None);
         assert!(report.is_crash, "hs_err 应当被识别为崩溃");
         assert!(
             report
@@ -1572,7 +1739,7 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
         )
         .unwrap();
 
-        let report = collect_and_analyze(&dir, &[]);
+        let report = collect_and_analyze(&dir, &[], None);
         assert!(report.is_crash);
         assert_eq!(
             report.primary().map(|f| f.kind),
@@ -1638,7 +1805,7 @@ java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been 
             "---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError\n[1] [main/INFO]: \t- fabric-api 1.0\n",
         )
         .unwrap();
-        let report = collect_and_analyze(&dir, &[]);
+        let report = collect_and_analyze(&dir, &[], None);
         let zip = dir.join("r.zip");
         report.save_zip(&zip, Some(&dir), &[]).unwrap();
         let f = std::fs::File::open(&zip).unwrap();
