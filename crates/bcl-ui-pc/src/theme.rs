@@ -295,8 +295,6 @@ pub struct Palette {
     /// egui 没有背景模糊，纯半透明浮层会让下方文字透上来，
     /// 大面积面板（底部 sheet）必须用这个不透明版本。
     pub glass_solid: Color32,
-    /// 玻璃高光。
-    pub glass_edge: Color32,
     /// 主色的柔和光晕。
     pub glow: Color32,
     pub dark: bool,
@@ -413,7 +411,6 @@ fn build(dark: bool, hue: f64, chroma_primary: f64) -> Palette {
             on_primary_container: pr(92.0),
             glass: Color32::from_rgba_unmultiplied(38, 40, 48, 200),
             glass_solid: n(17.0),
-            glass_edge: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
             glow: pr(60.0),
             dark,
         }
@@ -447,7 +444,6 @@ fn build(dark: bool, hue: f64, chroma_primary: f64) -> Palette {
             on_primary_container: pr(16.0),
             glass: Color32::from_rgba_unmultiplied(255, 255, 255, 205),
             glass_solid: n(100.0),
-            glass_edge: Color32::from_black_alpha(12),
             glow: pr(72.0),
             dark,
         }

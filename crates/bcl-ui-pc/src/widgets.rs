@@ -21,6 +21,12 @@ const CARD_PAD_I8: i8 = 14;
 const CARD_SHADOW_SPREAD: f32 = 12.0;
 /// 卡片投影的纵向偏移。
 const CARD_SHADOW_OFFSET: f32 = 2.0;
+/// 投影内圈往卡片内部收多少像素。
+///
+/// 填充网格最外圈是 `alpha = 0` 的羽化环（[`FEATHER`]），边缘那 1px 抗锯齿像素
+/// 只有把阴影垫在下面，颜色才能从填充平顺过渡到阴影；否则它会直接压在页面底色上，
+/// 比两侧都亮，形成一条沿卡片四周、越过圆角的细亮缝。
+const SHADOW_INNER_INSET: f32 = 2.0;
 
 // ---------------------------------------------------------------------------
 // 连续圆角
@@ -227,9 +233,12 @@ pub fn squircle_stroke(
 /// 环带网格把 alpha 交给顶点插值：内圈给实色、外圈给透明，
 /// 衰减完全连续，最外圈正好收在 0，不会留下任何边界。
 ///
-/// **只画 rect 之外**：内圈就是 rect 本身，中心不填充。否则阴影会把自身内部
-/// （以及被裁剪到可视区外的部分）也压暗一层基础 alpha —— 窗口场景下会在
-/// 页面外边距露出一条平色带，卡片在滚动区边缘也会渗出硬边。
+/// **只画 rect 之外**：中心不填充，否则阴影会把自身内部也压暗一层基础 alpha ——
+/// 窗口场景下会在页面外边距露出一条平色带，卡片在滚动区边缘也会渗出硬边。
+///
+/// 但内圈必须**压到 rect 里面**再开始（见 [`SHADOW_INNER_INSET`]）：填充最外圈是
+/// 透明的羽化环，如果阴影刚好从 rect 起算，那 1px 抗锯齿像素底下就没有阴影，
+/// 颜色会亮过卡片和阴影两侧，形成一条越过圆角的细亮缝。
 ///
 /// `layers` 现在只作为环带数量（采样密度）使用。
 pub fn shadow_shape(
@@ -250,12 +259,20 @@ pub fn shadow_shape(
     // 5~6 条环带已经看不出折线，再多的顶点也不会有可见收益
     let bands = layers.clamp(3, 8);
     let round = radius > 0.5;
-    let rings: Vec<Vec<Pos2>> = (0..=bands)
+    // 内圈起点收进填充内部：填充边缘那 1px 抗锯齿像素因此落在阴影之上，
+    // 亮度单调下降（填充 → 阴影 → 底色），不会冒出一条比两侧都亮的缝。
+    // 收进去的这一圈仍是满强度，所以卡片外面看到的衰减曲线跟以前完全一样。
+    let inset = SHADOW_INNER_INSET
+        .min(rect.width() / 2.0)
+        .min(rect.height() / 2.0);
+    // 每圈带上它到 rect 的距离：alpha 按距离算而不是按圈号算，
+    // 否则内圈一往里收，贴边那一圈就跟着变淡，卡片会显得“浮不起来”。
+    let rings: Vec<(f32, Vec<Pos2>)> = (0..=bands)
         .map(|k| {
             let t = k as f32 / bands as f32;
-            let grow = spread * t;
+            let grow = -inset + (spread + inset) * t;
             let r = rect.expand(grow).translate(Vec2::new(0.0, offset_y * t));
-            if round {
+            let pts = if round {
                 squircle_points(r, radius + grow)
             } else {
                 vec![
@@ -264,22 +281,23 @@ pub fn shadow_shape(
                     r.right_bottom(),
                     r.left_bottom(),
                 ]
-            }
+            };
+            (grow, pts)
         })
         .collect();
 
     // 二次衰减：贴边最深，向外平滑收敛到 0（比线性更接近真实投影）
-    let color_at = |t: f32| {
-        let f = 1.0 - t;
+    let color_at = |grow: f32| {
+        let f = 1.0 - (grow / spread).clamp(0.0, 1.0);
         let a = (base * f * f).round().clamp(0.0, 255.0) as u8;
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
     };
 
-    let n = rings[0].len();
+    let n = rings[0].1.len();
     let mut mesh = Mesh::default();
     mesh.vertices.reserve(n * (bands + 1));
-    for (k, pts) in rings.iter().enumerate() {
-        let c = color_at(k as f32 / bands as f32);
+    for (grow, pts) in &rings {
+        let c = color_at(*grow);
         for pos in pts {
             mesh.vertices.push(Vertex {
                 pos: *pos,
@@ -569,17 +587,36 @@ pub fn pane<R>(
     resp
 }
 
-/// 给圆角面板补一条向内收的描边。
+/// 给圆角面板补一条向内收的细描边（只用于卡片类面板）。
 ///
 /// 描边收进 0.5px 后完全落在面板内部，不会碰到页面裁剪边界，
 /// 因此右侧和底部也能完整显示；形状与填充一样走超椭圆。
+///
+/// 线宽固定为**正好 1 个物理像素**，并把几何吸附到物理像素边界。
+/// 描边的色量只有 1 个像素那么多，它落在哪里决定了它看不看得见：
+/// 中心正好卡在像素边界上（如 `[1043.0, 1044.0]`），一个像素被整格涂满，
+/// 就显出一道硬线；中心落在像素中间，就被均分成两个半格，淡到看不见。
+/// 同一个面板左右两边的子像素相位本来就不可能一样，不吸附就会出现
+/// 「只有一边有线」，所以这里统一对齐，四边深浅才一致。
+///
+/// 液态玻璃浮层（顶栏、底部 sheet）**不走这里**，它们完全不画描边，
+/// 因为那里任何一点可见的边都会被当成多余的线，见 [`glass`]。
 pub fn outline(ui: &egui::Ui, rect: egui::Rect, radius: f32, color: Color32) {
+    let ppp = ui.ctx().pixels_per_point();
+    let px = 1.0 / ppp;
+    // 边界吸到物理像素格点上，描边中心（边界再向内 1px）就必然落在像素边界。
+    // 偏差不到半个物理像素，肉眼看不出面板与内容之间的相对位移。
+    let snap = |v: f32| (v * ppp).round() * px;
+    let aligned = egui::Rect::from_min_max(
+        egui::pos2(snap(rect.min.x), snap(rect.min.y)),
+        egui::pos2(snap(rect.max.x), snap(rect.max.y)),
+    );
     // 贴近滚动区边缘时描边一起淡出，否则卡片被裁断处会留下一条硬轮廓
     squircle_stroke(
         ui.painter(),
-        rect.shrink(0.5),
-        radius - 0.5,
-        1.0,
+        aligned.shrink(px * 0.5),
+        (radius - px * 0.5).max(0.0),
+        px,
         color.gamma_multiply(edge_alpha(rect)),
     );
 }
@@ -731,10 +768,14 @@ pub fn card_titled_flat<R>(
     })
 }
 
-/// 液态玻璃浮层：不透明玻璃填充 + 细高光边。
+/// 液态玻璃浮层：不透明玻璃填充。
 ///
 /// 不能用 `Shape::convex_polygon` 画圆角矩形（egui 三角化会画出楔形补集），
 /// 也不能用半透明填充盖在有内容的区域上（没有背景模糊会透字）。
+///
+/// **不画描边**：玻璃边色在浅色下只有 4.7% 黑，本意是造一层若有若无的高光，
+/// 但抗锯齿总会把这点色量压进某个整像素，最终效果是面板某一条边上凭空
+/// 多出一道竖线。玻璃浮层靠填充与底色的亮度差已经足够分层，不需要描边。
 pub fn glass<R>(
     ui: &mut egui::Ui,
     p: Palette,
@@ -749,7 +790,6 @@ pub fn glass<R>(
     let rect = resp.response.rect;
     ui.painter()
         .set(idx_bg, squircle_shape(rect, radius, p.glass_solid));
-    outline(ui, rect, radius, p.glass_edge);
     resp
 }
 
@@ -1018,7 +1058,8 @@ pub fn state_dot(ui: &mut egui::Ui, p: Palette, active: bool, label: &str) {
 
 /// 固定尺寸的液态玻璃面板。
 ///
-/// 与 [`glass`] 一样先占位再回填超椭圆，保证形状与内容顺序正确。
+/// 与 [`glass`] 一样先占位再回填超椭圆，保证形状与内容顺序正确；
+/// 同样不画描边，理由见 [`glass`]。
 pub fn glass_sized<R>(
     ui: &mut egui::Ui,
     p: Palette,
@@ -1040,7 +1081,6 @@ pub fn glass_sized<R>(
     let rect = resp.response.rect;
     ui.painter()
         .set(idx_bg, squircle_shape(rect, radius, p.glass));
-    outline(ui, rect, radius, p.glass_edge);
     resp.inner
 }
 
