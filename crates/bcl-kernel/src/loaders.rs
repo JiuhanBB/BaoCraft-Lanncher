@@ -679,11 +679,14 @@ pub fn optifine_installer_jar_valid(jar: &Path) -> bool {
     z.by_name("META-INF/MANIFEST.MF").is_ok() && z.by_name("optifine/Installer.class").is_ok()
 }
 
-/// 尝试用安装器自带的 `optifine.Installer` 静默安装 1.14+ OptiFine。
+/// 尝试用安装器自带的 `optifine.Installer` 静默安装 1.14+ OptiFine（仅 Unix）。
 ///
 /// 返回 `Ok(Some(id))` = 成功且产物已验证；`Ok(None)` = 未成功（调用方
 /// 回退到手动提示）。所有失败路径都会清理临时目录与半成品版本，
 /// 不留垃圾。
+///
+/// Windows 侧没有 junction，走 [`try_headless_optifine`] 的 `not(unix)` 版本。
+#[cfg(unix)]
 fn try_headless_optifine(
     java: Option<&Path>,
     jar: &Path,
@@ -706,17 +709,7 @@ fn try_headless_optifine(
     let _ = std::fs::remove_dir_all(&home);
     crate::util::create_dir_all(&home)?;
     let link = home.join(".minecraft");
-    #[cfg(unix)]
-    {
-        if std::os::unix::fs::symlink(crate::paths::PATHS.game.as_path(), &link).is_err() {
-            let _ = std::fs::remove_dir_all(&home);
-            return Ok(None);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows 上用 junction 较复杂，保守跳过静默安装
-        let _ = link;
+    if std::os::unix::fs::symlink(crate::paths::PATHS.game.as_path(), &link).is_err() {
         let _ = std::fs::remove_dir_all(&home);
         return Ok(None);
     }
@@ -784,6 +777,25 @@ fn try_headless_optifine(
     }
     log::info!("OptiFine 静默安装成功：{expected_id}");
     Ok(Some(expected_id))
+}
+
+/// Windows 上暂时没有 junction，安装器无法把 `user.home/.minecraft`
+/// 指到 BCL 的游戏目录，直接回退到手动安装提示。
+///
+/// 之前是在 Unix 实现里提前 `return Ok(None)`，导致后面整段变成
+/// 不可达代码（同时压住了一堆"未使用变量"警告）。
+#[cfg(not(unix))]
+fn try_headless_optifine(
+    java: Option<&Path>,
+    jar: &Path,
+    root_mc: &str,
+    version: &str,
+    task: &Task,
+    _cancel: &CancelToken,
+) -> Result<Option<String>> {
+    let _ = (java, jar, root_mc, version, task);
+    log::info!("当前平台未实现 OptiFine 静默安装，回退手动安装");
+    Ok(None)
 }
 
 /// 安装 OptiFine（方式 B：生成 launchwrapper + tweakClass 的版本 JSON）。
