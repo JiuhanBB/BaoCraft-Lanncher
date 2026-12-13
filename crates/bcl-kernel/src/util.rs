@@ -306,17 +306,16 @@ pub fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
 pub fn file_url_to_path(text: &str) -> Option<std::path::PathBuf> {
     let t = text.trim().trim_matches('"');
     let rest = t.strip_prefix("file:///")?;
-    // file:///tmp/x 的第三个斜杠是根目录，rest 是 "tmp/x"，要补回前导 /
-    let rest = format!("/{rest}");
-    // 百分号解码
-    let mut bytes = Vec::new();
+    // 百分号解码。必须**先解码再补根**：Windows 的 `file:///C:/x` 解码后
+    // 自带盘符，若提前补成 `/C:/x`，会被当成"当前盘根下的 C: 目录"，
+    // `is_file()` 恒为 false（从浏览器拖文件进启动器就静默失败）。
+    let mut bytes = Vec::with_capacity(rest.len());
     let raw = rest.as_bytes();
     let mut i = 0;
     while i < raw.len() {
         if raw[i] == b'%' && i + 2 < raw.len() {
-            let hex = &rest[i + 1..i + 3];
-            if let Ok(v) = u8::from_str_radix(hex, 16) {
-                bytes.push(v);
+            if let (Some(hi), Some(lo)) = (hex_digit(raw[i + 1]), hex_digit(raw[i + 2])) {
+                bytes.push((hi << 4) | lo);
                 i += 3;
                 continue;
             }
@@ -324,9 +323,27 @@ pub fn file_url_to_path(text: &str) -> Option<std::path::PathBuf> {
         bytes.push(raw[i]);
         i += 1;
     }
-    let path = String::from_utf8_lossy(&bytes);
-    let p = std::path::PathBuf::from(path.as_ref());
+    let decoded = String::from_utf8_lossy(&bytes);
+    let d = decoded.as_bytes();
+    // POSIX 的 `file:///tmp/x` 的根在 URL 里已经吃掉了，要补回前导 `/`。
+    let has_drive = d.len() >= 2 && d[0].is_ascii_alphabetic() && d[1] == b':';
+    let path = if has_drive {
+        decoded.into_owned()
+    } else {
+        format!("/{decoded}")
+    };
+    let p = std::path::PathBuf::from(path);
     p.is_file().then_some(p)
+}
+
+/// 十六进制数字转值（只认 ASCII，非 ASCII 不当成转义）。
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// 系统诊断信息（PCL `FeedbackInfo` 的等价物），用于反馈时写进日志。
@@ -465,9 +482,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("我的 mod.jar");
         std::fs::write(&file, b"x").unwrap();
+        // 标准 file URL 一律用正斜杠：Windows 是 file:///C:/...，POSIX 是 file:///tmp/...
         let encoded = format!(
             "file:///{}/%E6%88%91%E7%9A%84%20mod.jar",
-            dir.to_string_lossy().trim_start_matches('/')
+            dir.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
         );
         assert_eq!(file_url_to_path(&encoded), Some(file));
         assert_eq!(file_url_to_path("not-a-url"), None);
