@@ -251,7 +251,7 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 fn stats(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     let online = app.server_states.values().filter(|s| s.is_some()).count();
     let items = [
-        ("实例", format!("{}", app.instances.len()), p.primary),
+        ("版本", format!("{}", app.instances.len()), p.primary),
         ("Java", format!("{}", app.java_list.len()), p.success),
         ("模组", format!("{}", app.mods.len()), p.warning),
         (
@@ -271,6 +271,10 @@ fn stats(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         .unwrap_or(max_per_row);
     let tile_w = (total_w - gap * (per_row as f32 - 1.0)) / per_row as f32;
 
+    // 四宫格的横缝和竖缝必须是同一个值：外层 top_down 自带 8px 行间距，
+    // 会叠在 add_space(gap) 上，让竖缝变成 gap + 8。
+    let spacing_y = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
     for (row, chunk) in items.chunks(per_row).enumerate() {
         // 行间距只加在行与行之间，末尾不再多留，
         // 保证与下一个大圆角布局的间隔和别处一致
@@ -288,6 +292,8 @@ fn stats(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         });
     }
+    // 只影响这组磁贴，不能泄露给后续卡片
+    ui.spacing_mut().item_spacing.y = spacing_y;
 }
 
 fn live(app: &mut App, ui: &mut egui::Ui, p: Palette) {

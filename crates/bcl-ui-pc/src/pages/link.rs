@@ -207,9 +207,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                                     if server_row(ui, p, entry, status, selected, row_w).clicked() {
                                         picked = Some(idx);
                                     }
-                                    if widgets::small_button(ui, p, "移除", p.danger, 24.0)
-                                        .clicked()
-                                    {
+                                    if widgets::small_button(ui, p, "移除", p.danger).clicked() {
                                         removed = Some(idx);
                                     }
                                 });

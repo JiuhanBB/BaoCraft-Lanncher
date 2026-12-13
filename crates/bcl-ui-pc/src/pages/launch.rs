@@ -110,7 +110,7 @@ fn hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         );
         let btn_rect = egui::Rect::from_center_size(
             egui::pos2(row.right() - btn_w / 2.0, row.center().y),
-            Vec2::new(btn_w, 44.0),
+            Vec2::new(btn_w, theme::BTN_H_LG),
         );
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -139,7 +139,8 @@ fn compact_hero(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         let btn_w = 166.0;
         let left_w = (width - btn_w - theme::PAGE_GAP).max(120.0);
 
-        let (row, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), egui::Sense::hover());
+        let (row, _) =
+            ui.allocate_exact_size(Vec2::new(width, theme::BTN_H_LG), egui::Sense::hover());
         let left_rect =
             egui::Rect::from_min_max(row.min, egui::pos2(row.left() + left_w, row.bottom()));
         let btn_rect =
@@ -195,12 +196,14 @@ fn version_picker(app: &mut App, ui: &mut egui::Ui, p: Palette, width: f32) {
     let current = app
         .current_instance()
         .map(|i| i.display_name())
-        .unwrap_or_else(|| "（没有可用的版本）".to_string());
+        .unwrap_or_else(|| "（暂无版本）".to_string());
 
     let mut picked: Option<usize> = None;
     let combo = widgets::combo(p, "instance-select")
         .selected_text(RichText::new(current).size(FONT_BODY).color(p.text))
         .width(width)
+        // 与同一行的启动按钮（44px）等高，避免一行里两个控件高矮不齐
+        .height(44.0)
         .show_ui(ui, |ui| {
             for (idx, inst) in app.instances.iter().enumerate() {
                 let label = format!(
@@ -399,7 +402,7 @@ fn account_section(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.horizontal_wrapped(|ui| {
         let resp = widgets::text_input(ui, p, &mut app.login_name, "输入玩家名", 140.0);
         let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if widgets::ghost_button_h(ui, p, "离线登录", 36.0).clicked() || submit {
+        if widgets::ghost_button(ui, p, "离线登录").clicked() || submit {
             let name = app.login_name.clone();
             app.login_offline(&name);
         }
@@ -428,8 +431,7 @@ fn account_section(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         }
 
-        if app.ms_device.is_none()
-            && widgets::small_button(ui, p, "微软登录", p.primary, 26.0).clicked()
+        if app.ms_device.is_none() && widgets::small_button(ui, p, "微软登录", p.primary).clicked()
         {
             app.start_ms_login();
         }
@@ -548,6 +550,38 @@ fn server_section(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     );
 }
 
+/// 皮肤预览：从皮肤纹理里裁出头部正面与躯干正面拼成一个人形。
+///
+/// 之前是直接 `Image::new(tex)` 把整张 64×64 纹理缩放出来，屏幕上只是
+/// 一片五颜六色的方块拼贴，看不出是皮肤。头部 (8,8)-(16,16) 与躯干
+/// (20,20)-(28,32) 在 64×32 与 64×64 两种格式里位置相同，不必区分。
+fn skin_preview(ui: &mut egui::Ui, tex: &egui::TextureHandle) {
+    let w = 40.0;
+    let head_h = w;
+    let body_h = w * 1.5;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, head_h + body_h), egui::Sense::hover());
+
+    // uv 是相对纹理尺寸的归一化坐标，64×32 老格式的 y 分母不同
+    let size = tex.size_vec2();
+    let (tw, th) = (size.x.max(1.0), size.y.max(1.0));
+    let uv = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        egui::Rect::from_min_max(egui::pos2(x0 / tw, y0 / th), egui::pos2(x1 / tw, y1 / th))
+    };
+    let painter = ui.painter();
+    painter.image(
+        tex.id(),
+        egui::Rect::from_min_size(rect.min, Vec2::new(w, head_h)),
+        uv(8.0, 8.0, 16.0, 16.0),
+        egui::Color32::WHITE,
+    );
+    painter.image(
+        tex.id(),
+        egui::Rect::from_min_size(rect.min + Vec2::new(0.0, head_h), Vec2::new(w, body_h)),
+        uv(20.0, 20.0, 28.0, 32.0),
+        egui::Color32::WHITE,
+    );
+}
+
 fn skin_section(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     ui.label(
         RichText::new("当前皮肤")
@@ -559,12 +593,7 @@ fn skin_section(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     let local = app.settings.get_string("LaunchLocalSkin");
     ui.horizontal(|ui| {
         if let Some(tex) = &app.skin_body_texture {
-            // 2D 平铺预览：Minecraft 皮肤是 64×64，正面上半身是 (8,8)-(24,24)
-            ui.add(
-                egui::Image::new(tex)
-                    .fit_to_exact_size(Vec2::splat(56.0))
-                    .corner_radius(8),
-            );
+            skin_preview(ui, tex);
             ui.add_space(SPACE_12);
         }
         ui.vertical(|ui| {
@@ -577,11 +606,11 @@ fn skin_section(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             );
             ui.add_space(SPACE_8);
             ui.horizontal(|ui| {
-                if widgets::small_button(ui, p, "导入皮肤", p.primary, 24.0).clicked() {
+                if widgets::small_button(ui, p, "导入皮肤", p.primary).clicked() {
                     app.pick_local_skin();
                 }
                 if !local.is_empty()
-                    && widgets::small_button(ui, p, "清除本地皮肤", p.text_dim, 24.0).clicked()
+                    && widgets::small_button(ui, p, "清除本地皮肤", p.text_dim).clicked()
                 {
                     app.clear_local_skin();
                 }
@@ -657,7 +686,7 @@ fn log_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 widgets::chip(ui, p, "运行中", p.success);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::small_button(ui, p, "清空", p.text_dim, 26.0).clicked() {
+                if widgets::small_button(ui, p, "清空", p.text_dim).clicked() {
                     app.log.clear();
                 }
                 if widgets::ghost_button(ui, p, "分析日志").clicked() {
@@ -704,7 +733,7 @@ fn tabbed(app: &mut App, ui: &mut egui::Ui, p: Palette, height: f32) {
                                     .color(p.text_faint),
                             );
                         } else {
-                            if widgets::small_button(ui, p, "清空", p.text_dim, 26.0).clicked() {
+                            if widgets::small_button(ui, p, "清空", p.text_dim).clicked() {
                                 app.log.clear();
                             }
                             if widgets::ghost_button(ui, p, "分析日志").clicked() {

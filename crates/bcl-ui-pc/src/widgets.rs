@@ -950,24 +950,31 @@ pub fn version_combo(
     suggestions: &[String],
     width: f32,
 ) -> Response {
-    let input_resp = text_input(ui, p, value, hint, width);
+    // 右侧给箭头留 20px，长 hint 不会抵到箭头上
+    let (input_resp, input_rect) = text_input_with_frame(ui, p, value, hint, width, 20.0);
     let popup_id = egui::Id::unique(("bcl-version-combo", id));
     let mut open = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(popup_id).unwrap_or(false));
 
     // text_input 已把光标推进到输入框末尾；这里把箭头叠在输入框右缘，
-    // 命中区保持合理尺寸，但不改变输入框本身的宽度和布局节奏。
-    let input_rect = input_resp.rect;
-    let arrow_rect = egui::Rect::from_center_size(
-        egui::pos2(input_rect.right() - 12.0, input_rect.center().y),
-        egui::Vec2::new(22.0, input_rect.height()),
+    // 命中区铺满右侧留白（不是只中间一小条），但不改变输入框本身的布局节奏。
+    let arrow_rect = egui::Rect::from_min_max(
+        egui::pos2(input_rect.right() - 28.0, input_rect.top()),
+        egui::pos2(input_rect.right(), input_rect.bottom()),
     );
     let arrow_resp = ui.interact(arrow_rect, popup_id.with("arrow"), egui::Sense::click());
     if arrow_resp.clicked() {
         open = !open;
         ui.ctx().data_mut(|d| d.insert_temp(popup_id, open));
         ui.ctx().request_repaint();
+    }
+
+    // 没有候选时箭头不能停在"已展开"：弹层不会出现，也没有别的地方会关它，
+    // 否则箭头会一直朝上，等候选回来时又突然弹出来。
+    if open && suggestions.is_empty() {
+        open = false;
+        ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
     }
 
     if open && !suggestions.is_empty() {
@@ -1021,19 +1028,24 @@ pub fn version_combo(
         }
     }
 
-    // 折线箭头：纯矢量，不依赖任何字体符号。
-    let c = egui::pos2(
-        input_rect.right() - 12.0,
-        input_rect.center().y + if open { -1.0 } else { 1.0 },
-    );
-    let s = 4.0;
+    // 折线箭头：与 [`combo`] 保持完全一致的几何与配色，纯矢量不依赖字体符号。
+    let c = egui::pos2(input_rect.right() - 15.0, input_rect.center().y);
+    let s = 4.6;
+    let dir = if open { -1.0 } else { 1.0 };
     ui.painter().add(egui::Shape::line(
         vec![
-            egui::pos2(c.x - s, c.y),
-            egui::pos2(c.x, c.y + s * if open { -1.0 } else { 1.0 }),
-            egui::pos2(c.x + s, c.y),
+            egui::pos2(c.x - s, c.y - s * 0.45 * dir),
+            egui::pos2(c.x, c.y + s * 0.45 * dir),
+            egui::pos2(c.x + s, c.y - s * 0.45 * dir),
         ],
-        Stroke::new(1.4, p.text_dim),
+        Stroke::new(
+            1.4,
+            if arrow_resp.hovered() {
+                p.text
+            } else {
+                p.text_faint
+            },
+        ),
     ));
 
     input_resp
@@ -1140,7 +1152,7 @@ pub fn combo(p: Palette, id: &'static str) -> Combo {
         p,
         selected: egui::WidgetText::from(""),
         width: None,
-        height: 36.0,
+        height: theme::BTN_H,
     }
 }
 
@@ -1152,6 +1164,12 @@ impl Combo {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// 覆盖默认高度（默认 [`theme::BTN_H`]）。只在确实需要与输入框等高度时用。
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
         self
     }
 
@@ -1288,7 +1306,7 @@ pub fn combo_item(
 ) -> Response {
     let wt: egui::WidgetText = text.into();
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, theme::BTN_H_SM), Sense::click());
     let (hover, press) = hover_press(ui, &resp);
 
     let bg = if selected {
@@ -1306,7 +1324,7 @@ pub fn combo_item(
     let galley = truncated_galley(
         ui,
         wt.text(),
-        egui::FontId::proportional(12.5),
+        egui::FontId::proportional(theme::FONT_BODY),
         color,
         (width - 40.0).max(16.0),
     );
@@ -1352,58 +1370,6 @@ pub fn row<R>(
     if border.a() > 0 {
         squircle_stroke(ui.painter(), rect.shrink(0.5), radius - 0.5, 1.0, border);
     }
-    resp
-}
-
-/// 页签 / 过滤器 / 标签按钮：超椭圆底，选中用主色浅底 + 主色字。
-///
-/// `size.x <= 0` 表示按文字宽度自适应；`border` 传透明则无描边。
-pub fn tab_button(
-    ui: &mut egui::Ui,
-    p: Palette,
-    label: &str,
-    selected: bool,
-    size: Vec2,
-    font_size: f32,
-    border: Color32,
-) -> Response {
-    let color = if selected { p.primary } else { p.text_dim };
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::FontId::proportional(font_size),
-        color,
-    );
-    let w = if size.x > 0.0 {
-        size.x
-    } else {
-        galley.size().x + 20.0
-    };
-    let h = size.y.max(galley.size().y + 8.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let (hover, press) = hover_press(ui, &resp);
-    let draw = rect.shrink(press);
-
-    let bg = if selected {
-        p.primary_bg
-    } else if hover > 0.01 {
-        p.card_hover.gamma_multiply(hover)
-    } else {
-        Color32::TRANSPARENT
-    };
-    if bg.a() > 0 {
-        squircle(ui.painter(), draw, theme::SQUIRCLE_BUTTON, bg);
-    }
-    if border.a() > 0 {
-        squircle_stroke(
-            ui.painter(),
-            draw.shrink(0.5),
-            theme::SQUIRCLE_BUTTON - 0.5,
-            1.0,
-            border,
-        );
-    }
-    ui.painter()
-        .galley(draw.center() - galley.size() / 2.0, galley, color);
     resp
 }
 
@@ -1483,6 +1449,24 @@ pub fn kv_row(ui: &mut egui::Ui, p: Palette, key: &str, value: &str) {
 /// 读起来是"这里还没内容"，而不是"界面坏了"。
 pub fn empty_state_icon(ui: &mut egui::Ui, p: Palette, icon: Icon, text: &str) {
     ui.add_space(28.0);
+    empty_state_body(ui, p, icon, text);
+    ui.add_space(28.0);
+}
+
+/// 空状态（在剩余高度内垂直居中）。
+///
+/// 两栏页面里的空白面板动辄几百像素高，内容贴着顶部会让人觉得"还没渲染完"，
+/// 这里按剩余可用高度算上边距，把图标 + 文案整体放到视觉中心。
+/// 只在确定没有后续内容时使用（居中依赖 `available_height`）。
+pub fn empty_state_icon_fill(ui: &mut egui::Ui, p: Palette, icon: Icon, text: &str) {
+    // 图标 44 + 间隔 10 + 一行正文（按 22 估高）
+    const BLOCK_H: f32 = 44.0 + 10.0 + 22.0;
+    let free = ui.available_height() - BLOCK_H;
+    ui.add_space((free * 0.5).max(28.0));
+    empty_state_body(ui, p, icon, text);
+}
+
+fn empty_state_body(ui: &mut egui::Ui, p: Palette, icon: Icon, text: &str) {
     ui.vertical_centered(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
         // 用主色的淡底而不是灰底：空状态是页面里唯一的"颜色焦点"，
@@ -1497,7 +1481,6 @@ pub fn empty_state_icon(ui: &mut egui::Ui, p: Palette, icon: Icon, text: &str) {
         ui.add_space(10.0);
         ui.label(RichText::new(text).size(theme::FONT_BODY).color(p.text_dim));
     });
-    ui.add_space(28.0);
 }
 
 /// 空状态（默认图标）。
@@ -1735,10 +1718,12 @@ fn paint_button(
         ButtonKind::Danger => (p.danger.gamma_multiply(0.14), p.danger),
     };
 
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), egui::FontId::proportional(14.0), fg0);
-    let pad = Vec2::new(18.0, 0.0);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(theme::BTN_FONT),
+        fg0,
+    );
+    let pad = Vec2::new(theme::BTN_PAD_X, 0.0);
     let size = Vec2::new(galley.size().x + pad.x * 2.0, height);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
 
@@ -1751,7 +1736,7 @@ fn paint_button(
         );
         let dim = ui.painter().layout_no_wrap(
             label.to_string(),
-            egui::FontId::proportional(14.0),
+            egui::FontId::proportional(theme::BTN_FONT),
             p.text_faint,
         );
         ui.painter()
@@ -1818,7 +1803,7 @@ fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
 
 /// 主按钮（实心）。
 pub fn primary_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
-    paint_button(ui, p, text, ButtonKind::Filled, true, 36.0)
+    paint_button(ui, p, text, ButtonKind::Filled, true, theme::BTN_H)
 }
 
 /// 主按钮（可控启用态）。
@@ -1828,47 +1813,36 @@ pub fn primary_button_enabled(
     text: &str,
     enabled: bool,
 ) -> Response {
-    paint_button(ui, p, text, ButtonKind::Filled, enabled, 36.0)
+    paint_button(ui, p, text, ButtonKind::Filled, enabled, theme::BTN_H)
 }
 
-/// 次要按钮（色调）。
+/// 次要按钮（色调）。与主按钮等高，并排时不会一高一矮。
 pub fn ghost_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
-    paint_button(ui, p, text, ButtonKind::Tonal, true, 32.0)
-}
-
-/// 次要按钮（自定义高度，用于和 36px 输入框并排对齐）。
-pub fn ghost_button_h(ui: &mut egui::Ui, p: Palette, text: &str, height: f32) -> Response {
-    paint_button(ui, p, text, ButtonKind::Tonal, true, height)
+    paint_button(ui, p, text, ButtonKind::Tonal, true, theme::BTN_H)
 }
 
 /// 纯文字按钮。
 pub fn text_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
-    paint_button(ui, p, text, ButtonKind::Plain, true, 28.0)
+    paint_button(ui, p, text, ButtonKind::Plain, true, theme::BTN_H_SM)
 }
 
 /// 大号主按钮（启动页主操作 / 详情页主操作）。
 pub fn primary_button_large(ui: &mut egui::Ui, p: Palette, text: &str, enabled: bool) -> Response {
-    paint_button(ui, p, text, ButtonKind::Filled, enabled, 44.0)
+    paint_button(ui, p, text, ButtonKind::Filled, enabled, theme::BTN_H_LG)
 }
 
 /// 行内小按钮：列表行操作、卡片右上角等。
 ///
-/// 字号固定 11.5，颜色由调用方给（普通操作传 text_dim，危险操作传 danger）。
-pub fn small_button(
-    ui: &mut egui::Ui,
-    _p: Palette,
-    text: &str,
-    color: Color32,
-    height: f32,
-) -> Response {
-    // 命中区域下限 28px：部分调用方传 24，桌面鼠标也容易点空。
-    let height = height.max(28.0);
+/// 高度固定 [`theme::BTN_H_SM`]，字号固定 [`theme::FONT_CAPTION`]；
+/// 颜色由调用方给（普通操作传 text_dim，危险操作传 danger）。
+pub fn small_button(ui: &mut egui::Ui, _p: Palette, text: &str, color: Color32) -> Response {
+    let height = theme::BTN_H_SM;
     let galley = ui.painter().layout_no_wrap(
         text.to_string(),
         egui::FontId::proportional(theme::FONT_CAPTION),
         color,
     );
-    let size = Vec2::new(galley.size().x + 16.0, height);
+    let size = Vec2::new(galley.size().x + theme::BTN_PAD_X_SM * 2.0, height);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let (hover, press) = hover_press(ui, &resp);
     let draw = rect.shrink(press);
@@ -1891,10 +1865,11 @@ pub fn small_button(
 /// 选中态用主色淡底 + 主色文字，未选中时只在悬停/按下出现底色，
 /// 选中切换走 MOTION_BASE，和导航项是同一节奏。
 pub fn seg_button(ui: &mut egui::Ui, p: Palette, label: &str, selected: bool) -> Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), egui::FontId::proportional(12.5), p.text);
-    let size = Vec2::new(galley.size().x + 26.0, 30.0);
+    let font = egui::FontId::proportional(theme::BTN_FONT);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), p.text);
+    let size = Vec2::new(galley.size().x + theme::BTN_PAD_X_SM * 2.0, theme::TAB_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let (hover, press) = hover_press(ui, &resp);
     let sel = ui
@@ -1925,18 +1900,9 @@ pub fn seg_button(ui: &mut egui::Ui, p: Palette, label: &str, selected: bool) ->
     let color = blend(p.text_dim, p.primary, sel);
     ui.painter().galley(
         draw.center() - galley.size() / 2.0,
-        ui.painter()
-            .layout_no_wrap(label.to_string(), egui::FontId::proportional(12.5), color),
+        ui.painter().layout_no_wrap(label.to_string(), font, color),
         color,
     );
-    if sel > 0.02 {
-        // 选中项右下角一个很小的主色圆点，扫视时更容易定位
-        ui.painter().circle_filled(
-            Pos2::new(draw.right() - 8.0, draw.top() + 8.0),
-            1.8,
-            p.primary.gamma_multiply(sel),
-        );
-    }
     resp
 }
 
@@ -1944,10 +1910,10 @@ pub fn seg_button(ui: &mut egui::Ui, p: Palette, label: &str, selected: bool) ->
 pub fn on_primary_button(ui: &mut egui::Ui, p: Palette, text: &str, enabled: bool) -> Response {
     let galley = ui.painter().layout_no_wrap(
         text.to_string(),
-        egui::FontId::proportional(14.0),
+        egui::FontId::proportional(theme::BTN_FONT),
         Color32::WHITE,
     );
-    let size = Vec2::new(galley.size().x + 36.0, 36.0);
+    let size = Vec2::new(galley.size().x + theme::BTN_PAD_X * 2.0, theme::BTN_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
 
     let (hover, press) = hover_press(ui, &resp);
@@ -1979,9 +1945,9 @@ fn painter_fill(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32)
     squircle(painter, rect, radius, fill);
 }
 
-/// 危险操作按钮。
+/// 危险操作按钮。与主按钮 / 次要按钮同高（以前单独写 32，并排时矮一截）。
 pub fn danger_button(ui: &mut egui::Ui, p: Palette, text: &str) -> Response {
-    paint_button(ui, p, text, ButtonKind::Danger, true, 32.0)
+    paint_button(ui, p, text, ButtonKind::Danger, true, theme::BTN_H)
 }
 
 // ---------------------------------------------------------------------------
@@ -1996,7 +1962,23 @@ pub fn text_input(
     hint: &str,
     width: f32,
 ) -> Response {
-    let height = 36.0;
+    text_input_with_frame(ui, p, value, hint, width, 0.0).0
+}
+
+/// 同 [`text_input`]，额外返回输入框的**外框**，并可在右侧预留图标位置。
+///
+/// [`text_input`] 返回的 `Response.rect` 是内部 `TextEdit` 的矩形（左右各内缩
+/// 12px、上下各内缩 7px）：直接拿它当外框往右缘叠图标，图标会整体往里偏
+/// 一截，命中区也只有 22px 高。要叠图标就用本函数返回的外框。
+pub fn text_input_with_frame(
+    ui: &mut egui::Ui,
+    p: Palette,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    right_reserve: f32,
+) -> (Response, Rect) {
+    let height = theme::BTN_H;
     let (rect, bg_resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
 
     let fill = if bg_resp.hovered() {
@@ -2008,7 +1990,10 @@ pub fn text_input(
     ui.painter()
         .set(idx_bg, squircle_shape(rect, theme::SQUIRCLE_ITEM, fill));
 
-    let inner = rect.shrink2(Vec2::new(12.0, 7.0));
+    let inner = Rect::from_min_max(
+        Pos2::new(rect.left() + 12.0, rect.top() + 7.0),
+        Pos2::new(rect.right() - 12.0 - right_reserve, rect.bottom() - 7.0),
+    );
     let resp = ui.put(
         inner,
         egui::TextEdit::singleline(value)
@@ -2020,12 +2005,13 @@ pub fn text_input(
     // 实际间距变成 `item_spacing - 12`（默认 8 时会直接压进输入框）。
     // 这里把光标推进到输入框实际占位的末尾。
     ui.advance_cursor_after_rect(rect);
-    resp
+    (resp, rect)
 }
 
 /// iOS 风格固定搜索栏。
 pub fn search_bar(ui: &mut egui::Ui, p: Palette, text: &mut String, hint: &str) -> Response {
-    let height = 38.0;
+    // 与按钮、输入框同高：搜索栏旁边经常并排一个按钮，38 会差 2px
+    let height = theme::BTN_H;
     let width = ui.available_width().min(420.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
 
@@ -2062,7 +2048,7 @@ pub fn search_field(
     hint: &str,
     width: f32,
 ) -> Response {
-    let height = 34.0;
+    let height = theme::BTN_H;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     squircle(ui.painter(), rect, height / 2.0, p.surface_high);
 
@@ -2121,6 +2107,68 @@ pub fn toggle(ui: &mut egui::Ui, p: Palette, value: &mut bool, label: &str) -> R
     ui.painter().galley(
         Pos2::new(
             rect.left() + pad.x + dot + gap,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+
+    if resp.clicked() {
+        *value = !*value;
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// 方形复选框：与单选/开关的圆形指示区分开。
+///
+/// 同一页里既有多选一（圆点）又有独立布尔项时，[`toggle`] 的圆形外观
+/// 会把两者混成一套，用户分不清"只能选一个"还是"可以多选"。
+pub fn check_box(ui: &mut egui::Ui, p: Palette, value: &mut bool, label: &str) -> Response {
+    let color = if *value { p.text } else { p.text_dim };
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), color);
+    let box_size = 14.0;
+    let gap = 8.0;
+    let pad = Vec2::new(2.0, 6.0);
+    let size = Vec2::new(
+        galley.size().x + box_size + gap + pad.x * 2.0,
+        galley.size().y.max(box_size) + pad.y * 2.0,
+    );
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    let (hover, press) = hover_press(ui, &resp);
+
+    let bx = egui::Rect::from_center_size(
+        Pos2::new(rect.left() + pad.x + box_size / 2.0, rect.center().y),
+        Vec2::splat(box_size),
+    )
+    .shrink(press);
+
+    if *value {
+        squircle(ui.painter(), bx, theme::SQUIRCLE_SMALL, p.primary);
+        // 白色对勾
+        let s = box_size * 0.26;
+        let c = bx.center();
+        ui.painter().add(egui::Shape::line(
+            vec![
+                Pos2::new(c.x - s, c.y + 0.5),
+                Pos2::new(c.x - s * 0.15, c.y + s * 0.9),
+                Pos2::new(c.x + s, c.y - s * 0.8),
+            ],
+            Stroke::new(1.8, Color32::WHITE),
+        ));
+    } else {
+        let edge = if hover > 0.01 {
+            p.text_dim
+        } else {
+            p.text_faint
+        };
+        squircle_stroke(ui.painter(), bx, theme::SQUIRCLE_SMALL, 1.4, edge);
+    }
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + pad.x + box_size + gap,
             rect.center().y - galley.size().y / 2.0,
         ),
         galley,
@@ -2484,16 +2532,12 @@ pub fn msg_box(
                     }
                 }
                 DialogKind::Select { options, selected } => {
+                    // 用项目自己的可选行，不用 egui 内置 radio：内置控件自带
+                    // 一套圆点尺寸与字体，弹窗里看着像另一个应用
                     for (i, opt) in options.iter().enumerate() {
-                        if ui
-                            .radio_value(
-                                &mut *selected,
-                                i,
-                                RichText::new(opt.as_str()).size(theme::FONT_CAPTION),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .changed()
-                        {}
+                        if combo_item(ui, p, *selected == i, opt.as_str()).clicked() {
+                            *selected = i;
+                        }
                     }
                 }
             }

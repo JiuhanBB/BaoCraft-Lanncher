@@ -174,6 +174,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         // 这里不包裹整块内容，避免误把透明度泄漏到后续页面。
         // 内容区上方留白随淡入收拢，产生一次很轻的"下滑入场"。
         ui.add_space(theme::SPACE_16 * (1.0 - page_fade));
+        // 顶部横向栏目：游戏下载 / 资源下载。
+        // 标题行只放标题和右侧动作，页签独立成行，
+        // 与设置页 / 其他页的标签栏是同一种盒子（胶囊选中底）。
+        let install_selected = app.download_section == DownloadSection::Install;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("下载")
@@ -181,75 +185,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                     .strong()
                     .color(p.text),
             );
-            ui.add_space(theme::SPACE_24);
-            // 顶部横向栏目：游戏下载 / 资源下载（不再有任何下载专用竖栏）。
-            let install_selected = app.download_section == DownloadSection::Install;
-            // 顶部页签切换走 MOTION_FAST：选中条宽度随进度变化。
-            let tab_size = Vec2::new(96.0, 30.0);
-            let install_glow = toggle_fade(
-                ui,
-                ui.scope_id().with("tab-install"),
-                install_selected,
-                true,
-            );
-            let install_rect = egui::Rect::from_min_size(ui.cursor().min, tab_size);
-            if widgets::tab_button(
-                ui,
-                p,
-                "游戏下载",
-                install_selected,
-                tab_size,
-                theme::FONT_BODY,
-                Color32::TRANSPARENT,
-            )
-            .clicked()
-                && !install_selected
-            {
-                app.set_download_section(DownloadSection::Install);
-                ui.ctx().request_repaint();
-            }
-            // 记录每个页签的矩形，稍后画随动画延展的选中条。
-            let resources_selected = !install_selected;
-            let resources_glow = toggle_fade(
-                ui,
-                ui.scope_id().with("tab-resources"),
-                resources_selected,
-                true,
-            );
-            let resources_rect = egui::Rect::from_min_size(ui.cursor().min, tab_size);
-            if widgets::tab_button(
-                ui,
-                p,
-                "资源下载",
-                resources_selected,
-                tab_size,
-                theme::FONT_BODY,
-                Color32::TRANSPARENT,
-            )
-            .clicked()
-                && install_selected
-            {
-                app.set_download_section(DownloadSection::Resources(app.resource_kind));
-                ui.ctx().request_repaint();
-            }
-            // 选中条：沿页签底边由 MOTION_FAST 进度控制宽度，切换时平滑滑动而不是硬跳。
-            for (rect, glow) in [
-                (install_rect, install_glow),
-                (resources_rect, resources_glow),
-            ] {
-                if glow > 0.01 {
-                    let bar = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + 12.0, rect.bottom()),
-                        Vec2::new((rect.width() - 24.0) * glow, 2.0),
-                    );
-                    ui.painter().rect_filled(
-                        bar,
-                        egui::CornerRadius::same(1),
-                        p.primary.gamma_multiply(0.85 * glow),
-                    );
-                }
-            }
-
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 match app.download_section {
                     DownloadSection::Install if app.install_step == InstallStep::VersionList => {
@@ -268,91 +203,38 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 }
             });
         });
-        // 顶部薄强调线跟随页面淡入，给切页一个可见但不喧宾夺主的过渡。
-        let accent = ui
-            .allocate_exact_size(Vec2::new(ui.available_width(), 2.0), egui::Sense::hover())
-            .0;
-        ui.painter().rect_filled(
-            egui::Rect::from_min_size(accent.min, Vec2::new(accent.width() * page_fade, 2.0)),
-            egui::CornerRadius::same(1),
-            p.primary.gamma_multiply(0.6),
-        );
+        ui.add_space(theme::SPACE_8);
+        ui.horizontal(|ui| {
+            if widgets::seg_button(ui, p, "游戏下载", install_selected).clicked()
+                && !install_selected
+            {
+                app.set_download_section(DownloadSection::Install);
+                ui.ctx().request_repaint();
+            }
+            if widgets::seg_button(ui, p, "资源下载", !install_selected).clicked()
+                && install_selected
+            {
+                app.set_download_section(DownloadSection::Resources(app.resource_kind));
+                ui.ctx().request_repaint();
+            }
+        });
+        // 与设置页 / 其他页一致：标签行下方就是统一的 v_gap，
+        // 不再画一条贯穿整页的强调横线（那是下载页独有的第二套视觉）。
+        widgets::v_gap(ui);
 
-        // 资源下载内部的五类切换：横向小圆点，不是竖栏。
+        // 资源下载内部的五类切换：与顶部页签同一种标签按钮，
+        // 不再用另一套「圆点 + 自助胶囊」视觉。
         if let DownloadSection::Resources(kind) = app.download_section {
-            ui.add_space(theme::SPACE_8);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("资源类别")
                         .size(theme::FONT_CAPTION)
                         .color(p.text_dim),
                 );
-                ui.add_space(theme::SPACE_12);
+                ui.add_space(theme::SPACE_4);
                 let mut picked = None;
                 for k in ResourceKind::ALL {
-                    let selected = kind == k;
-                    // 类别切换用 MOTION_FAST 过渡：圆点填充、外环与文字色平滑变化。
-                    let tint = toggle_fade(
-                        ui,
-                        ui.scope_id().with(("resource-category", k as u8)),
-                        selected,
-                        true,
-                    );
-                    let text_color = if tint > 0.5 {
-                        if selected {
-                            p.primary
-                        } else {
-                            p.text_dim
-                        }
-                    } else {
-                        p.text_dim
-                    };
-                    let galley = ui.painter().layout_no_wrap(
-                        k.label().to_string(),
-                        egui::FontId::proportional(theme::FONT_BODY),
-                        text_color,
-                    );
-                    let item_w = theme::SPACE_16 + galley.size().x + theme::SPACE_16;
-                    let (rect, resp) = ui.allocate_exact_size(
-                        Vec2::new(item_w, theme::SPACE_32 + theme::SPACE_8),
-                        egui::Sense::click(),
-                    );
-                    let (hover, press) = widgets::hover_press(ui, &resp);
-                    widgets::squircle(
-                        ui.painter(),
-                        rect.shrink(press),
-                        theme::SQUIRCLE_BUTTON,
-                        if tint > 0.01 {
-                            p.primary.gamma_multiply(0.10 * tint)
-                        } else {
-                            p.card_hover.gamma_multiply(hover)
-                        },
-                    );
-                    let c = egui::pos2(rect.left() + theme::SPACE_12, rect.center().y);
-                    // 选中类别用实心主色圆点 + 外环；未选中用空心描边圆点。
-                    // 颜色之外还有实心/空心语义差异，避免只靠颜色传达状态。
-                    ui.painter().circle_stroke(
-                        c,
-                        5.0 + 0.5 * tint,
-                        egui::Stroke::new(1.5, p.text_faint.gamma_multiply(1.0 - tint)),
-                    );
-                    if tint > 0.01 {
-                        ui.painter().circle_filled(c, 3.0 + tint, p.primary);
-                        ui.painter().circle_stroke(
-                            c,
-                            5.5 + 0.5 * tint,
-                            egui::Stroke::new(1.0, p.primary_light.gamma_multiply(tint)),
-                        );
-                    }
-                    ui.painter().galley(
-                        egui::pos2(
-                            rect.left() + theme::SPACE_12 + theme::SPACE_8,
-                            rect.center().y - galley.size().y / 2.0,
-                        ),
-                        galley,
-                        text_color,
-                    );
-                    if resp.clicked() {
+                    if widgets::seg_button(ui, p, k.label(), kind == k).clicked() {
                         picked = Some(k);
                         ui.ctx().request_repaint();
                     }
@@ -496,17 +378,7 @@ fn version_list(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 VersionFilter::Old,
                 VersionFilter::All,
             ] {
-                if widgets::tab_button(
-                    ui,
-                    p,
-                    f.label(),
-                    app.version_filter == f,
-                    Vec2::new(64.0, 28.0),
-                    theme::FONT_CAPTION,
-                    Color32::TRANSPARENT,
-                )
-                .clicked()
-                {
+                if widgets::seg_button(ui, p, f.label(), app.version_filter == f).clicked() {
                     app.version_filter = f;
                     ui.ctx().request_repaint();
                 }
@@ -726,8 +598,8 @@ fn version_row(
     );
 
     let btn_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.right() - 64.0, rect.center().y - 13.0),
-        Vec2::new(56.0, 26.0),
+        egui::pos2(rect.right() - 64.0, rect.center().y - theme::BTN_H_SM / 2.0),
+        Vec2::new(56.0, theme::BTN_H_SM),
     );
     // 同一版本同时出现在「最新版本」和分组卡里，id 必须带分组名，避免 egui 重复 ID 红字。
     let btn = ui.interact(
@@ -796,7 +668,7 @@ fn component_config(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         widgets::card_spacious(ui, p, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("实例名称")
+                                    RichText::new("版本名称")
                                         .size(theme::FONT_BODY)
                                         .color(p.text_dim),
                                 );
@@ -805,7 +677,7 @@ fn component_config(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                                     ui,
                                     p,
                                     &mut app.flow_name,
-                                    "给这个实例起个名字",
+                                    "给这个版本起个名字",
                                     ui.available_width().min(420.0),
                                 );
                                 if resp.changed() {
@@ -1108,23 +980,31 @@ fn resources_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     // 资源版本选择器直接放在本页，用户无需切到游戏下载页。
     widgets::card_spacious(ui, p, |ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(theme::SPACE_12);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("名称")
-                    .size(theme::FONT_CAPTION)
-                    .color(p.text_dim),
+        // 两行输入框的左边缘必须对齐：「名称」两字与「游戏版本」四字宽度不同，
+        // 跟着文字流排版会让两个输入框错开 20 多像素。
+        // 统一给 56px 且右对齐，标签贴着输入框看齐。
+        let field_label = |ui: &mut egui::Ui, text: &str| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(56.0, theme::BTN_H),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new(text)
+                            .size(theme::FONT_CAPTION)
+                            .color(p.text_dim),
+                    );
+                },
             );
+        };
+        ui.horizontal(|ui| {
+            field_label(ui, "名称");
             widgets::text_input(ui, p, &mut app.resource_query, "搜索资源名称…", 300.0);
         });
-        // 游戏版本行：候选来自已安装实例（PCL 风格），保留手输能力。
+        // 游戏版本行：候选来自已安装版本（PCL 风格），保留手输能力。
         let mut resolved_loader: Option<String> = None;
         let mut resolved_instance_index: Option<usize> = None;
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("游戏版本")
-                    .size(theme::FONT_CAPTION)
-                    .color(p.text_dim),
-            );
+            field_label(ui, "游戏版本");
             let mut version = resource_version_value(app, ui);
             let suggestions = resource_version_suggestions(app);
             let resp = widgets::version_combo(
@@ -1132,7 +1012,7 @@ fn resources_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                 p,
                 "resource-download-version",
                 &mut version,
-                "例如 1.20.1（留空则用当前实例）",
+                "例如 1.20.1（留空则用当前版本）",
                 &suggestions,
                 300.0,
             );
@@ -1201,7 +1081,7 @@ fn resources_panel(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         if app.current_instance().is_none() {
             ui.label(
                 RichText::new(
-                    "未选择实例：可在上方选择已安装版本（含加载器），或先到实例页选择一个实例",
+                    "未选择版本：可在上方选择已安装版本（含加载器），或先到「版本」页选择一个版本",
                 )
                 .size(theme::FONT_CAPTION)
                 .color(p.warning),
@@ -1360,12 +1240,12 @@ fn resource_row(
         chip_x += w + theme::SPACE_4;
     }
 
-    let btn_y = rect.center().y - 13.0;
+    let btn_y = rect.center().y - theme::BTN_H_SM / 2.0;
     let mut shortcut_clicked = false;
     if hit.source == bcl_kernel::resources::ResourceSource::Modrinth {
         let detail_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 96.0, btn_y),
-            Vec2::new(52.0, 26.0),
+            egui::pos2(rect.right() - 108.0, btn_y),
+            Vec2::new(52.0, theme::BTN_H_SM),
         );
         let detail_resp = ui.interact(
             detail_rect,
@@ -1392,8 +1272,8 @@ fn resource_row(
 
         if hit.kind == ResourceKind::Mod {
             let install_rect = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - 40.0, btn_y),
-                Vec2::new(32.0, 26.0),
+                egui::pos2(rect.right() - 52.0, btn_y),
+                Vec2::new(44.0, theme::BTN_H_SM),
             );
             let install_resp = ui.interact(
                 install_rect,

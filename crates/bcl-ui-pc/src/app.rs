@@ -2480,7 +2480,7 @@ impl App {
             });
 
         let Some(dir) = instance_dir else {
-            self.hint_error("找不到实例目录，无法分析");
+            self.hint_error("找不到版本目录，无法分析");
             return;
         };
 
@@ -4498,7 +4498,7 @@ impl App {
                             } else {
                                 "切换到深色模式"
                             };
-                            if widgets::icon_button(ui, p, theme_icon, 26.0)
+                            if widgets::icon_button(ui, p, theme_icon, theme::BTN_H_SM)
                                 .on_hover_text(tip)
                                 .clicked()
                             {
@@ -4516,7 +4516,7 @@ impl App {
                                     bcl_kernel::music::MusicState::Paused => theme::Icon::Play,
                                     bcl_kernel::music::MusicState::Stopped => theme::Icon::Music,
                                 };
-                                let btn = widgets::icon_button(ui, p, icon, 26.0);
+                                let btn = widgets::icon_button(ui, p, icon, theme::BTN_H_SM);
                                 if btn.clicked() {
                                     match self.music.state {
                                         bcl_kernel::music::MusicState::Playing => {
@@ -4551,7 +4551,7 @@ impl App {
                                 ui,
                                 p,
                                 &mut self.palette_query,
-                                "搜索页面、实例、服务器…",
+                                "搜索页面、版本、服务器…",
                                 search_w,
                             );
                             self.palette_open =
@@ -4718,7 +4718,9 @@ impl App {
                     // available_height：窗口压到最小时列表只会滚动，绝不
                     // 可能画到版本号上（跨平台一致，与 DPI 缩放无关）。
                     let area = ui.available_rect_before_wrap();
-                    let footer_h = 22.0;
+                    // 底部条带要比一行正文高得多：只留 22px 时版本号几乎贴着
+                    // 最后一个导航项（居中后只剩 3~4px 缝）。
+                    let footer_h = 36.0;
                     let list_rect = egui::Rect::from_min_max(
                         area.min,
                         egui::Pos2::new(area.max.x, (area.max.y - footer_h).max(area.min.y + 44.0)),
@@ -4736,9 +4738,8 @@ impl App {
                             // 给子 UI 声明等效不透明底色（glass_solid），
                             // 侧栏滚动区原生渐隐的 bg_color 才能取到正确颜色。
                             .ui_stack_info(
-                                egui::UiStackInfo::new(egui::UiKind::Frame).with_frame(
-                                    egui::Frame::NONE.fill(p.glass_solid),
-                                ),
+                                egui::UiStackInfo::new(egui::UiKind::Frame)
+                                    .with_frame(egui::Frame::NONE.fill(p.glass_solid)),
                             ),
                     );
                     // 子 UI 自带裁剪矩形：内容超出也只能在自己区域内滚
@@ -4833,10 +4834,11 @@ impl App {
                             }
                         });
 
-                    // 版本号绝对定位于列表下方的专属条带，不参与流式布局
+                    // 版本号绝对定位于列表下方的专属条带，不参与流式布局。
+                    // 底线对齐而非居中：让与列表之间留出稳定的呼吸间距。
                     ui.painter().text(
-                        egui::Pos2::new(footer_rect.left(), footer_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
+                        egui::Pos2::new(footer_rect.left(), footer_rect.bottom() - 2.0),
+                        egui::Align2::LEFT_BOTTOM,
                         format!("v{} · {}", bcl_kernel::VERSION, std::env::consts::OS),
                         egui::FontId::proportional(theme::FONT_CAPTION),
                         p.text_faint,
@@ -5788,8 +5790,8 @@ enum WindowButton {
 }
 
 fn window_button(ui: &mut egui::Ui, p: Palette, kind: WindowButton) -> bool {
-    // 28px 命中区域，避免窗口控制按钮小到难以点中
-    let size = Vec2::splat(28.0);
+    // 与行内小按钮同尺寸，避免窗口控制按钮小到难以点中
+    let size = Vec2::splat(theme::BTN_H_SM);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let (hover, press) = widgets::hover_press(ui, &resp);
 

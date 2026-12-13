@@ -112,7 +112,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: Palette) {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             if app.instances.is_empty() {
-                                widgets::empty_state_icon(
+                                // 列表区很高，空状态要整体居中，
+                                // 贴着顶部会让人以为列表没加载完
+                                widgets::empty_state_icon_fill(
                                     ui,
                                     p,
                                     theme::Icon::Layers,
@@ -267,10 +269,9 @@ fn instance_row(
 
 fn detail(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     let Some(inst) = app.current_instance().cloned() else {
-        let height = ui.available_height();
         widgets::card_flat(ui, p, |ui| {
-            ui.set_min_height((height - 30.0).max(0.0));
-            widgets::empty_state_icon(ui, p, theme::Icon::Layers, "左侧选择一个版本");
+            // 右侧面板占满剩余高度，空状态居中而不是堆在顶部
+            widgets::empty_state_icon_fill(ui, p, theme::Icon::Layers, "左侧选择一个版本");
         });
         return;
     };
@@ -712,15 +713,10 @@ fn overview(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_kernel::ins
                 .color(p.text_dim),
         );
         ui.horizontal(|ui| {
+            // 用与其他页签一致的分段按钮，不用 egui 内置 RadioButton：
+            // 内置控件自带一套字体/颜色/圆点尺寸，和自绘控件并排时格格不入
             for (value, label) in [(0i64, "跟随全局"), (1, "关闭"), (2, "开启")] {
-                if ui
-                    .add(egui::RadioButton::new(
-                        gc == value,
-                        RichText::new(label).size(theme::FONT_BODY).color(p.text),
-                    ))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                if widgets::seg_button(ui, p, label, gc == value).clicked() {
                     gc = value;
                 }
             }
@@ -1146,11 +1142,11 @@ fn mods_tab(app: &mut App, ui: &mut egui::Ui, p: Palette, inst: &bcl_kernel::ins
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::small_button(ui, p, "删除", p.danger, 24.0).clicked() {
+                        if widgets::small_button(ui, p, "删除", p.danger).clicked() {
                             deleted = Some(idx);
                         }
                         let label = if m.enabled { "禁用" } else { "启用" };
-                        if widgets::small_button(ui, p, label, p.primary, 24.0).clicked() {
+                        if widgets::small_button(ui, p, label, p.primary).clicked() {
                             toggled = Some((idx, !m.enabled));
                         }
                         widgets::chip(

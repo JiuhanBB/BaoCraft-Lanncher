@@ -92,13 +92,13 @@ fn help_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             "搜索帮助（标题 / 关键词 / 正文）…",
             input_w,
         );
-        // 与 36px 的输入框等高，顶部/底部严格对齐
-        if widgets::ghost_button_h(ui, p, "刷新帮助", 36.0).clicked() {
+        // 与输入框等高，顶部/底部严格对齐
+        if widgets::ghost_button(ui, p, "刷新帮助").clicked() {
             app.help_entries =
                 bcl_kernel::help::all_entries(&bcl_kernel::paths::PATHS.appdata, true);
             app.hint("已重新加载帮助");
         }
-        if widgets::ghost_button_h(ui, p, "打开帮助目录", 36.0).clicked() {
+        if widgets::ghost_button(ui, p, "打开帮助目录").clicked() {
             let dir = bcl_kernel::help::help_dir(&bcl_kernel::paths::PATHS.appdata);
             std::fs::create_dir_all(&dir).ok();
             let _ = util::open_folder(&dir);

@@ -998,7 +998,9 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             }
         }
         let mut exempt = app.settings.get_bool("HintCustomCommand");
-        if widgets::toggle(ui, p, &mut exempt, "危险事件不再确认").changed() {
+        // 它下面的单选列表用的是圆形指示点，这里必须用方形复选框，
+        // 否则两者长成一模一样，看不出"多选一"和"独立开关"的区别
+        if widgets::check_box(ui, p, &mut exempt, "危险事件不再确认").changed() {
             app.settings.set("HintCustomCommand", exempt);
             app.home_confirm_exempt = exempt;
         }
@@ -1280,26 +1282,66 @@ fn interface_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
 
 fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
     widgets::card_titled(ui, p, "目录", |ui| {
+        // 三行的「打开」必须竖向对齐：路径长度不一，跟着文字流的按钮
+        // 会参差不齐。这里把每一行切成三列：标签 / 路径 / 右对齐按钮。
+        let label_w = 72.0;
+        let btn_w = 56.0;
         for (label, path) in [
             ("游戏目录", bcl_kernel::paths::PATHS.game.clone()),
             ("配置目录", bcl_kernel::paths::PATHS.appdata.clone()),
             ("临时目录", bcl_kernel::paths::PATHS.temp.clone()),
         ] {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(label)
-                        .size(theme::FONT_CAPTION)
-                        .color(p.text_dim),
-                );
-                ui.label(
-                    RichText::new(util::truncate(&path.to_string_lossy(), 60))
-                        .size(theme::FONT_CAPTION)
-                        .color(p.text),
-                );
-                if widgets::small_button(ui, p, "打开", p.primary, 24.0).clicked() {
-                    let _ = util::open_folder(&path);
-                }
-            });
+            // 行高比小按钮多 4px：按钮悬停底色不贴行边界
+            let (row, _) = ui.allocate_exact_size(
+                egui::Vec2::new(ui.available_width(), theme::BTN_H_SM + theme::SPACE_4),
+                egui::Sense::hover(),
+            );
+
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        row.min,
+                        egui::pos2(row.left() + label_w, row.bottom()),
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    ui.label(
+                        RichText::new(label)
+                            .size(theme::FONT_CAPTION)
+                            .color(p.text_dim),
+                    );
+                },
+            );
+
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        egui::pos2(row.left() + label_w, row.top()),
+                        egui::pos2(row.right() - btn_w, row.bottom()),
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    ui.label(
+                        RichText::new(util::truncate(&path.to_string_lossy(), 52))
+                            .size(theme::FONT_CAPTION)
+                            .color(p.text),
+                    );
+                },
+            );
+
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        egui::pos2(row.right() - btn_w, row.top()),
+                        row.max,
+                    ))
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                |ui| {
+                    if widgets::small_button(ui, p, "打开", p.primary).clicked() {
+                        let _ = util::open_folder(&path);
+                    }
+                },
+            );
         }
     });
 
@@ -1310,21 +1352,6 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
         if widgets::toggle(ui, p, &mut debug, "调试模式").changed() {
             app.settings.set("SystemDebugMode", debug);
         }
-
-        ui.add_space(theme::SPACE_8);
-        ui.horizontal(|ui| {
-            if widgets::ghost_button(ui, p, "保存设置").clicked() {
-                match app.settings.save() {
-                    Ok(()) => app.hint_success("设置已保存"),
-                    Err(e) => app.hint_error(format!("保存失败：{e}")),
-                }
-            }
-            if widgets::danger_button(ui, p, "恢复默认").clicked() {
-                app.settings.reset_all();
-                let _ = app.settings.save();
-                app.hint("已恢复默认设置");
-            }
-        });
     });
 
     widgets::v_gap(ui);
@@ -1343,6 +1370,28 @@ fn system_tab(app: &mut App, ui: &mut egui::Ui, p: Palette) {
             p,
             "程序目录",
             &bcl_kernel::paths::PATHS.base.to_string_lossy(),
+        );
+    });
+
+    widgets::v_gap(ui);
+
+    // 全局操作：不属于任何分组，之前埋在「调试」卡片里，用户找不到。
+    ui.horizontal(|ui| {
+        if widgets::ghost_button(ui, p, "保存设置").clicked() {
+            match app.settings.save() {
+                Ok(()) => app.hint_success("设置已保存"),
+                Err(e) => app.hint_error(format!("保存失败：{e}")),
+            }
+        }
+        if widgets::danger_button(ui, p, "恢复默认").clicked() {
+            app.settings.reset_all();
+            let _ = app.settings.save();
+            app.hint("已恢复默认设置");
+        }
+        ui.label(
+            RichText::new("修改会即时生效，保存只立即写盘")
+                .size(theme::FONT_CAPTION)
+                .color(p.text_faint),
         );
     });
 }

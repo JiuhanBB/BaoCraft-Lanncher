@@ -68,6 +68,27 @@ pub const SPACE_24: f32 = 24.0;
 /// 32dp 强调型控件高度（如带标签的圆点切换）。
 pub const SPACE_32: f32 = 32.0;
 
+// ---------------------------------------------------------------------------
+// 控件尺寸
+// ---------------------------------------------------------------------------
+// 按钮只允许这三档高度。以前每个函数各写一个 28/32/36/44，
+// 结果是同一行里主按钮 36、次要按钮 32，高矮差 4px 一眼就能看出来。
+
+/// 行内小按钮（列表行操作、卡片右上角）。
+pub const BTN_H_SM: f32 = 28.0;
+/// 标准按钮：主按钮 / 次要按钮 / 危险按钮统一此高度。
+pub const BTN_H: f32 = 36.0;
+/// 大号主操作（启动游戏）。
+pub const BTN_H_LG: f32 = 44.0;
+/// 标签栏（`seg_button`）：不跟按钮等高，紧凑一档。
+pub const TAB_H: f32 = 30.0;
+
+/// 标准按钮的水平内边距与字号。
+pub const BTN_PAD_X: f32 = 18.0;
+pub const BTN_FONT: f32 = 14.0;
+/// 行内小按钮的水平内边距。
+pub const BTN_PAD_X_SM: f32 = 16.0;
+
 /// 保留给 egui 内置控件用。
 pub const RADIUS_CARD: CornerRadius = CornerRadius::same(20);
 pub const RADIUS_ITEM: CornerRadius = CornerRadius::same(14);
