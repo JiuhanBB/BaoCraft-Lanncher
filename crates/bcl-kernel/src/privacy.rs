@@ -20,25 +20,68 @@ pub fn filter_access_token(raw: &str, mask: char) -> String {
     // 令牌出现的位置不止 `--accessToken`：1.6 及更早用的是
     // `--session <token>`（`${auth_session}` 展开后就是原始令牌），
     // 漏掉它等于令牌照样进了日志。
+    //
+    // 关键字不能带尾随空格一起匹配：Windows 上命令行一律加引号，
+    // 写成 `"--accessToken" "0f3a…"`，带空格的 pattern 匹配不到，
+    // 令牌会原样进日志。所以这里先认关键字，再吃掉它与令牌之间的
+    // 分隔符（空白 / 引号 / `=`）。
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     loop {
-        let next = ["accessToken ", "--session "]
-            .iter()
-            .filter_map(|needle| rest.find(needle).map(|i| (i, *needle)))
-            .min_by_key(|(i, _)| *i);
-        let Some((idx, needle)) = next else {
+        let Some((_, key_end)) = find_token_key(rest) else {
             out.push_str(rest);
             break;
         };
-        let (head, tail) = rest.split_at(idx + needle.len());
-        out.push_str(head);
-        let end = tail.find(|c: char| c.is_whitespace()).unwrap_or(tail.len());
-        let (token, after) = tail.split_at(end);
+        out.push_str(&rest[..key_end]);
+        let after_key = &rest[key_end..];
+        let sep_end = after_key
+            .char_indices()
+            .find(|(_, c)| !is_arg_sep(*c))
+            .map(|(i, _)| i)
+            .unwrap_or(after_key.len());
+        out.push_str(&after_key[..sep_end]);
+        let body = &after_key[sep_end..];
+        let token_end = body
+            .char_indices()
+            .find(|(_, c)| is_arg_sep(*c))
+            .map(|(i, _)| i)
+            .unwrap_or(body.len());
+        let (token, after) = body.split_at(token_end);
         out.push_str(&mask_token(token, mask));
         rest = after;
     }
     out
+}
+
+/// 参数分隔字符：空白、引号、`=`（`--accessToken=xxx` 的写法）。
+fn is_arg_sep(c: char) -> bool {
+    c.is_whitespace() || c == '"' || c == '\'' || c == '='
+}
+
+/// 找下一个令牌关键字，返回 `(关键字起点, 关键字终点)`。
+///
+/// 关键字后面必须紧跟分隔符，避免把 `--sessionId` 这类参数误当令牌位。
+fn find_token_key(text: &str) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    for needle in ["accessToken", "--session"] {
+        let hit = text.match_indices(needle).find(|(i, _)| {
+            match text[i + needle.len()..].chars().next() {
+                None => true,
+                Some(c) => is_arg_sep(c),
+            }
+        });
+        let Some((i, _)) = hit else {
+            continue;
+        };
+        let better = match best {
+            Some((j, _)) => i < j,
+            None => true,
+        };
+        if better {
+            best = Some((i, i + needle.len()));
+        }
+    }
+    best
 }
 
 /// 把当前登录的令牌在全文里替换掉（对应 PCL 的第二条规则）。
@@ -106,7 +149,9 @@ pub fn filter_user_name(raw: &str, mask: char) -> String {
 ///
 /// 日志器每条记录都会调用 [`sanitize`]，先做一次廉价的子串检查避免无谓复制。
 pub fn needs_mask(text: &str) -> bool {
-    text.contains("accessToken ") || text.contains("--session ")
+    // 同 [`filter_access_token`]：不能带尾随空格，否则 Windows 上
+    // `"--accessToken" "xxx"` 这种加引号的命令行会被判成"无需脱敏"。
+    text.contains("accessToken") || text.contains("--session")
 }
 
 /// 一次性脱敏：令牌 + 用户名。
@@ -186,6 +231,32 @@ mod tests {
     fn short_tokens_are_fully_masked() {
         assert_eq!(mask_token("abc", MASK), "***");
         assert_eq!(mask_token("0123456789ab", MASK), "01234**789ab");
+    }
+
+    #[test]
+    fn masks_quoted_token_in_windows_command_line() {
+        // Windows 上所有参数都加双引号：`"--accessToken" "TOKEN"`。
+        // 旧实现只认 `accessToken `（引号后直接空格），这条路径令牌是明文的。
+        let raw =
+            format!("\"--session\" \"{TOKEN}\" \"--accessToken\" \"{TOKEN}\" --width \"854\"");
+        let out = filter_access_token(&raw, MASK);
+        assert!(!out.contains(TOKEN), "令牌不能明文出现：{out}");
+        assert!(out.contains("\"--accessToken\" \"0f3a9"), "{out}");
+        assert!(out.ends_with("--width \"854\""), "{out}");
+    }
+
+    #[test]
+    fn masks_token_joined_by_equals() {
+        let raw = format!("--accessToken={TOKEN} --uuid abc");
+        let out = filter_access_token(&raw, MASK);
+        assert!(!out.contains(TOKEN), "{out}");
+        assert!(out.starts_with("--accessToken=0f3a9"), "{out}");
+    }
+
+    #[test]
+    fn quoted_token_needs_mask() {
+        let raw = format!("\"--accessToken\" \"{TOKEN}\"");
+        assert!(needs_mask(&raw));
     }
 
     #[test]
