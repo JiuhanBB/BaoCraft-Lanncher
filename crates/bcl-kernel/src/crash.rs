@@ -1281,10 +1281,7 @@ pub fn collect_and_analyze(
         }
         log::info!("分析崩溃日志：{}", path.display());
         let report = analyze(&text);
-        let has_specific = report
-            .findings
-            .iter()
-            .any(|f| f.kind != CrashKind::Unknown);
+        let has_specific = report.findings.iter().any(|f| f.kind != CrashKind::Unknown);
         if has_specific {
             best = Some(report);
             break;
@@ -1483,7 +1480,10 @@ Exception in thread \"main\" java.lang.IllegalStateException: Duplicate key D:\\
             r.findings.iter().map(|f| f.kind).collect::<Vec<_>>()
         );
         let text = r.to_text();
-        assert!(text.contains("libraries"), "建议里要指出版本 JSON 的 libraries：{text}");
+        assert!(
+            text.contains("libraries"),
+            "建议里要指出版本 JSON 的 libraries：{text}"
+        );
     }
 
     #[test]
@@ -1556,11 +1556,8 @@ Exception in thread \"main\" java.lang.IllegalStateException: Duplicate key D:\\
         set_time(&debug, 1_700_000_500);
         set_time(&launcher, 1_700_001_000);
 
-        let report = collect_and_analyze(
-            &dir.join("instance"),
-            &[],
-            Some(&dir.join("launcher-logs")),
-        );
+        let report =
+            collect_and_analyze(&dir.join("instance"), &[], Some(&dir.join("launcher-logs")));
         assert_eq!(
             report.primary().map(|f| f.kind),
             Some(CrashKind::DuplicateLibrary),
