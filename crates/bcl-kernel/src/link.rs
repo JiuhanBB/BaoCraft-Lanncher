@@ -474,19 +474,15 @@ fn extract_module_zip(zip_path: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// zip 条目是否是符号链接（Unix 外部属性里的 S_IFLNK）。
+///
+/// 不看当前平台：external attributes 是压缩包自带的元数据，Windows 上
+/// 读到 unix 侧打的恶意包同样要拒——之前按平台门控成恒 false，
+/// 导致 Windows 会把链接条目当普通文件写出来。
 fn is_symlink_entry<R: std::io::Read>(entry: &zip::read::ZipFile<'_, R>) -> bool {
-    #[cfg(unix)]
-    {
-        entry
-            .unix_mode()
-            .map(|m| m & 0o170000 == 0o120000)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = entry;
-        false
-    }
+    entry
+        .unix_mode()
+        .map(|m| m & 0o170000 == 0o120000)
+        .unwrap_or(false)
 }
 
 /// 解压失败后的清理：删 zip、本次写出的文件、以及所有候选二进制，
