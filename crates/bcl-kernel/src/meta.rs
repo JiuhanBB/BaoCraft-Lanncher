@@ -269,9 +269,11 @@ pub(crate) fn os_version_string() -> String {
         // `ver` 只跑一次并缓存：rules 求值很频繁，不能每次都起进程
         CACHE
             .get_or_init(|| {
-                std::process::Command::new("cmd")
-                    .args(["/c", "ver"])
-                    .output()
+                // 这是一次性探测：不隐藏的话会在首次求值 rules 时闪一个黑窗
+                let mut cmd = std::process::Command::new("cmd");
+                cmd.args(["/c", "ver"]);
+                crate::util::hide_console(&mut cmd);
+                cmd.output()
                     .ok()
                     .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
                     .and_then(|s| parse_windows_ver(&s))

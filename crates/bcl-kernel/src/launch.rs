@@ -712,8 +712,10 @@ pub fn run_shell_detached(command: &str, cwd: &Path) -> Result<()> {
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    // 输出已经全部丢弃，再让它弹一个黑窗没有任何意义
+    crate::util::hide_console(&mut cmd);
+    cmd.spawn()
         .with_context(|| format!("后台执行命令失败：{command}"))?;
     Ok(())
 }
@@ -739,14 +741,17 @@ pub async fn run_shell(command: &str, cwd: &Path) -> Result<()> {
         c
     };
 
-    let output = cmd
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await
-        .with_context(|| format!("执行命令失败：{command}"))?;
+    let output = {
+        cmd.current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // 输出已经进日志，不需要再给用户弹一个控制台窗口
+        crate::util::hide_console_tokio(&mut cmd);
+        cmd.output()
+            .await
+            .with_context(|| format!("执行命令失败：{command}"))?
+    };
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -913,27 +918,33 @@ impl GameProcess {
     }
 }
 
-/// 启动游戏。
-/// 设置子进程优先级（PCL `LaunchArgumentPriority` 的跨平台等价物）。
+/// 给游戏子进程设置创建标志与优先级（PCL `LaunchArgumentPriority` 的跨平台等价物）。
 ///
-/// Windows 上直接用 `CREATE_HIGH_PRIORITY_CLASS` / `BELOW_NORMAL_PRIORITY_CLASS`，
+/// Windows 上一次性位或三类位：
+/// * `CREATE_NO_WINDOW` —— 不弹控制台窗口（BCL 有内置日志面板，stdout/stderr 走管道）；
+/// * `CREATE_HIGH_PRIORITY_CLASS` / `BELOW_NORMAL_PRIORITY_CLASS` —— 优先级。
+///
+/// `creation_flags` 是**覆盖式**设置，所以三类位必须一次设完：
+/// 分两次调用时后一次会把前一次的位顶掉，黑窗就会又冒出来。
+///
 /// Unix 上用 `nice`（只有降低优先级一定成功，提高需要 CAP_SYS_NICE，失败静默忽略）。
 ///
 /// TODO(v2): 进程优先级设置涉及 `pre_exec` / `creation_flags` 等不可回退的进程级副作用，
 /// 整体迁移到 `ProcessRunner` 端口有行为变化风险，暂保留原实现，由端口的
 /// `supports_priority()` 暴露能力。
-fn set_priority(cmd: &mut tokio::process::Command, priority: i32) {
+fn apply_process_flags(cmd: &mut tokio::process::Command, priority: i32) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        // `tokio::process::Command` 自带有 `creation_flags`，不需要 std 的 CommandExt。
+        // CREATE_NO_WINDOW 与 util 里共用同一个常量，避免两处数值跑偏。
         const HIGH: u32 = 0x0000_0080;
         const BELOW_NORMAL: u32 = 0x0000_4000;
-        let flag = match priority {
+        let prio = match priority {
             0 => HIGH,
             2 => BELOW_NORMAL,
-            _ => return,
+            _ => 0,
         };
-        cmd.creation_flags(flag);
+        cmd.creation_flags(crate::util::CREATE_NO_WINDOW | prio);
     }
     #[cfg(unix)]
     {
@@ -984,7 +995,7 @@ pub async fn launch(plan: &LaunchPlan) -> Result<GameProcess> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    set_priority(&mut cmd, plan.priority);
+    apply_process_flags(&mut cmd, plan.priority);
     let mut child = cmd
         .spawn()
         .with_context(|| format!("启动 Java 失败：{}", plan.java.display()))?;

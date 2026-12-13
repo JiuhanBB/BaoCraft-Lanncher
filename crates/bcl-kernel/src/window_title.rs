@@ -8,6 +8,8 @@
 //! 注意：**不能**把 `--title` 传给游戏（vanilla 没有这个参数，会触发
 //! UnrecognizedOptionException），只能在窗口出现后从外部改。
 
+// X11 分支才跑外部命令；Windows 走 user32，用不到它。
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::process::Command;
 
 /// 设置结果。

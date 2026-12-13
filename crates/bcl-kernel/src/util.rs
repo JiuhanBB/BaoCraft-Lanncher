@@ -395,6 +395,43 @@ pub fn open_folder(path: &Path) -> Result<()> {
     open_target(&path.to_string_lossy())
 }
 
+/// Windows 上「不分配控制台窗口」的进程创建标志。
+///
+/// 启动器是 GUI 进程：创建 `java.exe` / `cmd.exe` 这类控制台程序时，
+/// 系统会为每个子进程新建一个控制台窗口。Java 检测会并发扫描几十个候选路径，
+/// 用户看到的就是一片黑窗连续闪烁。加上这个标志后子进程照常运行、
+/// 输出仍然走管道，只是不分配控制台窗口。
+#[cfg(windows)]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 让同步子进程不弹控制台窗口（非 Windows 平台无操作）。
+///
+/// 注意 `creation_flags` 是**覆盖式**设置：调用方若还要设优先级等其他标志，
+/// 必须把标志先位或到一起再调一次，否则后设的会把这里设的顶掉。
+pub fn hide_console(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// 让 tokio 子进程不弹控制台窗口（非 Windows 平台无操作）。
+///
+/// 与 [`hide_console`] 同一语义，针对 `tokio::process::Command`。
+pub fn hide_console_tokio(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 fn open_target(target: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     let mut cmd = {
@@ -415,6 +452,8 @@ fn open_target(target: &str) -> Result<()> {
         c
     };
 
+    // `cmd /C start` 会先闪一个黑窗再弹出资源管理器，一并隐藏
+    hide_console(&mut cmd);
     cmd.spawn().with_context(|| format!("打开失败：{target}"))?;
     Ok(())
 }
@@ -424,11 +463,11 @@ pub fn copy_to_clipboard(text: &str) {
     #[cfg(target_os = "windows")]
     {
         use std::io::Write as _;
-        if let Ok(mut child) = std::process::Command::new("cmd")
-            .args(["/C", "clip"])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-        {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "clip"]).stdin(std::process::Stdio::piped());
+        // `cmd` 是控制台程序：不隐藏的话每次复制都会闪一下黑窗
+        hide_console(&mut cmd);
+        if let Ok(mut child) = cmd.spawn() {
             if let Some(stdin) = child.stdin.as_mut() {
                 let _ = stdin.write_all(text.as_bytes());
             }

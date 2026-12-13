@@ -39,6 +39,26 @@ fn which(exe: &str) -> bool {
     false
 }
 
+/// 拉起播放器并接管子进程句柄。
+///
+/// ffplay / mpv / aplay / vlc 都是控制台程序：不隐藏窗口的话，
+/// 切歌时桌面上会一下一下地闪黑窗。输出本来就不要，一律丢弃。
+fn launch_player(exe: &str, args: &[String], slot: &mut Option<Child>) -> bool {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    crate::util::hide_console(&mut cmd);
+    match cmd.spawn() {
+        Ok(c) => {
+            *slot = Some(c);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// 音乐播放器状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MusicState {
@@ -176,29 +196,11 @@ impl MusicPlayer {
             let mut owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
             owned.push(v);
             owned.push(track.to_string_lossy().to_string());
-            return Command::new(exe)
-                .args(&owned)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map(|c| {
-                    self.child = Some(c);
-                })
-                .is_ok();
+            return launch_player(exe, &owned, &mut self.child);
         }
         let mut owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         owned.push(track.to_string_lossy().to_string());
-        Command::new(exe)
-            .args(&owned)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(|c| {
-                self.child = Some(c);
-            })
-            .is_ok()
+        launch_player(exe, &owned, &mut self.child)
     }
 
     /// 暂停（PCL `MusicPause`：停止子进程，保留当前曲目）。

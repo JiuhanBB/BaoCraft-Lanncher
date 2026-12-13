@@ -56,11 +56,15 @@ pub async fn probe(java_path: &Path) -> Result<JavaInstall> {
         anyhow::bail!("Java 不存在：{}", java_path.display());
     }
 
-    let output = tokio::process::Command::new(java_path)
-        .args(["-XshowSettings:properties", "-version"])
+    // 探测是并发扫几十个候选路径的：不隐藏控制台窗口的话，
+    // Windows 上会一片黑窗连续闪。
+    let mut cmd = tokio::process::Command::new(java_path);
+    cmd.args(["-XshowSettings:properties", "-version"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::util::hide_console_tokio(&mut cmd);
+    let output = cmd
         .output()
         .await
         .with_context(|| format!("执行 Java 失败：{}", java_path.display()))?;
@@ -320,9 +324,21 @@ pub async fn detect(configured: Vec<PathBuf>) -> Vec<JavaInstall> {
     });
 
     // 并发探测
+    //
+    // 失败原因必须落日志：用户反馈「检测不到 Java」时，界面上只有一句
+    // 「没有找到可用的 Java」，没有候选路径和失败原因就完全无从下手。
+    log::debug!("Java 候选路径 {} 个", candidates.len());
     let mut set = tokio::task::JoinSet::new();
     for path in candidates {
-        set.spawn(async move { probe(&path).await.ok() });
+        set.spawn(async move {
+            match probe(&path).await {
+                Ok(java) => Some(java),
+                Err(e) => {
+                    log::debug!("探测 Java 失败：{}：{e:#}", path.display());
+                    None
+                }
+            }
+        });
     }
 
     let mut installs: Vec<JavaInstall> = Vec::new();
@@ -335,6 +351,9 @@ pub async fn detect(configured: Vec<PathBuf>) -> Vec<JavaInstall> {
     }
 
     installs.sort_by(|a, b| b.major.cmp(&a.major).then_with(|| a.path.cmp(&b.path)));
+    if installs.is_empty() {
+        log::warn!("没有探测到任何可用的 Java");
+    }
     installs
 }
 

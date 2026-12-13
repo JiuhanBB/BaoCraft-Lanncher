@@ -696,11 +696,14 @@ impl LinkProcess {
     pub fn spawn(binary: &Path, cfg: &LinkConfig, ports: LinkPorts) -> Result<LinkProcess> {
         let args = cfg.build_args(&ports);
         log::info!("启动 EasyTier：{} {}", binary.display(), args.join(" "));
-        let mut child = Command::new(binary)
-            .args(&args)
+        let mut cmd = Command::new(binary);
+        cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        // EasyTier 是控制台程序，输出走管道即可，别给用户弹黑窗
+        crate::util::hide_console(&mut cmd);
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("启动联机模块失败：{}", binary.display()))?;
 

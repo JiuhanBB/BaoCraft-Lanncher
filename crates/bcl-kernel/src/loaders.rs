@@ -486,15 +486,18 @@ pub async fn install_installer_based(
         game_dir.display()
     );
 
-    let output = tokio::process::Command::new(java)
-        .arg("-jar")
+    // installer 是控制台程序，隐藏窗口；输出仍然走管道记日志
+    let mut cmd = tokio::process::Command::new(java);
+    cmd.arg("-jar")
         .arg(&installer_path)
         .arg("--installClient")
         .arg(game_dir)
         .current_dir(game_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::util::hide_console_tokio(&mut cmd);
+    let output = cmd
         .output()
         .await
         .with_context(|| format!("运行 {} installer 失败", loader.name()))?;
